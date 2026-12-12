@@ -338,19 +338,25 @@ type RiskFactor struct {
 // ScanMetadata describes how a report was produced. It exists so a reader can
 // judge freshness and coverage instead of trusting a bare finding list.
 type ScanMetadata struct {
-	ToolVersion   string         `json:"tool_version"`
-	StartedAt     time.Time      `json:"started_at"`
-	FinishedAt    *time.Time     `json:"finished_at,omitempty"`
-	Mode          string         `json:"mode"` // local | network | sbom
-	Host          string         `json:"host"`
-	Offline       bool           `json:"offline"`
-	FeedFreshness []FeedState    `json:"feed_freshness,omitempty"`
-	Permissions   string         `json:"permissions,omitempty"`
-	Errors        []string       `json:"errors,omitempty"`
-	SkippedChecks []SkippedCheck `json:"skipped_checks,omitempty"`
-	Coverage      Coverage       `json:"coverage"`
-	Scope         *Scope         `json:"scope,omitempty"`
-	Policy        Policy         `json:"policy"`
+	// Complete is the explicit coverage verdict: true only when every required
+	// check ran and nothing failed. nil means the producer did not state one
+	// (older agents); an absent verdict is never treated as complete.
+	Complete *bool `json:"complete,omitempty"`
+	// IncompleteReasons explains a false or missing verdict in plain terms.
+	IncompleteReasons []string       `json:"incomplete_reasons,omitempty"`
+	ToolVersion       string         `json:"tool_version"`
+	StartedAt         time.Time      `json:"started_at"`
+	FinishedAt        *time.Time     `json:"finished_at,omitempty"`
+	Mode              string         `json:"mode"` // local | network | sbom
+	Host              string         `json:"host"`
+	Offline           bool           `json:"offline"`
+	FeedFreshness     []FeedState    `json:"feed_freshness,omitempty"`
+	Permissions       string         `json:"permissions,omitempty"`
+	Errors            []string       `json:"errors,omitempty"`
+	SkippedChecks     []SkippedCheck `json:"skipped_checks,omitempty"`
+	Coverage          Coverage       `json:"coverage"`
+	Scope             *Scope         `json:"scope,omitempty"`
+	Policy            Policy         `json:"policy"`
 	// DetectionPolicy lists non-default detection decisions that shaped the
 	// findings, so a report explains itself without external context.
 	DetectionPolicy []string `json:"detection_policy,omitempty"`

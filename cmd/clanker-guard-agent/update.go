@@ -4,9 +4,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"sync"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"

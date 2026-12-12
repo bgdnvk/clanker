@@ -56,9 +56,15 @@ func (s *Server) reconcileReport(rep model.Report) {
 	// failed inventory or a cancelled stage must never move findings toward
 	// resolution, so absences are only reconciled when the report has no
 	// errors.
-	if len(rep.Metadata.Errors) > 0 {
-		s.log.Info("remediation absences skipped", "report", rep.ReportID,
-			"reason", "incomplete assessment")
+	// Only an explicit, complete coverage verdict may move findings toward
+	// resolution. A report without one (older producers) proves nothing about
+	// what is absent, so its absences are not reconciled either.
+	if len(rep.Metadata.Errors) > 0 || rep.Metadata.Complete == nil || !*rep.Metadata.Complete {
+		reason := "incomplete assessment"
+		if rep.Metadata.Complete == nil {
+			reason = "coverage not declared by the producer"
+		}
+		s.log.Info("remediation absences skipped", "report", rep.ReportID, "reason", reason)
 		return
 	}
 	assets := map[string]bool{rep.Metadata.Host: true}

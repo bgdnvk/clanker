@@ -347,6 +347,9 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		Scope:           in.Scope,
 		DetectionPolicy: policyNotesFor(engine.PolicyNotes(), ruleID),
 	})
+	complete, reasons := completenessOf(incomplete, errors, in.Inventory.Windows)
+	rep.Metadata.Complete = &complete
+	rep.Metadata.IncompleteReasons = reasons
 
 	rec := model.RunRecord{
 		ID:           rep.ReportID,
@@ -379,6 +382,24 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		ExitCode:   report.ExitCode(rep, incomplete),
 		Incomplete: incomplete,
 	}, nil
+}
+
+// completenessOf decides whether a finished assessment covered everything it
+// was asked to. Any pipeline incompleteness or recorded error makes it
+// incomplete, and so does a Windows host whose Update Agent did not run:
+// that is a required check whose result is unknown, not an optional skip.
+func completenessOf(incomplete bool, errs []string, win *model.WindowsState) (bool, []string) {
+	var reasons []string
+	if incomplete {
+		reasons = append(reasons, "the assessment pipeline reported an incomplete run")
+	}
+	for _, e := range errs {
+		reasons = append(reasons, "error: "+e)
+	}
+	if win != nil && !strings.EqualFold(strings.TrimSpace(win.WUAStatus), "ok") {
+		reasons = append(reasons, "the Windows Update Agent did not run, so missing security updates were not assessed")
+	}
+	return len(reasons) == 0, reasons
 }
 
 func appendUnique(base []string, extra ...string) []string {

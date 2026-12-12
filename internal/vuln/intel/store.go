@@ -206,7 +206,7 @@ func (s *Store) AssessmentByID(ctx context.Context, id string) (model.RunRecord,
 	err := s.db.QueryRowContext(ctx, `SELECT record, report FROM runs WHERE id = ?`, id).
 		Scan(&recPayload, &reportPayload)
 	if errors.Is(err, sql.ErrNoRows) {
-		return model.RunRecord{}, model.Report{}, fmt.Errorf("no assessment with id %q", id)
+		return model.RunRecord{}, model.Report{}, fmt.Errorf("%w %q", ErrNoAssessment, id)
 	}
 	if err != nil {
 		return model.RunRecord{}, model.Report{}, err
@@ -526,12 +526,28 @@ func (s *Store) SaveRun(ctx context.Context, rec model.RunRecord, reportJSON []b
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO runs (id, host, started_at, finished_at, record, report)
-		VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record, report=excluded.report`,
+	// A report ID belongs to the host that produced it. Another host reusing the
+	// ID must not replace the stored report: the upsert only applies when the
+	// existing row belongs to the same host.
+	res, err := s.db.ExecContext(ctx, `INSERT INTO runs (id, host, started_at, finished_at, record, report)
+		VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record, report=excluded.report
+		WHERE runs.host = excluded.host`,
 		rec.ID, rec.Host, rec.StartedAt.UTC().Format(time.RFC3339),
 		rec.FinishedAt.UTC().Format(time.RFC3339), string(payload), string(reportJSON))
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrRunOwnedByAnotherHost
+	}
+	return nil
 }
+
+// ErrNoAssessment means no stored report has the requested id.
+var ErrNoAssessment = errors.New("no assessment with id")
+
+// ErrRunOwnedByAnotherHost means the report ID already belongs to a different host.
+var ErrRunOwnedByAnotherHost = errors.New("report id already belongs to another endpoint")
 
 // PreviousRun returns the most recent run for a host, excluding the given id.
 func (s *Store) PreviousRun(ctx context.Context, host, excludeID string) (*model.RunRecord, error) {

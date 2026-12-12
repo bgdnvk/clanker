@@ -211,11 +211,13 @@ func (s *Store) ListRuns(ctx context.Context, limit int) ([]RunSummary, error) {
 
 // LatestRunsPerHost returns the newest stored report per host.
 func (s *Store) LatestRunsPerHost(ctx context.Context) ([]RunSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.host, r.started_at, r.finished_at, r.record
-		FROM runs r
-		JOIN (SELECT host, MAX(finished_at) AS mx FROM runs GROUP BY host) latest
-		  ON r.host = latest.host AND r.finished_at = latest.mx
-		ORDER BY r.host`)
+	// One row per host even when two runs share a finish time: the id breaks
+	// the tie deterministically.
+	rows, err := s.db.QueryContext(ctx, `WITH ranked AS (
+			SELECT id, host, started_at, finished_at, record,
+			       ROW_NUMBER() OVER (PARTITION BY host ORDER BY finished_at DESC, id DESC) AS rn
+			FROM runs)
+		SELECT id, host, started_at, finished_at, record FROM ranked WHERE rn = 1 ORDER BY host`)
 	if err != nil {
 		return nil, err
 	}

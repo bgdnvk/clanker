@@ -399,13 +399,27 @@ func buildSnapshot(ctx context.Context, src *sql.DB, srcPath, dstPath string) er
 	}
 	defer dst.ExecContext(context.Background(), `DETACH DATABASE live`)
 	for _, t := range snapshotTables {
-		if _, err := dst.ExecContext(ctx, fmt.Sprintf(
-			`CREATE TABLE %s AS SELECT * FROM live.%s`, t, t)); err != nil {
-			// A table the source build does not have yet (older server) is
-			// not an error; the agent tolerates its absence.
-			if strings.Contains(err.Error(), "no such table") {
+		// CREATE TABLE ... AS SELECT drops primary keys and UNIQUE constraints,
+		// so later upserts on the snapshot fail. Recreate each table from the
+		// source's own definition, then copy the rows.
+		var ddl sql.NullString
+		if err := dst.QueryRowContext(ctx,
+			`SELECT sql FROM live.sqlite_master WHERE type = 'table' AND name = ?`, t).Scan(&ddl); err != nil {
+			if err == sql.ErrNoRows {
+				// A table the source build does not have yet (older server) is
+				// not an error; the agent tolerates its absence.
 				continue
 			}
+			return fmt.Errorf("read definition of %s: %w", t, err)
+		}
+		if !ddl.Valid || ddl.String == "" {
+			continue
+		}
+		if _, err := dst.ExecContext(ctx, ddl.String); err != nil {
+			return fmt.Errorf("create %s: %w", t, err)
+		}
+		if _, err := dst.ExecContext(ctx, fmt.Sprintf(
+			`INSERT INTO %s SELECT * FROM live.%s`, t, t)); err != nil {
 			return fmt.Errorf("copy %s: %w", t, err)
 		}
 	}

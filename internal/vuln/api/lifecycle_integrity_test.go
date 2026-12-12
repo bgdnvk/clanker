@@ -34,7 +34,9 @@ func TestRescanVerificationWired(t *testing.T) {
 	}
 
 	// A complete rescan without the finding → pending verification.
-	rep2 := model.Report{ReportID: "S2", Metadata: model.ScanMetadata{Host: "web01"}, Findings: []model.Finding{}}
+	// A rescan that declares complete coverage: only then may absences count.
+	declaredComplete := true
+	rep2 := model.Report{ReportID: "S2", Metadata: model.ScanMetadata{Host: "web01", Complete: &declaredComplete}, Findings: []model.Finding{}}
 	srv.reconcileReport(rep2)
 	items, _ = srv.remediate.List(context.Background(), remediate.Filter{}, remediate.DefaultPolicy())
 	if items[0].State != remediate.StatePendingVerification {

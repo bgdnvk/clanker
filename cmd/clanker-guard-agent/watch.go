@@ -51,7 +51,7 @@ func cmdWatch(args []string) int {
 	}
 	// Flush spooled reports first: if the outage that queued them is over, the
 	// dashboard should catch up before new work starts.
-	if rep, err := startReporting("", false); err == nil && rep != nil {
+	if rep, err := startReporting(*configPath, false); err == nil && rep != nil {
 		rep.flushQueue(context.Background(), os.Stderr)
 	}
 	client := agent.New(cfg.Server, cfg.Token)
@@ -136,7 +136,7 @@ func cmdWatch(args []string) int {
 			}
 		}
 		if task != nil {
-			runTask(ctx, cfg, task)
+			runTask(ctx, cfg, task, *configPath)
 			if *once {
 				return 0
 			}
@@ -147,26 +147,25 @@ func cmdWatch(args []string) int {
 	}
 }
 
-// runTask executes one claimed scan and reports the outcome.
-func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
+// runTask executes one claimed scan and reports the outcome. The report is
+// uploaded even when the scan was incomplete, so partial evidence is kept, but
+// the task only succeeds when the stored report declares complete coverage.
+func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath string) {
 	agent.AppendLog("task %s: starting scan", task.ID)
 	fmt.Fprintf(os.Stderr, "task %s: running scan\n", task.ID)
 	// Flush spooled reports first: if the outage that queued them is over, the
 	// dashboard should catch up before new work starts.
-	if rep, err := startReporting("", false); err == nil && rep != nil {
+	if rep, err := startReporting(configPath, false); err == nil && rep != nil {
 		rep.flushQueue(context.Background(), os.Stderr)
 	}
 	client := agent.New(cfg.Server, cfg.Token)
-	rep, err := startReporting("", false)
+	rep, err := startReporting(configPath, false)
 	if err != nil || rep == nil {
-		_ = client.CompleteTask(ctx, task.ID, "failed", "agent could not load its config", "")
+		_ = client.CompleteTaskAttempt(ctx, task.ID, task.Attempts, "failed", "agent could not load its config", "")
 		return
 	}
-	// Never scan against an empty dataset: if the startup rescue pull did
-	// not run (or failed), try again right here so the report has real
-	// intelligence behind it. The pull is serialised and guarded, and the
-	// dashboard sees exactly what is happening instead of a scan that looks
-	// stuck at 85%.
+	// Intelligence before scanning: a dashboard scan must not run against an
+	// empty dataset. The pull is serialised and guarded.
 	if !intelDatasetPresent() {
 		_ = client.Checkin(ctx, agent.Status{State: "scanning", Phase: "intelligence", Percent: 40, Message: "pulling the intelligence snapshot", Version: version})
 		fmt.Fprintf(os.Stderr, "task %s: intelligence dataset missing; pulling before scanning\n", task.ID)
@@ -182,17 +181,18 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
 		Stderr:      os.Stderr,
 	})
 	if err != nil {
-		_ = client.CompleteTask(ctx, task.ID, "failed", err.Error(), "")
+		_ = client.CompleteTaskAttempt(ctx, task.ID, task.Attempts, "failed", err.Error(), "")
 		return
 	}
 	runID := rep.upload(ctx, res, os.Stderr)
 	if runID == "" {
-		_ = client.CompleteTask(ctx, task.ID, "failed", "report was not accepted", "")
+		_ = client.CompleteTaskAttempt(ctx, task.ID, task.Attempts, "failed", "report was not accepted", "")
 		return
 	}
 	printSummary(res)
-	_ = client.CompleteTask(ctx, task.ID, "done", "scan finished", runID)
-	agent.AppendLog("task %s: scan finished", task.ID)
+	status, note := taskOutcome(res.Report.Metadata.Complete, res.Report.Metadata.IncompleteReasons)
+	_ = client.CompleteTaskAttempt(ctx, task.ID, task.Attempts, status, note, runID)
+	agent.AppendLog("task %s: %s", task.ID, note)
 }
 
 // shouldPullIntel decides whether the watcher refreshes the intelligence

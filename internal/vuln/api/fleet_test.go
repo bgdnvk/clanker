@@ -556,19 +556,21 @@ func TestEndpointScanRoundTrip(t *testing.T) {
 		t.Fatalf("second claim = %d, want 204", rec.Code)
 	}
 
-	// The agent reports the outcome.
+	// NEGATIVE: the agent claims success for SCAN-9, which it never uploaded.
+	// A success must name a stored, complete report; this one is refused and
+	// the claim stays running, so the dashboard cannot show a fabricated "done".
 	body, _ := json.Marshal(map[string]string{
 		"task_id": claimed.Task.ID, "status": "done", "note": "scan finished", "report_id": "SCAN-9",
 	})
-	if rec := request(t, h, "POST", "/api/agents/tasks/complete", string(body), agentHeaders(token)); rec.Code != http.StatusNoContent {
-		t.Fatalf("complete = %d: %s", rec.Code, rec.Body.String())
+	if rec := request(t, h, "POST", "/api/agents/tasks/complete", string(body), agentHeaders(token)); rec.Code != http.StatusConflict {
+		t.Fatalf("complete with an unuploaded report = %d, want 409: %s", rec.Code, rec.Body.String())
 	}
 	if rec := dashGet(t, h, "/api/agents", &view); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
 	task := view.Fleet.Enrolled[0].Task
-	if task == nil || task.Status != "done" {
-		t.Fatalf("task after completion = %+v", task)
+	if task == nil || task.Status != "running" {
+		t.Fatalf("a refused completion must leave the claim running, got %+v", task)
 	}
 }
 

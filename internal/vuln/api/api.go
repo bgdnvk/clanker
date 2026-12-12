@@ -482,7 +482,8 @@ func publicPath(p string) bool {
 	return false
 }
 
-func (r *statusRecorder) WriteHeader(code int) {	r.status = code
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
 	r.ResponseWriter.WriteHeader(code)
 }
 

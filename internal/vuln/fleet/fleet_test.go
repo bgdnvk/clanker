@@ -655,10 +655,9 @@ func TestTaskLeaseReturnsWorkFromADeadAgent(t *testing.T) {
 	if done.ReportID != "SCAN-RESTARTED" {
 		t.Fatalf("report id = %q", done.ReportID)
 	}
-	// attempts counts every claim plus every requeue: initial claim, the
-	// expired-lease requeue, and the retry claim sum to 3 here.
-	if done.Attempts != 3 {
-		t.Fatalf("attempts = %d, want 3 (claim + requeue + retry claim)", done.Attempts)
+	// attempts counts CLAIMS: the first claim and the retry claim.
+	if done.Attempts != 2 {
+		t.Fatalf("attempts = %d, want 2 (first claim + retry claim)", done.Attempts)
 	}
 }
 

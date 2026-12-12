@@ -77,12 +77,12 @@ func TestIntelRefreshDuePinsDatasetAwareness(t *testing.T) {
 	freshFile := 1 * time.Hour
 	staleFile := 8 * 24 * time.Hour
 	cases := []struct {
-		name     string
-		cfg      agent.Config
-		exists   bool
-		age      time.Duration
-		present  bool
-		want     bool
+		name    string
+		cfg     agent.Config
+		exists  bool
+		age     time.Duration
+		present bool
+		want    bool
 	}{
 		{"dataset fresh, never pulled", agent.Config{}, true, freshFile, true, false},
 		{"dataset fresh, pulled recently", agent.Config{LastIntelPull: now.Add(-1 * time.Hour)}, true, freshFile, true, false},

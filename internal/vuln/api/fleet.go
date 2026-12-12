@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
+	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
 )
@@ -326,6 +327,10 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		KEVCount:     rep.Summary.KEVCount,
 	}
 	if err := s.store.SaveRun(r.Context(), rec, payload); err != nil {
+		if errors.Is(err, intel.ErrRunOwnedByAnotherHost) {
+			writeError(w, http.StatusConflict, "report_id_conflict", "that report id belongs to another endpoint; the stored report was not replaced")
+			return
+		}
 		s.log.Error("store agent report", "agent", ag.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "store_error", "could not store the report")
 		return
@@ -434,6 +439,10 @@ func (s *Server) writeFleetError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "agent_not_found", "no such agent")
 	case errors.Is(err, fleet.ErrNotRevoked):
 		writeError(w, http.StatusConflict, "agent_active", "revoke the endpoint before removing it")
+	case errors.Is(err, fleet.ErrTaskNotRunning):
+		writeError(w, http.StatusConflict, "task_not_running", "this task was not claimed by the endpoint, so it cannot report an outcome")
+	case errors.Is(err, fleet.ErrStaleAttempt):
+		writeError(w, http.StatusConflict, "stale_attempt", "this outcome is for an earlier attempt of the task; the current attempt is still in progress or was reassigned")
 	default:
 		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
 	}
@@ -616,6 +625,7 @@ func (s *Server) handleAgentCompleteTask(w http.ResponseWriter, r *http.Request)
 	}
 	var body struct {
 		TaskID   string `json:"task_id"`
+		Attempt  int    `json:"attempt"`
 		Status   string `json:"status"`
 		Note     string `json:"note"`
 		ReportID string `json:"report_id"`
@@ -632,7 +642,36 @@ func (s *Server) handleAgentCompleteTask(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_request", "status must be done or failed")
 		return
 	}
-	if err := s.fleet.CompleteTask(r.Context(), ag.ID, body.TaskID, body.Status, body.Note, body.ReportID); err != nil {
+	// Success needs evidence: a stored report, produced by THIS endpoint, that
+	// declares complete coverage. Anything less is a failure, not a success.
+	if body.Status == fleet.TaskDone {
+		if strings.TrimSpace(body.ReportID) == "" {
+			writeError(w, http.StatusConflict, "report_required", "a successful scan must name the report it stored")
+			return
+		}
+		rec, rep, err := s.store.AssessmentByID(r.Context(), body.ReportID)
+		if errors.Is(err, intel.ErrNoAssessment) {
+			writeError(w, http.StatusConflict, "report_not_found", "no stored report has that id; the task cannot be marked done")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+			return
+		}
+		if !strings.EqualFold(strings.TrimSpace(rec.Host), strings.TrimSpace(ag.Host)) {
+			writeError(w, http.StatusConflict, "report_host_mismatch", "that report belongs to another endpoint")
+			return
+		}
+		if rep.Metadata.Complete == nil || !*rep.Metadata.Complete {
+			msg := "the stored report does not declare complete coverage, so the task cannot be marked done"
+			if len(rep.Metadata.IncompleteReasons) > 0 {
+				msg += ": " + strings.Join(rep.Metadata.IncompleteReasons, "; ")
+			}
+			writeError(w, http.StatusConflict, "report_incomplete", msg)
+			return
+		}
+	}
+	if err := s.fleet.CompleteTaskAttempt(r.Context(), ag.ID, body.TaskID, body.Attempt, body.Status, body.Note, body.ReportID); err != nil {
 		s.writeFleetError(w, err)
 		return
 	}

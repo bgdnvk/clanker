@@ -421,6 +421,9 @@ type Task struct {
 	RequestedAt time.Time  `json:"requested_at"`
 	StartedAt   *time.Time `json:"started_at,omitempty"`
 	Note        string     `json:"note,omitempty"`
+	// Attempts identifies this claim: the server echoes it back on completion
+	// so an outcome from an obsolete claim cannot be accepted.
+	Attempts int `json:"attempts,omitempty"`
 }
 
 // ClaimTask returns the next queued task, or nil when there is nothing to do.
@@ -497,7 +500,19 @@ func (c *Client) RequeueInterrupted(ctx context.Context) error {
 
 // CompleteTask reports the outcome of a claimed task.
 func (c *Client) CompleteTask(ctx context.Context, taskID, status, note, reportID string) error {
-	body := map[string]string{"task_id": taskID, "status": status, "note": note, "report_id": reportID}
+	return c.CompleteTaskAttempt(ctx, taskID, 0, status, note, reportID)
+}
+
+// CompleteTaskAttempt reports the outcome of a specific claim. A successful
+// outcome must name the stored report that proves it.
+func (c *Client) CompleteTaskAttempt(ctx context.Context, taskID string, attempt int, status, note, reportID string) error {
+	body := struct {
+		TaskID   string `json:"task_id"`
+		Attempt  int    `json:"attempt,omitempty"`
+		Status   string `json:"status"`
+		Note     string `json:"note"`
+		ReportID string `json:"report_id"`
+	}{TaskID: taskID, Attempt: attempt, Status: status, Note: note, ReportID: reportID}
 	return c.post(ctx, "/api/agents/tasks/complete", body, nil, nil)
 }
 

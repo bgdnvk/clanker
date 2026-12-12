@@ -55,7 +55,7 @@ var publicAPIPaths = map[string]bool{
 	// Work is pulled by the agent, authenticated with its own token in the handler.
 	"/api/agents/tasks/claim":    true,
 	"/api/agents/tasks/requeue":  true,
-	"/api/agent/download/":         true,
+	"/api/agent/download/":       true,
 	"/api/agents/tasks/complete": true,
 	// The intelligence snapshot is pulled by enrolled agents with their bearer
 	// token; dashboard sessions reach it through the same handler.
