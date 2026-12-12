@@ -147,6 +147,14 @@ func cmdWatch(args []string) int {
 	}
 }
 
+// scanRun and datasetReady are seams: production uses the real scan and the
+// real dataset check; tests substitute a fixed scan result so the task handler,
+// API, store and readback are the code under test.
+var (
+	scanRun      = scan.Run
+	datasetReady = intelDatasetPresent
+)
+
 // runTask executes one claimed scan and reports the outcome. The report is
 // uploaded even when the scan was incomplete, so partial evidence is kept, but
 // the task only succeeds when the stored report declares complete coverage.
@@ -166,13 +174,13 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath
 	}
 	// Intelligence before scanning: a dashboard scan must not run against an
 	// empty dataset. The pull is serialised and guarded.
-	if !intelDatasetPresent() {
+	if !datasetReady() {
 		_ = client.Checkin(ctx, agent.Status{State: "scanning", Phase: "intelligence", Percent: 40, Message: "pulling the intelligence snapshot", Version: version})
 		fmt.Fprintf(os.Stderr, "task %s: intelligence dataset missing; pulling before scanning\n", task.ID)
 		maybePullIntel(cfg)
 		_ = client.Checkin(ctx, agent.Status{State: "scanning", Phase: "intelligence", Percent: 55, Message: "intelligence snapshot ready", Version: version})
 	}
-	res, err := scan.Run(ctx, scan.Options{
+	res, err := scanRun(ctx, scan.Options{
 		Format:      "json",
 		SkipRender:  true,
 		ToolVersion: version,

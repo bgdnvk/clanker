@@ -951,7 +951,7 @@ func (s *Store) Tasks(ctx context.Context, agentID string, limit int) ([]Task, e
 		limit = 10
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
-		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC LIMIT ?`, agentID, limit)
+		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT ?`, agentID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -970,7 +970,7 @@ func (s *Store) Tasks(ctx context.Context, agentID string, limit int) ([]Task, e
 // LatestTask is the newest task for an endpoint, or nil when it never had one.
 func (s *Store) LatestTask(ctx context.Context, agentID string) (*Task, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
-		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC LIMIT 1`, agentID)
+		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1`, agentID)
 	t, err := scanTask(row)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
@@ -983,7 +983,7 @@ func (s *Store) LatestTask(ctx context.Context, agentID string) (*Task, error) {
 
 func (s *Store) pendingTask(ctx context.Context, agentID string) (*Task, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
-		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? AND status IN (?, ?) ORDER BY requested_at LIMIT 1`,
+		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? AND status IN (?, ?) ORDER BY requested_at, rowid LIMIT 1`,
 		agentID, TaskQueued, TaskRunning)
 	t, err := scanTask(row)
 	if errors.Is(err, ErrNotFound) {

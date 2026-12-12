@@ -26,6 +26,7 @@ import { InfoTooltip } from "../components/ui/InfoTooltip";
  * Everything that does not support one of those decisions moved into the "Technical detail"
  * disclosure at the bottom (severity split, coverage, limitations) or onto its own screen.
  */
+import { postureFor } from "../lib/posture";
 export default function Overview() {
 
   const overview = useAsync(() => api.overview());
@@ -76,6 +77,7 @@ export default function Overview() {
   const m = metrics.data;
 
   const open = sum?.open ?? 0;
+  const posture = postureFor({ remediationKnown: Boolean(sum), open, actionable: data.metrics.actionable ?? 0 });
   const overdue = sum?.overdue ?? 0;
   const triage = sum?.triage_assets ?? 0;
   const units = groups.data?.total ?? 0;
@@ -204,7 +206,12 @@ export default function Overview() {
             </InfoTooltip>
           </p>
           <p className="mt-1 text-lg leading-snug">
-            {open === 0 ? (
+            {posture.kind === "unknown" ? (
+              <>
+                Remediation status is unavailable, so open work cannot be counted
+                {data.metrics.actionable ? ` (${data.metrics.actionable} actionable in the last assessment)` : ""}. This is not an all-clear.
+              </>
+            ) : posture.kind === "clear" ? (
               <>No actionable findings in scope.</>
             ) : (
               <>

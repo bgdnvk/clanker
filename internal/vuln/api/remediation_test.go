@@ -215,7 +215,7 @@ func minimalReportWith(host, reportID, ecosystem, product, vuln, severity string
 		ReportID:      reportID,
 		Metadata: model.ScanMetadata{
 			ToolVersion: "test", StartedAt: now.Add(-time.Minute), FinishedAt: &now,
-			Mode: "local", Host: host,
+			Mode: "local", Host: host, Complete: declaredComplete(),
 		},
 		Findings: []model.Finding{{
 			Asset: host, Ecosystem: ecosystem, Product: product,
@@ -369,7 +369,7 @@ func TestVerificationRefusesAnythingButARealReceipt(t *testing.T) {
 			ReportID:      reportID,
 			Metadata: model.ScanMetadata{
 				ToolVersion: "test", StartedAt: finished.Add(-time.Minute), FinishedAt: &finished,
-				Mode: "local", Host: "web01",
+				Mode: "local", Host: "web01", Complete: declaredComplete(),
 			},
 			Findings: []model.Finding{{
 				Asset: "web01", Ecosystem: "Ubuntu:24.04", Product: product,

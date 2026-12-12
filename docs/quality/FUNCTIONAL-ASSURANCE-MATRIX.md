@@ -61,3 +61,27 @@ ubuntu2204clankertest (endpoints), local Docker.
 - [ ] Windows app detection validated on the real VM after v0.3.2 reinstall (BLOCKED on VM rescan)
 - [ ] Windows vulnerable-OS state validated (BLOCKED: no unpatched Windows snapshot available)
 - [ ] Linux vulnerable-state validation (BLOCKED: ubuntu2204clankertest SSH closed; patched-state validated)
+
+## Endpoint task evidence (branch fix/endpoint-report-evidence)
+
+Verified by automated tests on this branch (offline; no live endpoints, caches or credentials):
+
+- A task succeeds only with a stored, same-endpoint report that declares complete coverage (`api`: `TestCompleteDoneRequiresAStoredCompleteReport`, `TestEndpointScanRoundTrip` as the refusal case).
+- A queued task that no agent claimed cannot be completed; a late outcome from an obsolete claim is refused (`api`, `fleet`: `TestCompleteRejectsTasksThatWereNeverClaimed`, `TestLateOutcomeFromAnObsoleteAttemptIsRefused`).
+- The watcher task handler, API, store and readback run together: a complete scan succeeds with its finding visible; an incomplete scan is kept as partial evidence, fails with its reasons and stays visible (`cmd/clanker-guard-agent`: `TestWatcherTaskSucceedsOnlyWithAStoredCompleteReport`). The scan result is injected; the assessment engine is not run in this test.
+- A report id belongs to the endpoint that produced it (`intel`: `TestSaveRunRefusesToOverwriteAnotherHost`).
+- Latest-report and latest-task ordering is deterministic on ties (`intel`, `fleet`).
+- Intelligence snapshots keep source table definitions and accept later writes (`api`: `TestSnapshotSupportsLaterWrites`).
+- An interrupted snapshot install restores the previous dataset; endpoint-local run history survives an install (`agent`: `TestPullIntelRestoresThePreviousDatasetWhenInstallFails`, `TestPullIntelKeepsLocalRunHistory`).
+- Two enrollments in one directory keep separate pending queues (`agent`: `TestQueuePathSeparatesIdentitiesSharingADirectory`).
+- An incomplete report cannot resolve findings; undeclared coverage cannot reconcile absences; verification needs a complete assessment (`scan`, `api`).
+- Overview never shows an all-clear when remediation status is unknown or disagrees (`web`: `posture.test.ts`); New Scan says Finished only when every requested endpoint is done (`web`: `endpoint-batch.test.ts`).
+- The container CI job builds the UI before the image (`.github/workflows/security.yml`, checked by parsing the YAML; not run in CI).
+
+Not verified on this branch:
+
+- Replay handling, transient-error retries, lost acknowledgements and retry exhaustion beyond the attempt rules above.
+- Browser readback of a report, and the Playwright suites.
+- Run-history display of completeness.
+- Scoped coverage: one incomplete check currently makes the whole report incomplete for resolutions, which is conservative.
+- govulncheck, gosec and the npm audit steps in CI, which fail on the reviewed commit. Not triaged to fixes in this branch.

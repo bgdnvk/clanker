@@ -42,7 +42,7 @@ func (c *windowsFixtureCollector) CollectState(ctx context.Context, opts invento
 		DisplayVersion:  "23H2",
 		Build:           "10.0.22631.3155",
 		Edition:         "Professional",
-		WUAStatus:       "unavailable: fixture host has no update service",
+		WUAStatus:       "ok",
 		CollectorStatus: map[string]string{"identity": "ok"},
 	}, nil
 }

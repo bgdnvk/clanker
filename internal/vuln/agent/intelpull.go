@@ -102,18 +102,85 @@ func PullIntel(ctx context.Context, cfg Config, cachePath string, logf func(form
 	if err := verifySQLite(tmpName); err != nil {
 		return res, fmt.Errorf("the downloaded snapshot is not a valid database: %w", err)
 	}
-
-	// Swap: keep the previous dataset as a backup, then atomically rename.
-	if _, err := os.Stat(cachePath); err == nil {
-		_ = os.Rename(cachePath, cachePath+".previous")
+	// The snapshot holds only shared intelligence. This endpoint's own history
+	// lives in the dataset being replaced, so carry it across before the swap.
+	if err := carryLocalHistory(tmpName, cachePath); err != nil {
+		return res, fmt.Errorf("keep local history: %w", err)
 	}
-	if err := os.Rename(tmpName, cachePath); err != nil {
+	if err := verifySQLite(tmpName); err != nil {
+		return res, fmt.Errorf("the snapshot is not a valid database after carrying local history: %w", err)
+	}
+
+	// Swap reversibly: set the previous dataset aside, install the new one, and
+	// put the previous dataset back if the install fails. The endpoint never
+	// ends up without a usable dataset.
+	previous := cachePath + ".previous"
+	hadPrevious := false
+	if _, err := os.Stat(cachePath); err == nil {
+		if err := renameFile(cachePath, previous); err != nil {
+			return res, fmt.Errorf("set aside the previous dataset: %w", err)
+		}
+		hadPrevious = true
+	}
+	if err := renameFile(tmpName, cachePath); err != nil {
+		if hadPrevious {
+			_ = renameFile(previous, cachePath)
+		}
 		return res, fmt.Errorf("install snapshot: %w", err)
 	}
 	res.Pulled = true
 	res.Bytes = n
 	res.SHA256 = expect
 	return res, nil
+}
+
+// renameFile is os.Rename; tests replace it to simulate an interrupted install.
+var renameFile = os.Rename
+
+// localHistoryTables are endpoint-local tables that survive a snapshot install.
+var localHistoryTables = []string{"runs", "scan_jobs"}
+
+// carryLocalHistory copies this endpoint's local history from the dataset being
+// replaced into the new file. Missing tables are skipped; existing rows win.
+func carryLocalHistory(newPath, oldPath string) error {
+	if _, err := os.Stat(oldPath); err != nil {
+		return nil // nothing local to keep
+	}
+	db, err := openSQLiteRW(newPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.Exec(`ATTACH DATABASE ? AS old`, oldPath); err != nil {
+		return fmt.Errorf("attach previous dataset: %w", err)
+	}
+	defer db.Exec(`DETACH DATABASE old`)
+	for _, table := range localHistoryTables {
+		var inOld int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM old.sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&inOld); err != nil {
+			return err
+		}
+		if inOld == 0 {
+			continue
+		}
+		var inNew int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM main.sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&inNew); err != nil {
+			return err
+		}
+		if inNew == 0 {
+			var ddl string
+			if err := db.QueryRow(`SELECT sql FROM old.sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&ddl); err != nil {
+				return err
+			}
+			if _, err := db.Exec(ddl); err != nil {
+				return fmt.Errorf("recreate %s: %w", table, err)
+			}
+		}
+		if _, err := db.Exec(fmt.Sprintf(`INSERT OR IGNORE INTO main.%s SELECT * FROM old.%s`, table, table)); err != nil {
+			return fmt.Errorf("carry %s: %w", table, err)
+		}
+	}
+	return nil
 }
 
 // verifySQLite checks the downloaded file opens and passes a quick integrity

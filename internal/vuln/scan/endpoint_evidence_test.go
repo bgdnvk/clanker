@@ -44,3 +44,24 @@ func TestCompletenessOfRequiresEveryRequiredCheck(t *testing.T) {
 		})
 	}
 }
+
+// TestIncompleteReportCannotResolveFindings: a partial assessment keeps its new
+// observations but may not claim that an earlier finding is resolved.
+func TestIncompleteReportCannotResolveFindings(t *testing.T) {
+	rep := model.Report{Delta: &model.Delta{NewFindings: []string{"F-NEW"}, ResolvedFindings: []string{"F-GONE"}}}
+	applyCompleteness(&rep, false, []string{"the Windows Update Agent did not run"})
+	if rep.Delta.ResolvedFindings != nil {
+		t.Fatalf("an incomplete report resolved %v", rep.Delta.ResolvedFindings)
+	}
+	if len(rep.Delta.NewFindings) != 1 {
+		t.Fatalf("new observations dropped: %v", rep.Delta.NewFindings)
+	}
+	if rep.Metadata.Complete == nil || *rep.Metadata.Complete {
+		t.Fatal("the verdict must be recorded as incomplete")
+	}
+	complete := model.Report{Delta: &model.Delta{ResolvedFindings: []string{"F-GONE"}}}
+	applyCompleteness(&complete, true, nil)
+	if len(complete.Delta.ResolvedFindings) != 1 {
+		t.Fatal("a complete report must keep its resolutions")
+	}
+}

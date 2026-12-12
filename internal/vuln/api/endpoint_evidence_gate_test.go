@@ -34,3 +34,10 @@ func TestAbsenceReconciliationNeedsDeclaredCoverage(t *testing.T) {
 		t.Fatalf("an undeclared-coverage rescan moved the item: before=%s after=%s", before[0].State, after[0].State)
 	}
 }
+
+// declaredComplete is the coverage verdict of an assessment that ran every
+// required check.
+func declaredComplete() *bool {
+	v := true
+	return &v
+}

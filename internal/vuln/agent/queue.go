@@ -49,7 +49,15 @@ func QueuePath(configPath string) string {
 	if configPath == "" {
 		configPath = ConfigPath()
 	}
-	return filepath.Join(filepath.Dir(configPath), "queue")
+	dir := filepath.Dir(configPath)
+	base := filepath.Base(configPath)
+	// The default enrollment keeps the original queue directory, so existing
+	// installs keep their spooled reports. Any other enrollment gets its own queue,
+	// so two identities that share a directory never share pending records.
+	if base == "agent.json" {
+		return filepath.Join(dir, "queue")
+	}
+	return filepath.Join(dir, "queue-"+strings.TrimSuffix(base, filepath.Ext(base)))
 }
 
 // OpenQueue creates (if needed) and returns the queue in dir.

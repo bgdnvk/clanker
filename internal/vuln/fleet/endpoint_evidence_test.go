@@ -37,3 +37,43 @@ func TestLateOutcomeFromAnObsoleteAttemptIsRefused(t *testing.T) {
 		t.Fatalf("outcome from the running attempt: %v", err)
 	}
 }
+
+// TestTasksRequestedInTheSameSecondKeepTheirOrder: requested_at has one-second
+// precision, so two tasks can share a timestamp. The operator must see the
+// newer task, and the endpoint must receive the older one first.
+func TestTasksRequestedInTheSameSecondKeepTheirOrder(t *testing.T) {
+	st, now := newStore(t)
+	ctx := context.Background()
+	agent, token, err := st.Enroll(ctx, "web31", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = token
+	first, _, err := st.QueueScan(ctx, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimTask(ctx, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CompleteTaskAttempt(ctx, agent.ID, first.ID, 0, TaskDone, "scan finished", "SCAN-FIRST"); err != nil {
+		t.Fatal(err)
+	}
+	// Same instant: the clock does not move between the two requests.
+	second, _, err := st.QueueScan(ctx, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.RequestedAt.Equal(first.RequestedAt) {
+		_ = now
+		t.Fatalf("setup: the requests were not in the same second")
+	}
+	latest, err := st.LatestTask(ctx, agent.ID)
+	if err != nil || latest == nil || latest.ID != second.ID {
+		t.Fatalf("latest task = %+v %v, want the newer request %s", latest, err, second.ID)
+	}
+	claimed, err := st.ClaimTask(ctx, agent.ID)
+	if err != nil || claimed == nil || claimed.ID != second.ID {
+		t.Fatalf("claim = %+v %v, want %s", claimed, err, second.ID)
+	}
+}

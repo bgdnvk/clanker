@@ -488,6 +488,16 @@ func (s *Server) handleRemediationVerify(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	// Verification needs an assessment that covered what it was asked to. A
+	// partial assessment cannot show that a fix worked: its absences are not evidence.
+	if _, vrep, verr := s.store.AssessmentByID(r.Context(), rec.ID); verr != nil {
+		writeError(w, http.StatusConflict, "verification_report_unreadable", verr.Error())
+		return
+	} else if vrep.Metadata.Complete == nil || !*vrep.Metadata.Complete {
+		writeError(w, http.StatusConflict, "verification_report_incomplete",
+			"the assessment that would verify this fix does not declare complete coverage; run a complete scan")
+		return
+	}
 	updated, err := s.remediate.MarkVerified(r.Context(), item.ID, rec.ID)
 	if err != nil {
 		if errors.Is(err, remediate.ErrNotFound) {
