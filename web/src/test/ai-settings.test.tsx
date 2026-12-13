@@ -83,7 +83,9 @@ describe("AI settings", () => {
     );
 
     expect(await screen.findByText("AI provider")).toBeInTheDocument();
-    expect(screen.getByText("••••cdef")).toBeInTheDocument();
+    // The mask arrives with the settings response, which resolves after the
+    // heading: wait for it instead of racing the render.
+    expect(await screen.findByText("••••cdef")).toBeInTheDocument();
     // The password field must be empty: a saved key is never sent to the browser.
     const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
     expect(keyInput.value).toBe("");

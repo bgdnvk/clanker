@@ -570,9 +570,13 @@ function TypeCard({
       onClick={onSelect}
       disabled={disabled}
       aria-pressed={selected}
+      // The selected border is also set inline: .card declares border-border in
+      // the same cascade layer as any utility override, so the highlighted
+      // border must not depend on stylesheet ordering to be visible.
+      style={selected ? { borderColor: "var(--accent)" } : undefined}
       className={cn(
         "card p-4 text-left transition-colors",
-        selected && "border-accent ring-1 ring-accent/40",
+        selected && "card-selected",
         disabled ? "cursor-not-allowed opacity-70" : "hover:border-accent/60",
       )}
     >
