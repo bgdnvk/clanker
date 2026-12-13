@@ -182,7 +182,9 @@ func maybePullIntel(cfg agent.Config) {
 	if err := agent.SaveConfig(agent.ConfigPath(), cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not record the intelligence pull: %v\n", err)
 	}
-	res, err := agent.PullIntel(context.Background(), cfg, cachePath, func(format string, a ...any) {
+	pullCtx, pullCancel := context.WithTimeout(context.Background(), 50*time.Minute)
+	defer pullCancel()
+	res, err := agent.PullIntel(pullCtx, cfg, cachePath, func(format string, a ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", a...)
 	})
 	if err != nil {

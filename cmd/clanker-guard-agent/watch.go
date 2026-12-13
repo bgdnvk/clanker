@@ -136,7 +136,11 @@ func cmdWatch(args []string) int {
 			}
 		}
 		if task != nil {
-			runTask(ctx, cfg, task, *configPath)
+			// A task runs under a deadline so no single scan or download can
+			// wedge the loop: the endpoint always comes back for work.
+			taskCtx, cancel := context.WithTimeout(ctx, maxTaskDuration)
+			runTask(taskCtx, cfg, task, *configPath)
+			cancel()
 			if *once {
 				return 0
 			}
@@ -146,6 +150,10 @@ func cmdWatch(args []string) int {
 		}
 	}
 }
+
+// maxTaskDuration bounds one claimed task end to end, including the
+// intelligence pull. Well above a full assessment, far below "forever".
+var maxTaskDuration = 90 * time.Minute
 
 // scanRun and datasetReady are seams: production uses the real scan and the
 // real dataset check; tests substitute a fixed scan result so the task handler,

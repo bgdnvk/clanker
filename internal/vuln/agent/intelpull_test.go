@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,4 +131,47 @@ func TestPullIntelRequiresEnrollment(t *testing.T) {
 		t.Fatalf("an unenrolled agent must refuse with a reason: %+v", res)
 	}
 	_ = fmt.Sprintf
+}
+
+// TestPullIntelAbortsAStalledDownload: a connection that stops delivering
+// bytes must fail the pull instead of blocking the watcher forever. Before the
+// stall detector existed, this hung until the process was killed.
+func TestPullIntelAbortsAStalledDownload(t *testing.T) {
+	origStall, origTotal := stallTimeout, pullTotalTimeout
+	stallTimeout, pullTotalTimeout = 300*time.Millisecond, 10*time.Second
+	t.Cleanup(func() { stallTimeout, pullTotalTimeout = origStall, origTotal })
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Intel-SHA256", strings.Repeat("a", 64))
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("partial-bytes"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-release // never finishes: the connection is half-open
+	}))
+	defer func() { close(release); srv.Close() }()
+
+	cache := filepath.Join(t.TempDir(), "intel.db")
+	cfg := Config{Server: srv.URL, Token: "enrolled-token", AllowInsecureHTTP: true}
+	done := make(chan error, 1)
+	go func() {
+		_, err := PullIntel(context.Background(), cfg, cache, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a stalled download must be reported as a failure")
+		}
+		if !strings.Contains(err.Error(), "stalled") {
+			t.Fatalf("error does not explain the stall: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("PullIntel blocked on a stalled connection")
+	}
+	if _, err := os.Stat(cache); err == nil {
+		t.Fatal("a failed pull must not install a partial dataset")
+	}
 }

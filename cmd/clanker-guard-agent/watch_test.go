@@ -101,3 +101,14 @@ func TestIntelRefreshDuePinsDatasetAwareness(t *testing.T) {
 		})
 	}
 }
+
+// TestTaskDeadlineIsBounded: the watcher bounds each task so a hung scan or
+// download cannot stop the endpoint from claiming new work.
+func TestTaskDeadlineIsBounded(t *testing.T) {
+	if maxTaskDuration <= 0 {
+		t.Fatal("a task must have a deadline")
+	}
+	if maxTaskDuration > 4*time.Hour {
+		t.Fatalf("task deadline %s is too long to protect the loop", maxTaskDuration)
+	}
+}

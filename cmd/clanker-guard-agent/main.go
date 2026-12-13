@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
@@ -258,7 +259,9 @@ func cmdFeeds(args []string) int {
 			fmt.Fprintln(os.Stderr, "error: "+err.Error())
 			return 3
 		}
-		res, err := agent.PullIntel(context.Background(), cfg, cacheOrDefault(*cachePath), func(format string, a ...any) {
+		pullCtx, pullCancel := context.WithTimeout(context.Background(), 50*time.Minute)
+		defer pullCancel()
+		res, err := agent.PullIntel(pullCtx, cfg, cacheOrDefault(*cachePath), func(format string, a ...any) {
 			fmt.Fprintf(os.Stderr, format+"\n", a...)
 		})
 		if err != nil {

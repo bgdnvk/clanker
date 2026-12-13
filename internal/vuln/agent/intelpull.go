@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -56,8 +57,18 @@ func PullIntel(ctx context.Context, cfg Config, cachePath string, logf func(form
 	// Do NOT set Accept-Encoding manually: Go's transport adds gzip and
 	// decompresses transparently only when it set the header itself, and
 	// the committed checksum covers the uncompressed bytes.
-	client := &http.Client{Timeout: 0} // large transfer; context governs
-	resp, err := client.Do(req)
+	// A large transfer, but never an unbounded one. A stalled connection must
+	// fail so the watcher retries instead of blocking on it forever: the whole
+	// pull is capped, and the reader below cancels it if no bytes arrive for
+	// stallTimeout (a half-open TCP connection looks exactly like that).
+	ctx, cancel := context.WithTimeout(ctx, pullTotalTimeout)
+	defer cancel()
+	ctx, cancelStall := context.WithCancel(ctx)
+	defer cancelStall()
+	stall := time.AfterFunc(stallTimeout, cancelStall)
+	defer stall.Stop()
+	client := &http.Client{Timeout: 0}
+	resp, err := client.Do(req.WithContext(ctx))
 	if err != nil {
 		return res, fmt.Errorf("could not reach the server: %w", err)
 	}
@@ -88,9 +99,13 @@ func PullIntel(ctx context.Context, cfg Config, cachePath string, logf func(form
 	defer os.Remove(tmpName)
 
 	hasher := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, hasher), resp.Body)
+	n, err := io.Copy(io.MultiWriter(tmp, hasher), &progressReader{r: resp.Body, stall: stall})
 	if err != nil {
 		tmp.Close()
+		if ctx.Err() != nil {
+			return res, fmt.Errorf("download stalled after %d bytes (no data for %s, or longer than %s total); the previous dataset is unchanged",
+				n, stallTimeout, pullTotalTimeout)
+		}
 		return res, fmt.Errorf("download interrupted after %d bytes: %w", n, err)
 	}
 	if err := tmp.Close(); err != nil {
@@ -132,6 +147,30 @@ func PullIntel(ctx context.Context, cfg Config, cachePath string, logf func(form
 	res.Bytes = n
 	res.SHA256 = expect
 	return res, nil
+}
+
+// Download bounds. Both are variables so tests can shorten them.
+var (
+	// stallTimeout is how long a download may receive no bytes before it is
+	// aborted.
+	stallTimeout = 90 * time.Second
+	// pullTotalTimeout caps the whole pull, including verification and install.
+	pullTotalTimeout = 45 * time.Minute
+)
+
+// progressReader resets the stall timer on every successful read, so a slow but
+// progressing transfer is never aborted while a stalled one is.
+type progressReader struct {
+	r     io.Reader
+	stall *time.Timer
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 && p.stall != nil {
+		p.stall.Reset(stallTimeout)
+	}
+	return n, err
 }
 
 // renameFile is os.Rename; tests replace it to simulate an interrupted install.
