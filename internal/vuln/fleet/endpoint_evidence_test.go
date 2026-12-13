@@ -77,3 +77,30 @@ func TestTasksRequestedInTheSameSecondKeepTheirOrder(t *testing.T) {
 		t.Fatalf("claim = %+v %v, want %s", claimed, err, second.ID)
 	}
 }
+
+// TestIdleCheckinKeepsTheFindingCount: an idle check-in carries no finding
+// count (the version announcement sends none). It must not overwrite the count
+// the last upload stored; a completed upload with zero findings still does.
+func TestIdleCheckinKeepsTheFindingCount(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	ag, _, err := st.Enroll(ctx, "web40", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Checkin(ctx, ag.ID, Checkin{State: StateReporting, Phase: "upload", Percent: 99, Message: "uploading report", Findings: 18}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Checkin(ctx, ag.ID, Checkin{State: StateIdle, Phase: "idle", Percent: 100, Message: "watching for work", Version: "0.4.16"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Get(ctx, ag.ID); got.Findings != 18 {
+		t.Fatalf("an idle check-in reset the finding count to %d, want 18", got.Findings)
+	}
+	if err := st.Checkin(ctx, ag.ID, Checkin{State: StateReporting, Phase: "upload", Percent: 99, Message: "uploading report", Findings: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Get(ctx, ag.ID); got.Findings != 0 {
+		t.Fatalf("a completed upload with no findings must record zero, got %d", got.Findings)
+	}
+}

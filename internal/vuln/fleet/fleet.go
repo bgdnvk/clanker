@@ -461,12 +461,13 @@ func (s *Store) Checkin(ctx context.Context, agentID string, ci Checkin) error {
 	}
 	now := s.now()
 	res, err := s.db.ExecContext(ctx, `UPDATE agents SET
-		state = ?, phase = ?, percent = ?, message = ?, findings = ?,
+		state = ?, phase = ?, percent = ?, message = ?,
+		findings = CASE WHEN ? = ? OR ? > 0 THEN ? ELSE findings END,
 		version = CASE WHEN ? <> '' THEN ? ELSE version END,
 		os = CASE WHEN ? <> '' THEN ? ELSE os END,
 		last_seen = ? WHERE id = ? AND revoked = 0`,
 		ci.State, truncate(ci.Phase, 64), clampPercent(ci.Percent), truncate(ci.Message, 500),
-		ci.Findings, truncate(ci.Version, 64), truncate(ci.Version, 64),
+		ci.State, StateReporting, ci.Findings, ci.Findings, truncate(ci.Version, 64), truncate(ci.Version, 64),
 		truncate(ci.OS, 120), truncate(ci.OS, 120), now.Format(time.RFC3339), agentID)
 	if err != nil {
 		return err
