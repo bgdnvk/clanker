@@ -62,12 +62,7 @@ func cmdWatch(args []string) int {
 	client := agent.New(cfg.Server, cfg.Token)
 	// Recover durable outcomes before returning an interrupted claim to the
 	// queue. A one-shot sync is never evidence of a crashed service.
-	recovered := flushPending(*configPath)
-	if recovered && !*once {
-		if err := client.RequeueInterrupted(context.Background()); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not requeue interrupted work: %v\n", err)
-		}
-	}
+	recoverInterrupted := !*once
 	agent.AppendLog("watcher started (server %s, agent %s, version %s)", cfg.Server, cfg.AgentID, version)
 	fmt.Fprintf(os.Stderr, "watching %s as %s — scans requested from the dashboard start immediately\n",
 		cfg.Server, cfg.AgentID)
@@ -90,18 +85,19 @@ func cmdWatch(args []string) int {
 	ctx := context.Background()
 	backoff := time.Second
 	for {
-		if !recovered {
-			recovered = flushPending(*configPath)
-			if !recovered {
-				if *once {
-					return 4
-				}
-				time.Sleep(backoff)
-				backoff = min(30*time.Second, 2*backoff)
-				continue
+		// Replay before polling, including the first poll after reconnect.
+		// A revoked credential is terminal for uploads as well as claims.
+		var task *agent.Task
+		err := flushPending(*configPath)
+		if err == nil && recoverInterrupted {
+			if requeueErr := client.RequeueInterrupted(ctx); requeueErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: could not requeue interrupted work: %v\n", requeueErr)
 			}
+			recoverInterrupted = false
 		}
-		task, err := client.ClaimTaskWait(ctx, *hold)
+		if err == nil {
+			task, err = client.ClaimTaskWait(ctx, *hold)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0
@@ -124,10 +120,11 @@ func cmdWatch(args []string) int {
 			// endpoint as unreachable, so back off quietly rather than spamming.
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			agent.AppendLog("server unreachable: %v", err)
-			time.Sleep(backoff)
-			if backoff < 30*time.Second {
-				backoff *= 2
+			if *once {
+				return 4
 			}
+			time.Sleep(backoff)
+			backoff = min(30*time.Second, 2*backoff)
 			continue
 		}
 		backoff = time.Second
@@ -140,7 +137,7 @@ func cmdWatch(args []string) int {
 		// no version, so without this the dashboard keeps showing the version
 		// the agent ENROLLED as until the next scan — a self-updated agent
 		// would look outdated indefinitely.
-		if !versionAnnounced {
+		if !versionAnnounced && task == nil {
 			if err := client.Checkin(ctx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version}); err == nil {
 				versionAnnounced = true
 			}
@@ -151,13 +148,12 @@ func cmdWatch(args []string) int {
 			taskCtx, cancel := context.WithTimeout(ctx, maxTaskDuration)
 			runTask(taskCtx, cfg, task, *configPath)
 			cancel()
-			recovered = false
-			if *once && !flushPending(*configPath) {
-				return 4
+			if *once {
+				if err := flushPending(*configPath); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 4
+				}
 			}
-		}
-		if task == nil {
-			recovered = flushPending(*configPath)
 		}
 		if *once {
 			return 0
@@ -267,18 +263,17 @@ func intelDatasetPresentAt(cachePath string) (bool, error) {
 	return usable, err
 }
 
-func flushPending(path string) bool {
+func flushPending(path string) error {
 	rep, err := startReporting(path, false)
-	if err != nil || rep == nil {
-		return false
+	if err != nil {
+		return err
+	}
+	if rep == nil {
+		return agent.ErrNotEnrolled
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if err := rep.flushQueue(ctx, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return false
-	}
-	return true
+	return rep.flushQueue(ctx, os.Stderr)
 }
 
 func heartbeatTask(ctx context.Context, client *agent.Client, cfg agent.Config, task *agent.Task, path string, interval time.Duration) {

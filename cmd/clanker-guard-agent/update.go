@@ -168,14 +168,9 @@ func maybePullIntel(ctx context.Context, cfg agent.Config, configPath string) {
 	defer pullMu.Unlock()
 	now := time.Now()
 	cachePath := scan.DefaultCachePath()
-	var cacheAge time.Duration
-	var cacheExists bool
-	if st, err := os.Stat(cachePath); err == nil {
-		cacheExists = true
-		cacheAge = now.Sub(st.ModTime())
-	}
-	datasetPresent, _ := intelDatasetPresentAt(cachePath)
-	if !intelRefreshDue(cfg, cacheExists, cacheAge, datasetPresent, now) {
+	last, err := agent.SnapshotCVETime(ctx, cachePath)
+	present := err == nil && !last.IsZero()
+	if !intelRefreshDue(cfg, present, now.Sub(last), present, now) {
 		return
 	}
 	pullCtx, pullCancel := context.WithTimeout(ctx, 50*time.Minute)

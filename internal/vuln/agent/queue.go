@@ -24,7 +24,6 @@ const (
 	queueFileSuffix = ".json"
 )
 
-// Queued is one spooled report awaiting upload.
 // Delivery identifies the enrollment and task which own a queued result.
 // Older standalone queue entries have the zero value.
 type Delivery struct {
@@ -36,6 +35,7 @@ type Delivery struct {
 	Note    string `json:"note,omitempty"`
 }
 
+// Queued is one spooled report awaiting upload.
 type Queued struct {
 	Delivery
 	Path       string
@@ -203,12 +203,14 @@ func (q *Queue) List() ([]Queued, error) {
 	for _, item := range q.entries() {
 		raw, err := os.ReadFile(item)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("read queued delivery: %w", err)
 		}
 		var env queueEnvelope
 		if err := json.Unmarshal(raw, &env); err != nil {
-			// A corrupt entry must not block the queue forever.
-			_ = os.Remove(item)
+			// Retain unreadable evidence outside the retry glob.
+			if moveErr := os.Rename(item, item+".corrupt"); moveErr != nil {
+				return nil, moveErr
+			}
 			continue
 		}
 		out = append(out, Queued{

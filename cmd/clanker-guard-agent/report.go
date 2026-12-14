@@ -24,7 +24,7 @@ func cmdEnroll(args []string) int {
 	fs.SetOutput(os.Stderr)
 	server := fs.String("server", "", "Clanker Guard server URL, e.g. https://guard.example:8787")
 	token := fs.String("enroll-token", "", "enrollment token shown in Settings → Agents")
-	host := fs.String("host", "", "hostname to enroll as (default: this host's name)")
+	host := fs.String("host", "", "confirm the local hostname reported by the inventory collector")
 	allowInsecure := fs.Bool("allow-insecure-http", false,
 		"permit a plain-HTTP server URL on a non-loopback address (lab networks only; not recommended)")
 	configPath := fs.String("config", "", "config file (default: user config dir/clanker-guard/agent.json)")
@@ -38,13 +38,14 @@ func cmdEnroll(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --server and --enroll-token are required")
 		return 3
 	}
-	hostname := strings.TrimSpace(*host)
-	if hostname == "" {
-		if h, err := os.Hostname(); err == nil {
-			hostname = h
-		} else {
-			hostname = "unknown"
-		}
+	hostname, err := os.Hostname()
+	if err != nil || strings.TrimSpace(hostname) == "" {
+		fmt.Fprintln(os.Stderr, "error: cannot determine the inventory hostname")
+		return 3
+	}
+	if alias := strings.TrimSpace(*host); alias != "" && !strings.EqualFold(alias, hostname) {
+		fmt.Fprintf(os.Stderr, "error: --host must match the inventory hostname %q so reports can be accepted\n", hostname)
+		return 3
 	}
 	if err := agent.ValidateTransport(*server, *allowInsecure); err != nil {
 		fmt.Fprintln(os.Stderr, "error: "+err.Error())

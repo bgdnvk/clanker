@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	_ "modernc.org/sqlite"
 )
 
@@ -173,5 +174,40 @@ func TestPullIntelAbortsAStalledDownload(t *testing.T) {
 	}
 	if _, err := os.Stat(cache); err == nil {
 		t.Fatal("a failed pull must not install a partial dataset")
+	}
+}
+
+func TestPullIntelKeepsUsableCVEsOnEmptyRefresh(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "intel.db")
+	db, err := openSQLiteRW(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nvd.EnsureSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	ns := nvd.NewStore(db)
+	now := time.Now().UTC().Truncate(time.Second)
+	ctx := t.Context()
+	seq, err := ns.RecordSyncStart(ctx, "cves", "full", time.Time{}, time.Time{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ns.SaveCVEs(ctx, []nvd.Record{{ID: "CVE-2026-0001", Status: "Analyzed"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := ns.RecordSyncFinish(ctx, seq, "ok", 1, 1, 0, 0, "", now); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	data, sum := buildTestSnapshot(t)
+	srv := serveSnapshot(t, data, sum, false)
+	defer srv.Close()
+	_, err = PullIntel(ctx, Config{Server: srv.URL, Token: "test"}, cache, nil)
+	if err == nil || !strings.Contains(err.Error(), "snapshot CVE data") {
+		t.Fatalf("refresh: %v", err)
+	}
+	if last, err := SnapshotCVETime(ctx, cache); err != nil || !last.Equal(now) {
+		t.Fatalf("previous intelligence lost: %v %v", last, err)
 	}
 }

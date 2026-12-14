@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	_ "modernc.org/sqlite"
 )
 
@@ -116,6 +117,21 @@ func PullIntel(ctx context.Context, cfg Config, cachePath string, logf func(form
 	}
 	if err := verifySQLite(tmpName); err != nil {
 		return res, fmt.Errorf("the downloaded snapshot is not a valid database: %w", err)
+	}
+	// Checksums alone do not show that a server has finished syncing its feeds.
+	// Preserve usable local application evidence on a failed or older refresh.
+	next, err := SnapshotCVETime(ctx, tmpName)
+	if err != nil {
+		return res, fmt.Errorf("incompatible intelligence snapshot: %w", err)
+	}
+	if _, err := os.Stat(cachePath); err == nil {
+		prev, err := SnapshotCVETime(ctx, cachePath)
+		if err != nil {
+			return res, fmt.Errorf("read installed intelligence: %w", err)
+		}
+		if !prev.IsZero() && next.Before(prev) {
+			return res, fmt.Errorf("snapshot CVE data is missing or older than the installed dataset")
+		}
 	}
 	// The snapshot holds only shared intelligence. This endpoint's own history
 	// lives in the dataset being replaced, so carry it across before the swap.
@@ -239,4 +255,29 @@ func verifySQLite(path string) error {
 		return fmt.Errorf("quick_check reported %q", ok)
 	}
 	return nil
+}
+
+// SnapshotCVETime returns the source sync time. A database with no usable
+// application feed has a zero timestamp, even if it has other intelligence.
+func SnapshotCVETime(ctx context.Context, path string) (time.Time, error) {
+	db, err := openSQLite(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer db.Close()
+	var tables int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('nvd_cves','nvd_sync_history')`).Scan(&tables); err != nil {
+		return time.Time{}, err
+	}
+	if tables == 0 {
+		return time.Time{}, nil
+	}
+	if tables != 2 {
+		return time.Time{}, fmt.Errorf("incomplete NVD schema")
+	}
+	last, ok, err := nvd.NewStore(db).UsableCVEs(ctx)
+	if err != nil || !ok {
+		return time.Time{}, err
+	}
+	return last.FinishedAt, nil
 }

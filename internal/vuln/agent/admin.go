@@ -159,7 +159,7 @@ type ConnectionProbe struct {
 	// TLS is "https", "plain-http", or "n/a".
 	TLS string
 	// Authenticated is true when the server accepted this agent's
-	// credential on a check-in.
+	// credential on a read-only probe.
 	Authenticated bool
 	// Latency is the round trip of the health request.
 	Latency time.Duration
@@ -167,9 +167,7 @@ type ConnectionProbe struct {
 	Error string
 }
 
-// ProbeConnection checks reachability, transport and authentication without
-// side effects beyond a check-in (which the server treats as "the agent is
-// alive").
+// ProbeConnection checks reachability, transport and authentication without changing status.
 func ProbeConnection(ctx context.Context, cfg Config) ConnectionProbe {
 	p := ConnectionProbe{TLS: "n/a"}
 	u, err := url.Parse(cfg.Server)

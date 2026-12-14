@@ -91,6 +91,9 @@ func TestQueueRejectsEmptyAndHandlesCorruptEntries(t *testing.T) {
 	if len(items) != 0 {
 		t.Fatalf("corrupt entry survived List: %v", items)
 	}
+	if _, err := os.Stat(filepath.Join(dir, "report-000000000000000009.json.corrupt")); err != nil {
+		t.Fatal("corrupt evidence was lost", err)
+	}
 	// Remove refuses paths that are not queue files.
 	if err := q.Remove(filepath.Join(dir, "..", "agent.json")); err == nil {
 		t.Fatal("Remove accepted a path outside the queue")

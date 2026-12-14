@@ -129,6 +129,7 @@ func TestSyncRegistryPreventsDuplicates(t *testing.T) {
 	if _, started, err := srv.syncOneSource(context.Background(), "kev", "manual", "tester"); err != nil || !started {
 		t.Fatalf("retry after completion: %v", err)
 	}
+	waitFor(t, func() bool { _, busy := srv.registry.get("kev"); return !busy })
 }
 
 func TestIntelSyncEndpoints(t *testing.T) {

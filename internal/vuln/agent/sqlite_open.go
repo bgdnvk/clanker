@@ -2,6 +2,7 @@ package agent
 
 import (
 	"database/sql"
+
 	"github.com/bgdnvk/clanker/internal/vuln/internal/sqlitepath"
 )
 

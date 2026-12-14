@@ -204,6 +204,8 @@ func hmacHex(secret string, body []byte) string {
 // package versions or evidence — a notification should say "you have 4 overdue items on
 // web01", not exfiltrate the estate to a chat log.
 func (s *Server) notifyDigest(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	settings := s.mustSettings()
 	raw := strings.TrimSpace(settings["notify.webhook_url"])
 	if raw == "" || s.remediate == nil {
@@ -217,20 +219,21 @@ func (s *Server) notifyDigest(ctx context.Context) {
 		return
 	}
 	// Nothing late and nothing new means nothing to say.
-	if sum.Overdue == 0 && sum.AcceptancesDue == 0 && len(s.newCriticalSince(settings["notify.last_sent"])) == 0 &&
-		len(s.silentAgents(time.Now().UTC())) == 0 {
+	newCritical := s.newCriticalSince(ctx, settings["notify.last_sent"])
+	quiet := s.silentAgents(ctx, time.Now().UTC())
+	if sum.Overdue == 0 && sum.AcceptancesDue == 0 && len(newCritical) == 0 && len(quiet) == 0 {
 		return
 	}
 	// Events, not just totals: what changed since the last message is what makes someone
 	// act. Each list is bounded, because a notification is a nudge, not a report.
 	events := map[string]any{}
-	if newCritical := s.newCriticalSince(settings["notify.last_sent"]); len(newCritical) > 0 {
+	if len(newCritical) > 0 {
 		events["new_critical"] = newCritical
 	}
-	if quiet := s.silentAgents(time.Now().UTC()); len(quiet) > 0 {
+	if len(quiet) > 0 {
 		events["agents_silent"] = quiet
 	}
-	if due := s.acceptancesDue(); len(due) > 0 {
+	if due := s.acceptancesDue(ctx); len(due) > 0 {
 		events["acceptances_expiring"] = due
 	}
 	payload := map[string]any{
@@ -276,7 +279,7 @@ func (s *Server) digestDue(settings map[string]string) bool {
 //
 // Bounded to five: the message should say "three new critical findings on web01", not
 // reproduce the queue. Hostnames and advisory ids only — no versions, no evidence.
-func (s *Server) newCriticalSince(since string) []map[string]string {
+func (s *Server) newCriticalSince(ctx context.Context, since string) []map[string]string {
 	if s.remediate == nil {
 		return nil
 	}
@@ -286,7 +289,7 @@ func (s *Server) newCriticalSince(since string) []map[string]string {
 			cutoff = ts
 		}
 	}
-	items, err := s.remediate.List(context.Background(), remediate.Filter{Severity: "critical", Limit: 200}, s.currentPolicy(nil))
+	items, err := s.remediate.List(ctx, remediate.Filter{Severity: "critical", Limit: 200}, s.currentPolicy(nil))
 	if err != nil {
 		return nil
 	}
@@ -309,11 +312,11 @@ func (s *Server) newCriticalSince(since string) []map[string]string {
 //
 // An agent that stopped reporting is the failure mode that makes a dashboard lie: the
 // findings look unchanged because nothing is arriving.
-func (s *Server) silentAgents(now time.Time) []map[string]string {
+func (s *Server) silentAgents(ctx context.Context, now time.Time) []map[string]string {
 	if s.fleet == nil {
 		return nil
 	}
-	agents, err := s.fleet.List(context.Background())
+	agents, err := s.fleet.List(ctx)
 	if err != nil {
 		return nil
 	}
@@ -336,11 +339,11 @@ func (s *Server) silentAgents(now time.Time) []map[string]string {
 }
 
 // acceptancesDue lists exceptions inside their warning window.
-func (s *Server) acceptancesDue() []map[string]string {
+func (s *Server) acceptancesDue(ctx context.Context) []map[string]string {
 	if s.remediate == nil {
 		return nil
 	}
-	items, err := s.remediate.AcceptancesDue(context.Background(), 14*24*time.Hour)
+	items, err := s.remediate.AcceptancesDue(ctx, 14*24*time.Hour)
 	if err != nil {
 		return nil
 	}

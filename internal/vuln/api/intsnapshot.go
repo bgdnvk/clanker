@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
-	"github.com/bgdnvk/clanker/internal/vuln/internal/sqlitepath"
 	"io"
 	"log"
 	"net/http"
@@ -17,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bgdnvk/clanker/internal/vuln/internal/sqlitepath"
 )
 
 // buildSnapshotEnvVar is set on a child invocation of this same binary that
@@ -68,6 +69,7 @@ type snapshotCache struct {
 
 const (
 	snapshotFileName      = "intel-snapshot.db"
+	snapshotFormat        = 1 // bump when changing the agent snapshot schema
 	snapshotFreshness     = 24 * time.Hour
 	snapshotBuildDeadline = 10 * time.Minute
 	snapshotWaitTimeout   = 45 * time.Second
@@ -246,14 +248,12 @@ func (s *Server) ensureSnapshotWarm(force bool) {
 		s.snapshot.mu.Lock()
 		again := s.snapshot.dirty
 		s.snapshot.dirty = false
-		s.snapshot.building = false
 		close(done)
-		s.snapshot.mu.Unlock()
 		if !again {
+			s.snapshot.building = false
+			s.snapshot.mu.Unlock()
 			return
 		}
-		s.snapshot.mu.Lock()
-		s.snapshot.building = true
 		s.snapshot.done = make(chan struct{})
 		done = s.snapshot.done
 		s.snapshot.mu.Unlock()
@@ -362,14 +362,21 @@ func (s *Server) adoptSnapshot() {
 	final := filepath.Join(dir, snapshotFileName)
 	sumBytes, err1 := os.ReadFile(final + ".sha256")
 	atBytes, err2 := os.ReadFile(final + ".builtat")
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || len(strings.TrimSpace(string(sumBytes))) != sha256.Size*2 {
 		return
 	}
 	at, err := time.Parse(time.RFC3339, strings.TrimSpace(string(atBytes)))
-	if err != nil || time.Since(at) > snapshotFreshness {
+	if err != nil || time.Since(at) > snapshotFreshness || at.After(time.Now()) {
 		return
 	}
-	if _, err := os.Stat(final); err != nil {
+	// Older snapshots lost primary keys and cannot support subsequent cache writes.
+	db, err := sql.Open("sqlite", sqlitepath.ReadOnly(final))
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != snapshotFormat {
 		return
 	}
 	s.snapshot.mu.Lock()
@@ -384,6 +391,15 @@ func (s *Server) adoptSnapshot() {
 // new one is ready; the rebuild happens in the background so no agent pull
 // ever waits on (or times out during) a build.
 func (s *Server) invalidateIntelSnapshot() {
+	if s.opts.DisableBackgroundJobs {
+		s.snapshot.mu.Lock()
+		warm := s.snapshot.path != "" || s.snapshot.building
+		s.snapshot.mu.Unlock()
+		if warm {
+			s.ensureSnapshotWarm(true)
+		}
+		return
+	}
 	go s.ensureSnapshotWarm(true)
 }
 
@@ -395,6 +411,10 @@ func buildSnapshot(ctx context.Context, src *sql.DB, srcPath, dstPath string) er
 		return err
 	}
 	defer dst.Close()
+	dst.SetMaxOpenConns(1)
+	if _, err := dst.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
+		return err
+	}
 	// Attach the live database read-only and copy table contents with SQL —
 	// one statement per table, consistent because SQLite takes a read
 	// transaction for the duration of the copy.
@@ -405,12 +425,19 @@ func buildSnapshot(ctx context.Context, src *sql.DB, srcPath, dstPath string) er
 		return fmt.Errorf("attach live database: %w", err)
 	}
 	defer dst.ExecContext(context.Background(), `DETACH DATABASE live`)
+	// Hold one consistent read snapshot for all source tables and their
+	// sync history, even when a feed update commits during the copy.
+	tx, err := dst.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, t := range snapshotTables {
 		// CREATE TABLE ... AS SELECT drops primary keys and UNIQUE constraints,
 		// so later upserts on the snapshot fail. Recreate each table from the
 		// source's own definition, then copy the rows.
 		var ddl sql.NullString
-		if err := dst.QueryRowContext(ctx,
+		if err := tx.QueryRowContext(ctx,
 			`SELECT sql FROM live.sqlite_master WHERE type = 'table' AND name = ?`, t).Scan(&ddl); err != nil {
 			if err == sql.ErrNoRows {
 				// A table the source build does not have yet (older server) is
@@ -422,16 +449,16 @@ func buildSnapshot(ctx context.Context, src *sql.DB, srcPath, dstPath string) er
 		if !ddl.Valid || ddl.String == "" {
 			continue
 		}
-		if _, err := dst.ExecContext(ctx, ddl.String); err != nil {
+		if _, err := tx.ExecContext(ctx, ddl.String); err != nil {
 			return fmt.Errorf("create %s: %w", t, err)
 		}
-		if _, err := dst.ExecContext(ctx, fmt.Sprintf(
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(
 			`INSERT INTO %s SELECT * FROM live.%s`, t, t)); err != nil {
 			return fmt.Errorf("copy %s: %w", t, err)
 		}
 	}
 	for _, idx := range snapshotIndexes {
-		if _, err := dst.ExecContext(ctx, idx); err != nil {
+		if _, err := tx.ExecContext(ctx, idx); err != nil {
 			// The table the index belongs to was absent in the source (an
 			// agent will tolerate that); anything else is a real failure.
 			if strings.Contains(err.Error(), "no such table") {
@@ -440,7 +467,10 @@ func buildSnapshot(ctx context.Context, src *sql.DB, srcPath, dstPath string) er
 			return fmt.Errorf("index: %w", err)
 		}
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA main.user_version=%d", snapshotFormat)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func sha256File(path string) (string, error) {

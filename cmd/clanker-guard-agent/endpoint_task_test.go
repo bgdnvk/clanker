@@ -38,6 +38,11 @@ func dashDo(t *testing.T, base, method, path, body string) (int, []byte) {
 // enrolls one endpoint through the same path an installer uses.
 func endpointHarness(t *testing.T) (*httptest.Server, agent.Config, string) {
 	t.Helper()
+	return endpointHarnessForHost(t, "e2e-endpoint")
+}
+
+func endpointHarnessForHost(t *testing.T, host string) (*httptest.Server, agent.Config, string) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("APPDATA", home)
@@ -68,7 +73,7 @@ func endpointHarness(t *testing.T) (*httptest.Server, agent.Config, string) {
 	if err := json.Unmarshal(body, &minted); err != nil || minted.EnrollToken == "" {
 		t.Fatalf("token: %v %s", err, body)
 	}
-	cfg, err := agent.New(ts.URL, "").Enroll(context.Background(), minted.EnrollToken, "e2e-endpoint", "linux", "0.4.16")
+	cfg, err := agent.New(ts.URL, "").Enroll(context.Background(), minted.EnrollToken, host, "linux", "0.4.16")
 	if err != nil {
 		t.Fatalf("enroll: %v", err)
 	}

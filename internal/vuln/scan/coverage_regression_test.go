@@ -58,3 +58,21 @@ func TestApplicationDataCannotCoverMissingPackageFeed(t *testing.T) {
 		t.Fatalf("missing package feed was considered clean: %+v", res.Report.Metadata)
 	}
 }
+
+func TestFailedHistoryWriteCannotReturnSuccess(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "cache.db")
+	seedCache(t, cache)
+	store, err := intel.OpenStore(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.DB().Exec("CREATE TRIGGER no_history BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'unavailable'); END")
+	store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := Run(t.Context(), Options{Root: fixtureRoot(t, true), CachePath: cache, Offline: true, SkipRender: true, Collectors: []inventory.Collector{&inventory.OSPackageCollector{}}})
+	if err == nil || result.ExitCode != 4 || !result.Incomplete || len(result.Report.Findings) == 0 {
+		t.Fatalf("storage failure: %+v %v", result, err)
+	}
+}

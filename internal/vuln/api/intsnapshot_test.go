@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"github.com/bgdnvk/clanker/internal/vuln/internal/sqlitepath"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/internal/sqlitepath"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 )
@@ -187,5 +187,26 @@ func TestSnapshotAdoptedAfterRestart(t *testing.T) {
 	}
 	if path != before {
 		t.Fatalf("restart did not adopt the existing snapshot: %q != %q", path, before)
+	}
+}
+
+func TestSnapshotDoesNotAdoptIncompatibleDatabase(t *testing.T) {
+	s, _ := newTestServer(t)
+	file, _, err := s.intelSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version=0"); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s.snapshot.path = ""
+	s.adoptSnapshot()
+	if s.snapshot.path != "" {
+		t.Fatal("adopted snapshot created without the current schema")
 	}
 }
