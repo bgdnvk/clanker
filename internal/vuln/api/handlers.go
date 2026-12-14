@@ -83,6 +83,7 @@ type countRow struct {
 }
 
 type coverageSummary struct {
+	Incomplete     int    `json:"incomplete"`
 	Assessed       int    `json:"assessed"`
 	Stale          int    `json:"stale"`
 	FailedRecent   int    `json:"failed_recent"`
@@ -122,27 +123,27 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		Limits:   []string{},
 		Errors:   []string{},
 	}
-	resp.Metrics.Assets = len(ds.Hosts)
-	// Revoked/removed hosts do not count as assets; findings still do. A host
-	// with a live agent is always an asset.
+	// Keep accepted evidence visible, but exclude removed hosts from coverage.
+	removed := map[string]bool{}
+	live := map[string]bool{}
 	if s.fleet != nil {
-		if rh, err := s.fleet.RemovedHosts(ctx); err == nil {
-			live := map[string]bool{}
-			if agents, lerr := s.fleet.List(ctx); lerr == nil {
-				for _, a := range agents {
-					if !a.Revoked {
-						live[strings.ToLower(a.Host)] = true
-					}
-				}
-			}
-			for h := range rh {
-				if !live[h] {
-					resp.Metrics.Assets--
-				}
+		var err error
+		removed, err = s.fleet.RemovedHosts(ctx)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "fleet_error", err.Error())
+			return
+		}
+		agents, err := s.fleet.List(ctx)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "fleet_error", err.Error())
+			return
+		}
+		for _, a := range agents {
+			if !a.Revoked {
+				live[strings.ToLower(a.Host)] = true
 			}
 		}
 	}
-
 	counts := map[string]int{}
 	limitations := map[string]bool{}
 	appsAgg := &appCoverageSummary{}
@@ -231,7 +232,20 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	now := s.opts.Now()
 	for _, hv := range ds.Hosts {
-		resp.Coverage.Assessed++
+		key := strings.ToLower(hv.Host)
+		if removed[key] && !live[key] {
+			continue
+		}
+		delete(live, key)
+		resp.Metrics.Assets++
+		if hv.Complete != nil && *hv.Complete {
+			resp.Coverage.Assessed++
+		} else {
+			resp.Coverage.Incomplete++
+		}
+		for _, reason := range hv.IncompleteReasons {
+			limitations[hv.Host+": "+reason] = true
+		}
 		if now.Sub(hv.FinishedAt) > staleAfterDays*24*time.Hour && !isPseudoAsset(hv.Host) {
 			resp.Coverage.Stale++
 		}
@@ -239,10 +253,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			resp.Coverage.LastScanAt = hv.FinishedAt.UTC().Format(time.RFC3339)
 		}
 	}
+	// An enrolled endpoint with no report is unassessed.
+	resp.Coverage.Incomplete += len(live)
 	resp.Coverage.StaleAfterDays = staleAfterDays
 
 	jobs, _ := s.store.ListJobs(ctx, 12)
+	linked := map[string]bool{}
 	for _, j := range jobs {
+		if j.ReportID != "" {
+			linked[j.ReportID] = true
+		}
 		row := activityRow{ID: j.ID, Kind: j.Kind, Host: j.Host, Status: j.Status,
 			Stage: j.Stage, Percent: j.Percent, Error: j.Error}
 		if j.FinishedAt != nil {
@@ -253,13 +273,25 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Activity = append(resp.Activity, row)
 	}
-	// Include historical assessments that have no job record (CLI scans).
+	// Include historical assessments without a matching activity row.
 	for _, run := range ds.Runs {
 		if len(resp.Activity) >= 12 {
 			break
 		}
+		if linked[run.ID] {
+			continue
+		}
+		status, kind := "completed", run.Mode
+		if kind == "" {
+			kind = "unknown"
+		}
+		if run.Complete == nil {
+			status = "unknown"
+		} else if !*run.Complete {
+			status = "incomplete"
+		}
 		resp.Activity = append(resp.Activity, activityRow{
-			ID: run.ID, Kind: "local", Host: run.Host, Status: "completed",
+			ID: run.ID, Kind: kind, Host: run.Host, Status: status, Error: strings.Join(run.IncompleteReasons, ", "),
 			FinishedAt: run.FinishedAt.UTC().Format(time.RFC3339),
 			Findings:   run.Findings, Actionable: run.Actionable, KEV: run.KEVCount, Percent: 100,
 		})
@@ -403,11 +435,10 @@ func (s *Server) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// scan history for this host
-	var history []intel.RunSummary
-	for _, run := range ds.Runs {
-		if run.Host == host {
-			history = append(history, run)
-		}
+	history, err := s.store.ListHostRuns(r.Context(), host, 200)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "history_error", err.Error())
+		return
 	}
 	findings := hv.Findings
 	if findings == nil {
@@ -446,7 +477,8 @@ func (s *Server) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
 		"packages_truncated": len(hv.Packages) > limit,
 		"findings":           findings,
 		"coverage":           hv.Coverage,
-		"skipped":            skipped,
+		"complete":           hv.Complete, "incomplete_reasons": hv.IncompleteReasons,
+		"skipped": skipped,
 		// Findings deliberately not listed because the OS package manager owns the package.
 		"suppressed": suppressedList(hv.Suppressed),
 		"errors":     errorsList,
@@ -1069,23 +1101,18 @@ func (s *Server) handleSoftwareExport(w http.ResponseWriter, r *http.Request) {
 	}
 	host := strings.TrimSpace(r.URL.Query().Get("host"))
 
-	runs, err := s.store.ListRuns(ctx, 500)
+	runs, err := s.store.LatestRunsPerHost(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "cache_error", err.Error())
 		return
 	}
 	// Newest report per host: an asset list must not repeat a package once per
 	// scan, or the register grows every day.
-	seen := map[string]bool{}
 	reports := []model.Report{}
 	for _, run := range runs {
-		if seen[run.Host] {
-			continue
-		}
 		if host != "" && !strings.EqualFold(run.Host, host) {
 			continue
 		}
-		seen[run.Host] = true
 		payload, err := s.store.ReportByID(ctx, run.ID)
 		if err != nil {
 			continue

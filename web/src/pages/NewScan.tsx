@@ -37,7 +37,7 @@ const STAGES: Stage[] = [
   { name: "done", percent: 100 },
 ];
 
-import { batchSummary } from "../lib/endpointBatch";
+import { batchSummary, queueBatch, pollBatch, type EndpointBatch } from "../lib/endpointBatch";
 export default function NewScan() {
   const [step, setStep] = useState(1);
   const [kind, setKind] = useState<Kind>("local");
@@ -57,7 +57,7 @@ export default function NewScan() {
   const [agents, setAgents] = useState<EnrolledAgent[] | null>(null);
   const [agentError, setAgentError] = useState<string | null>(null);
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
-  const [queued, setQueued] = useState<string[] | null>(null);
+  const [queued, setQueued] = useState<EndpointBatch | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
@@ -104,12 +104,7 @@ export default function NewScan() {
     setError(null);
     if (kind === "agents") {
       try {
-        const accepted: string[] = [];
-        for (const id of selectedAgents) {
-          await api.queueAgentScan(id);
-          accepted.push(id);
-        }
-        setQueued(accepted);
+        setQueued(await queueBatch(selectedAgents, api.queueAgentScan));
       } catch (err) {
         setError(err instanceof ApiError ? err.message : String(err));
       } finally {
@@ -157,7 +152,7 @@ export default function NewScan() {
   }
 
   if (queued) {
-    return <QueuedScans ids={queued} onNew={() => { setQueued(null); setSelectedAgents([]); setStep(1); }} />;
+    return <QueuedScans batch={queued} onNew={() => { setQueued(null); setSelectedAgents([]); setStep(1); }} />;
   }
 
   if (job) {
@@ -784,47 +779,56 @@ function stageLabel(name: string): string {
  * picked it up. Work is pull-based, so "queued" can last as long as the agent is
  * offline; the panel says that instead of showing a progress bar that never moves.
  */
-function QueuedScans({ ids, onNew }: { ids: string[]; onNew: () => void }) {
+function QueuedScans({ batch, onNew }: { batch: EndpointBatch; onNew: () => void }) {
   const [agents, setAgents] = useState<EnrolledAgent[] | null>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
+    let timer: number | undefined;
+    let previous: EnrolledAgent[] = [];
     const load = async () => {
-      try {
-        const res = await api.agents();
-        if (!cancelled) setAgents(res.fleet?.enrolled ?? []);
-      } catch {
-        /* keep showing the last known state */
+      const next = await pollBatch(batch, previous, api.agentEvents);
+      if (cancelled) return;
+      previous = next;
+      setAgents(next);
+      if (["pending", "missing"].includes(batchSummary(batch.accepted.length, next, true).kind)) {
+        timer = window.setTimeout(load, 4000);
       }
     };
     void load();
-    const timer = window.setInterval(load, 4000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, []);
+  }, [batch]);
 
-  const rows = ids
-    .map((id) => (agents ?? []).find((a) => a.id === id))
-    .filter((a): a is EnrolledAgent => Boolean(a));
-  const summary = batchSummary(ids.length, rows, agents !== null);
+  const rows = agents ?? [];
+  const summary = batchSummary(batch.accepted.length, rows, agents !== null);
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <PageHeader
-        title="Endpoint scan queued"
+        title={batch.errors.length ? "Endpoint scan requests" : "Endpoint scan queued"}
         description="Scans start as soon as the request reaches a reachable endpoint; it uploads the report itself."
       />
       <Card>
         <CardBody className="space-y-3">
+          {batch.errors.map(({ agentId, message }) => (
+            <p key={agentId} className="text-sm text-critical">{agentId} · Request unconfirmed · {message}</p>
+          ))}
+          {cancelError && <p className="text-sm text-critical">{cancelError}</p>}
+          {agents && batch.accepted.filter((req) => !rows.some((a) => a.task?.id === req.taskId)).map((req) => (
+            <p key={req.taskId} className="text-sm text-muted">{req.agentId} · {req.taskId} · Status unknown</p>
+          ))}
           {rows.length === 0 ? (
-            <p className="text-sm text-muted">Waiting for the endpoint state…</p>
+            null
           ) : (
             <ul className="space-y-2 text-sm">
               {rows.map((agent) => {
-                const status = agent.task?.status ?? "queued";
+                const status = agent.task?.status;
+                const reportId = agent.task?.report_id;
                 const tone =
                   status === "done"
                     ? "border-low/30 bg-low-soft text-low"
@@ -848,13 +852,13 @@ function QueuedScans({ ids, onNew }: { ids: string[]; onNew: () => void }) {
                       </span>
                     </span>
                     <span className="flex items-center gap-2">
-                      {status === "done" ? (
+                      {reportId ? (
                         <Button
                           size="sm"
                           variant="secondary"
-                          onClick={() => navigate(`/vulnerabilities?q=${encodeURIComponent(agent.host)}`)}
+                          onClick={() => navigate(`/reports/${encodeURIComponent(reportId)}`)}
                         >
-                          Findings
+                          Report
                         </Button>
                       ) : null}
                       {status === "queued" && !agent.watching ? (
@@ -866,11 +870,13 @@ function QueuedScans({ ids, onNew }: { ids: string[]; onNew: () => void }) {
                           variant="ghost"
                           disabled={cancelling === agent.id}
                           onClick={async () => {
+                            if (!agent.task?.id) return;
+                            setCancelError("");
                             setCancelling(agent.id);
                             try {
-                              await api.cancelAgentScan(agent.id);
-                            } catch {
-                              /* nothing queued any more: the list refresh shows it */
+                              await api.cancelAgentScan(agent.id, agent.task.id);
+                            } catch (err) {
+                              setCancelError(err instanceof Error ? err.message : "Could not cancel the request");
                             } finally {
                               setCancelling(null);
                             }
@@ -887,7 +893,7 @@ function QueuedScans({ ids, onNew }: { ids: string[]; onNew: () => void }) {
             </ul>
           )}
           <p className="text-xs text-muted">
-            {summary.text}
+            {batch.errors.length > 0 && batch.accepted.length > 0 ? "Confirmed requests · " : ""}{summary.text}
           </p>
           <div className="flex justify-end gap-2">
             <Button onClick={() => navigate("/settings?tab=agents")}>Agent status</Button>

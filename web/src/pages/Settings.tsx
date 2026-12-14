@@ -596,7 +596,8 @@ function AgentsTab() {
                           variant="ghost"
                           onClick={async () => {
                             try {
-                              await api.cancelAgentScan(agent.id);
+                              if (!agent.task?.id) return;
+                              await api.cancelAgentScan(agent.id, agent.task.id);
                               push(`Queued scan for ${agent.host} cancelled`);
                               reload();
                             } catch (err) {

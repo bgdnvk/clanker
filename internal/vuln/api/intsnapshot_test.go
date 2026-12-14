@@ -71,7 +71,10 @@ func TestSnapshotContainsOnlyIntelligenceTables(t *testing.T) {
 		}
 	}
 	// The SHA-256 must match the file.
-	f, _ := io.ReadAll(mustOpen(t, path))
+	f, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := sha256.Sum256(f)
 	if hex.EncodeToString(h[:]) != sum {
 		t.Fatal("snapshot checksum does not match the file")
@@ -119,15 +122,6 @@ func TestSnapshotEndpointAcceptsAgentBearer(t *testing.T) {
 	if rec2.Code != http.StatusUnauthorized {
 		t.Fatalf("bad credential must be 401, got %d", rec2.Code)
 	}
-}
-
-func mustOpen(t *testing.T, path string) *os.File {
-	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f
 }
 
 var _ = strings.Contains

@@ -97,6 +97,7 @@ func TestWindowsApplicationEndToEnd(t *testing.T) {
 
 	// --- vulnerable scan ----------------------------------------------------
 	res, err := Run(context.Background(), Options{
+		Root:       t.TempDir(),
 		Collectors: []inventory.Collector{&windowsFixtureCollector{chromeVersion: "120.0.6099.109"}},
 		CachePath:  cachePath,
 		Offline:    true,
@@ -153,6 +154,7 @@ func TestWindowsApplicationEndToEnd(t *testing.T) {
 
 	// --- patched rescan ------------------------------------------------------
 	res2, err := Run(context.Background(), Options{
+		Root:       t.TempDir(),
 		Collectors: []inventory.Collector{&windowsFixtureCollector{chromeVersion: "120.0.6099.224"}},
 		CachePath:  cachePath,
 		Offline:    true,
@@ -180,6 +182,7 @@ func TestWindowsApplicationEndToEnd(t *testing.T) {
 func TestWindowsApplicationMissingNVDIntelligenceIsVisible(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), "intel.db") // empty: never synced
 	res, err := Run(context.Background(), Options{
+		Root:       t.TempDir(),
 		Collectors: []inventory.Collector{&windowsFixtureCollector{chromeVersion: "120.0.6099.109"}},
 		CachePath:  cachePath,
 		Offline:    true,

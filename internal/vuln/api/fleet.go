@@ -402,7 +402,11 @@ func (s *Server) handleAgentEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
 		return
 	}
-	tasks, _ := s.fleet.Tasks(r.Context(), id, 10)
+	tasks, err := s.fleet.Tasks(r.Context(), id, 10)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "agent_error", err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"agent": agentView(ag, s.opts.Now(), s.presence.online(id), runningTask(tasks)), "events": events, "tasks": tasks,
 	})

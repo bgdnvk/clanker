@@ -76,15 +76,17 @@ type dataset struct {
 }
 
 type hostView struct {
-	Host       string
-	Asset      assetInfo
-	ReportID   string
-	FinishedAt time.Time
-	StartedAt  time.Time
-	Findings   []vulnRow
-	Packages   []packageRow
-	Coverage   coverageView
-	Skipped    []skippedRow
+	Complete          *bool
+	IncompleteReasons []string
+	Host              string
+	Asset             assetInfo
+	ReportID          string
+	FinishedAt        time.Time
+	StartedAt         time.Time
+	Findings          []vulnRow
+	Packages          []packageRow
+	Coverage          coverageView
+	Skipped           []skippedRow
 	// Suppressed explains findings deliberately not shown (OS-owned Python duplicates).
 	Suppressed  []string
 	Errors      []string
@@ -129,6 +131,7 @@ type packageRow struct {
 }
 
 type vulnRow struct {
+	Unverified       bool     `json:"unverified,omitempty"`
 	ID               string   `json:"id"`
 	Finding          string   `json:"finding_id"`
 	ReportID         string   `json:"report_id"`
@@ -250,48 +253,53 @@ type policyView struct {
 
 // buildDataset projects the stored reports into the views the UI needs.
 func (s *Server) buildDataset(ctx context.Context) (*dataset, error) {
-	runs, err := s.store.ListRuns(ctx, 200)
-	if err != nil {
-		return nil, err
-	}
-	ds := &dataset{Hosts: map[string]*hostView{}, Runs: runs, ByID: map[string]*vulnRow{}}
-	if len(runs) == 0 {
-		return ds, nil
-	}
-
-	feeds, _ := s.feedRows(ctx)
-	// first-seen lookup: run id -> fingerprints, keyed by host
+	ds := &dataset{Hosts: map[string]*hostView{}, ByID: map[string]*vulnRow{}}
+	// Activity is bounded. Host visibility and evidence retention are independent
+	// of how frequently other hosts scan. Stop carrying evidence at the newest
+	// complete assessment, and keep the originating report for each positive.
+	latest := map[string]intel.RunSummary{}
+	prior := map[string][]string{}
+	covered := map[string]bool{}
 	firstSeen := map[string]map[string]time.Time{}
-	for _, run := range runs {
+	err := s.store.WalkRunSummaries(ctx, func(run intel.RunSummary) {
+		if len(ds.Runs) < 200 {
+			ds.Runs = append(ds.Runs, run)
+		}
 		m := firstSeen[run.Host]
-		if m == nil {
+		newest := m == nil
+		if newest {
+			latest[run.Host] = run
 			m = map[string]time.Time{}
 			firstSeen[run.Host] = m
 		}
+		needed := false
 		for _, fp := range run.FindingIDs {
-			if prev, ok := m[fp]; !ok || run.FinishedAt.Before(prev) {
+			_, exists := m[fp]
+			if !exists && !covered[run.Host] {
+				needed = true
+			}
+			if exists || !covered[run.Host] {
 				m[fp] = run.FinishedAt
 			}
 		}
+		if !newest && needed {
+			prior[run.Host] = append(prior[run.Host], run.ID)
+		}
+		if !run.Incomplete {
+			covered[run.Host] = true
+		}
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	// newest run per host wins
-	seenHost := map[string]bool{}
-	for _, run := range runs {
-		if seenHost[run.Host] {
-			continue
-		}
-		seenHost[run.Host] = true
-
-		payload, err := s.store.ReportByID(ctx, run.ID)
+	feeds, _ := s.feedRows(ctx)
+	for _, run := range latest {
+		rep, err := s.readDatasetReport(ctx, run.ID)
 		if err != nil {
-			continue
-		}
-		var rep reportDoc
-		if err := json.Unmarshal(payload, &rep); err != nil {
-			continue
+			return nil, err
 		}
 		hv := &hostView{
+			Complete: run.Complete, IncompleteReasons: run.IncompleteReasons,
 			Host:        rep.Metadata.Host,
 			ReportID:    rep.ReportID,
 			StartedAt:   rep.Metadata.StartedAt,
@@ -318,6 +326,19 @@ func (s *Server) buildDataset(ctx context.Context) (*dataset, error) {
 				Apps:              rep.Metadata.Coverage.Apps,
 			},
 		}
+		if rep.Metadata.Complete == nil || !*rep.Metadata.Complete || len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 {
+			hv.Complete = rep.Metadata.Complete
+			if len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 {
+				v := false
+				hv.Complete = &v
+			}
+		}
+		if len(hv.IncompleteReasons) == 0 {
+			hv.IncompleteReasons = rep.Metadata.IncompleteReasons
+		}
+		if hv.ReportID == "" {
+			hv.ReportID = run.ID
+		}
 		if hv.Host == "" {
 			hv.Host = run.Host
 			hv.Asset.Hostname = run.Host
@@ -331,27 +352,42 @@ func (s *Server) buildDataset(ctx context.Context) (*dataset, error) {
 		for _, sk := range rep.Metadata.SkippedChecks {
 			hv.Skipped = append(hv.Skipped, skippedRow{Check: sk.Check, Reason: sk.Reason})
 		}
-		// Findings that duplicate an OS-owned Python package are skipped here: the OS package
-		// manager reports that copy under its real name, and the PyPI copy would carry the
-		// wrong remediation (pip cannot upgrade a distribution package).
-		suppressedRows, reasons := suppressDistroPythonDuplicates(rep)
-		if len(reasons) > 0 {
-			hv.Suppressed = append(hv.Suppressed, reasons...)
-		}
-		for _, f := range rep.Findings {
-			if suppressedRows[f.FindingID] {
-				continue
+		addFindings := func(doc reportDoc, previous bool) {
+			suppressed, reasons := suppressDistroPythonDuplicates(doc)
+			if !previous {
+				hv.Suppressed = append(hv.Suppressed, reasons...)
 			}
-			row := toVulnRow(hv.Host, rep.ReportID, f)
-			if fs, ok := firstSeen[hv.Host][row.Fingerprint]; ok && !fs.IsZero() {
-				row.FirstSeen = fs.UTC().Format(time.RFC3339)
-			}
-			hv.Findings = append(hv.Findings, row)
-			if _, exists := ds.ByID[row.ID]; !exists {
-				copyRow := row
-				ds.ByID[row.ID] = &copyRow
+			for _, f := range doc.Findings {
+				if suppressed[f.FindingID] {
+					continue
+				}
+				row := toVulnRow(hv.Host, doc.ReportID, f)
+				if _, exists := ds.ByID[row.ID]; exists {
+					continue
+				}
+				if previous {
+					if row.Affected == string(model.ApplicabilityNotAffected) {
+						continue
+					}
+					row.Unverified = true
+					row.Validation = "unverified"
+					row.Affected = string(model.ApplicabilityNeedsInvestigation)
+				}
+				if fs := firstSeen[run.Host][row.Fingerprint]; !fs.IsZero() {
+					row.FirstSeen = fs.UTC().Format(time.RFC3339)
+				}
+				hv.Findings = append(hv.Findings, row)
+				ds.ByID[row.ID] = &row
 				ds.Vulns = append(ds.Vulns, row)
 			}
+		}
+		addFindings(rep, false)
+		for _, id := range prior[run.Host] {
+			old, err := s.readDatasetReport(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			addFindings(old, true)
 		}
 		ds.Hosts[hv.Host] = hv
 	}
@@ -362,6 +398,21 @@ func (s *Server) buildDataset(ctx context.Context) (*dataset, error) {
 		ds.applyAnalystStates(states)
 	}
 	return ds, nil
+}
+
+func (s *Server) readDatasetReport(ctx context.Context, id string) (reportDoc, error) {
+	var rep reportDoc
+	payload, err := s.store.ReportByID(ctx, id)
+	if err != nil {
+		return rep, err
+	}
+	if err := json.Unmarshal(payload, &rep); err != nil {
+		return rep, fmt.Errorf("decode report %s: %w", id, err)
+	}
+	if rep.ReportID == "" {
+		rep.ReportID = id
+	}
+	return rep, nil
 }
 
 func (s *Server) feedRows(ctx context.Context) ([]feedRow, error) {
@@ -417,14 +468,16 @@ type reportDoc struct {
 	SchemaVersion string `json:"schema_version"`
 	ReportID      string `json:"report_id"`
 	Metadata      struct {
-		ToolVersion   string     `json:"tool_version"`
-		StartedAt     time.Time  `json:"started_at"`
-		FinishedAt    *time.Time `json:"finished_at"`
-		Mode          string     `json:"mode"`
-		Host          string     `json:"host"`
-		Offline       bool       `json:"offline"`
-		Errors        []string   `json:"errors"`
-		SkippedChecks []struct {
+		Complete          *bool      `json:"complete"`
+		IncompleteReasons []string   `json:"incomplete_reasons"`
+		ToolVersion       string     `json:"tool_version"`
+		StartedAt         time.Time  `json:"started_at"`
+		FinishedAt        *time.Time `json:"finished_at"`
+		Mode              string     `json:"mode"`
+		Host              string     `json:"host"`
+		Offline           bool       `json:"offline"`
+		Errors            []string   `json:"errors"`
+		SkippedChecks     []struct {
 			Check  string `json:"check"`
 			Reason string `json:"reason"`
 		} `json:"skipped_checks"`

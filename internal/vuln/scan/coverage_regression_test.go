@@ -43,3 +43,18 @@ func TestPartialInventoryKeepsFindingsAndFailsExit(t *testing.T) {
 		t.Fatalf("history lost coverage: %+v %v", rows, err)
 	}
 }
+
+func TestApplicationDataCannotCoverMissingPackageFeed(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "intel.db")
+	seedNVDCache(t, cache)
+	res, err := Run(t.Context(), Options{
+		Root: fixtureRoot(t, true), Offline: true, CachePath: cache, SkipRender: true,
+		Collectors: []inventory.Collector{&inventory.OSPackageCollector{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Incomplete || res.ExitCode != 4 || len(res.Report.Metadata.IncompleteReasons) == 0 {
+		t.Fatalf("missing package feed was considered clean: %+v", res.Report.Metadata)
+	}
+}

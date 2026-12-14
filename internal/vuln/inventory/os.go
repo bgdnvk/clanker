@@ -38,7 +38,9 @@ func DetectAsset(ctx context.Context, opts Options) (model.Asset, []string) {
 	info := AssetInfo{Arch: runtime.GOARCH, Container: fileExists(root, ".dockerenv") || fileExists(root, "run/.containerenv")}
 	var warnings []string
 
-	if platform() == "linux" {
+	// An alternate filesystem must never be classified using the live host.
+	live := root == "/"
+	if !live || platform() == "linux" {
 		if path, ok := firstExisting(root, "etc/os-release", "usr/lib/os-release"); ok {
 			parsed, err := parseOSRelease(path)
 			if err != nil {
@@ -61,7 +63,7 @@ func DetectAsset(ctx context.Context, opts Options) (model.Asset, []string) {
 		}
 	}
 
-	if platform() == "windows" {
+	if live && platform() == "windows" {
 		name, version, build, err := detectWindowsOS(ctx)
 		if err != nil {
 			warnings = append(warnings, "windows version unreadable: "+err.Error())
@@ -83,7 +85,11 @@ func DetectAsset(ctx context.Context, opts Options) (model.Asset, []string) {
 		IsContainer: info.Container,
 	}
 	if asset.OS == "" {
-		asset.OS = runtime.GOOS
+		if live {
+			asset.OS = runtime.GOOS
+		} else {
+			asset.OS = "unknown"
+		}
 	}
 	return asset, warnings
 }
@@ -263,7 +269,7 @@ func (c *OSPackageCollector) Collect(ctx context.Context, opts Options) ([]model
 		}
 		return pkgs, nil
 	}
-	if rpmAvail(ctx) {
+	if root == "/" && rpmAvail(ctx) {
 		return CollectRPM(ctx, eco, vendor)
 	}
 	if path, ok := firstExisting(root, "lib/apk/db/installed"); ok {

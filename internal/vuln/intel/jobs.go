@@ -159,19 +159,19 @@ func nullTimePtr(t *time.Time) any {
 
 // RunSummary is one row of scan history.
 type RunSummary struct {
-	ID          string    `json:"id"`
-	Host        string    `json:"host"`
-	StartedAt   time.Time `json:"started_at"`
-	FinishedAt  time.Time `json:"finished_at"`
-	Findings    int       `json:"findings"`
-	Actionable  int       `json:"actionable"`
-	KEVCount    int       `json:"kev_count"`
-	ToolVersion string    `json:"tool_version,omitempty"`
-	Mode        string    `json:"mode,omitempty"`
-	Incomplete  bool      `json:"incomplete"`
-	Complete    *bool     `json:"complete,omitempty"`
-	IncompleteReasons []string `json:"incomplete_reasons,omitempty"`
-	ReportID    string    `json:"report_id"`
+	ID                string    `json:"id"`
+	Host              string    `json:"host"`
+	StartedAt         time.Time `json:"started_at"`
+	FinishedAt        time.Time `json:"finished_at"`
+	Findings          int       `json:"findings"`
+	Actionable        int       `json:"actionable"`
+	KEVCount          int       `json:"kev_count"`
+	ToolVersion       string    `json:"tool_version,omitempty"`
+	Mode              string    `json:"mode,omitempty"`
+	Incomplete        bool      `json:"incomplete"`
+	Complete          *bool     `json:"complete,omitempty"`
+	IncompleteReasons []string  `json:"incomplete_reasons,omitempty"`
+	ReportID          string    `json:"report_id"`
 	// FindingIDs are the stable fingerprints recorded for the run (not exposed
 	// over the API; used to compute first-seen dates).
 	FindingIDs []string `json:"-"`
@@ -187,30 +187,7 @@ func (s *Store) ListRuns(ctx context.Context, limit int) ([]RunSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []RunSummary
-	for rows.Next() {
-		var (
-			id, host, started, finished, record string
-		)
-		if err := rows.Scan(&id, &host, &started, &finished, &record); err != nil {
-			return nil, err
-		}
-		var rec model.RunRecord
-		if err := json.Unmarshal([]byte(record), &rec); err != nil {
-			continue
-		}
-		rs := RunSummary{
-			Complete: rec.Complete, Incomplete: rec.Complete == nil || !*rec.Complete,
-			IncompleteReasons: rec.IncompleteReasons, Mode: rec.Mode, ToolVersion: rec.ToolVersion,
-			ID: id, Host: host, Findings: rec.FindingCount, Actionable: rec.Actionable,
-			KEVCount: rec.KEVCount, ReportID: id, FindingIDs: rec.FindingIDs,
-		}
-		rs.StartedAt, _ = time.Parse(time.RFC3339, started)
-		rs.FinishedAt, _ = time.Parse(time.RFC3339, finished)
-		out = append(out, rs)
-	}
-	return out, rows.Err()
+	return collectRunSummaries(rows)
 }
 
 // LatestRunsPerHost returns the newest stored report per host.
@@ -225,27 +202,61 @@ func (s *Store) LatestRunsPerHost(ctx context.Context) ([]RunSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return collectRunSummaries(rows)
+}
+
+// ListHostRuns limits the requested host's history independently of fleet traffic.
+func (s *Store) ListHostRuns(ctx context.Context, host string, limit int) ([]RunSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs
+        WHERE host = ? ORDER BY finished_at DESC, id DESC LIMIT ?`, host, limit)
+	if err != nil {
+		return nil, err
+	}
+	return collectRunSummaries(rows)
+}
+
+// WalkRunSummaries reads only the small history records, newest first. The
+// visitor must not query the store until the cursor has been closed.
+func (s *Store) WalkRunSummaries(ctx context.Context, visit func(RunSummary)) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs
+        ORDER BY finished_at DESC, id DESC`)
+	if err != nil {
+		return err
+	}
+	return walkRunSummaries(rows, visit)
+}
+
+func collectRunSummaries(rows *sql.Rows) ([]RunSummary, error) {
 	var out []RunSummary
+	err := walkRunSummaries(rows, func(r RunSummary) { out = append(out, r) })
+	return out, err
+}
+
+func walkRunSummaries(rows *sql.Rows, visit func(RunSummary)) error {
+	defer rows.Close()
+
 	for rows.Next() {
-		var id, host, started, finished, record string
+		var (
+			id, host, started, finished, record string
+		)
 		if err := rows.Scan(&id, &host, &started, &finished, &record); err != nil {
-			return nil, err
+			return err
 		}
 		var rec model.RunRecord
 		if err := json.Unmarshal([]byte(record), &rec); err != nil {
-			continue
+			return err
 		}
 		rs := RunSummary{
 			Complete: rec.Complete, Incomplete: rec.Complete == nil || !*rec.Complete,
 			IncompleteReasons: rec.IncompleteReasons, Mode: rec.Mode, ToolVersion: rec.ToolVersion,
 			ID: id, Host: host, Findings: rec.FindingCount, Actionable: rec.Actionable,
-			KEVCount: rec.KEVCount, ReportID: id, FindingIDs: rec.FindingIDs}
+			KEVCount: rec.KEVCount, ReportID: id, FindingIDs: rec.FindingIDs,
+		}
 		rs.StartedAt, _ = time.Parse(time.RFC3339, started)
 		rs.FinishedAt, _ = time.Parse(time.RFC3339, finished)
-		out = append(out, rs)
+		visit(rs)
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 // ReportByID returns the stored report JSON for a run.

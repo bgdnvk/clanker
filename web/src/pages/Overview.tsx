@@ -26,7 +26,7 @@ import { InfoTooltip } from "../components/ui/InfoTooltip";
  * Everything that does not support one of those decisions moved into the "Technical detail"
  * disclosure at the bottom (severity split, coverage, limitations) or onto its own screen.
  */
-import { postureFor } from "../lib/posture";
+import { postureFor, coverageIsCurrent } from "../lib/posture";
 export default function Overview() {
 
   const overview = useAsync(() => api.overview());
@@ -77,7 +77,8 @@ export default function Overview() {
   const m = metrics.data;
 
   const open = sum?.open ?? 0;
-  const posture = postureFor({ remediationKnown: Boolean(sum), open, actionable: data.metrics.actionable ?? 0 });
+  const coverageComplete = coverageIsCurrent(data.coverage);
+  const posture = postureFor({ coverageComplete, remediationKnown: Boolean(sum), open, actionable: data.metrics.actionable ?? 0 });
   const overdue = sum?.overdue ?? 0;
   const triage = sum?.triage_assets ?? 0;
   const units = groups.data?.total ?? 0;
@@ -150,8 +151,8 @@ export default function Overview() {
     },
     {
       key: "scan", label: "Scan", to: "/scans",
-      count: data.coverage.assessed, tone: staleAssets > 0 ? "action" : "done",
-      hint: staleAssets > 0 ? `${staleAssets} stale` : "all current",
+      count: data.coverage.assessed, tone: coverageComplete ? "done" : "action",
+      hint: staleAssets > 0 ? `${staleAssets} stale` : coverageComplete ? "all current" : "coverage incomplete",
     },
     {
       key: "review", label: "Review", to: "/vulnerabilities",
@@ -199,17 +200,15 @@ export default function Overview() {
           <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
             Current posture
             <InfoTooltip label="About current posture">
-              Open findings are the ones still reported by each system&apos;s latest scan. A finding
-              closed here means a later scan no longer sees it — not that a ticket was closed. One
-              upgrade can close many findings, so the number of findings is always larger than the
-              number of changes someone has to make.
+              A partial scan can add findings. Only a complete scan can establish that
+              an earlier finding is absent. Check the report for skipped checks.
             </InfoTooltip>
           </p>
           <p className="mt-1 text-lg leading-snug">
             {posture.kind === "unknown" ? (
               <>
-                Remediation status is unavailable, so open work cannot be counted
-                {data.metrics.actionable ? ` (${data.metrics.actionable} actionable in the last assessment)` : ""}. This is not an all-clear.
+                {!coverageComplete ? "Scan coverage is incomplete, stale or unknown" : "Remediation status is unavailable or inconsistent"}
+                {data.metrics.actionable ? ` (${data.metrics.actionable} actionable in the last assessment)` : ""}. Review scan history before relying on these counts.
               </>
             ) : posture.kind === "clear" ? (
               <>No actionable findings in scope.</>
@@ -449,12 +448,13 @@ export default function Overview() {
         <Card className="p-4">
           <Collapsible
             title="Coverage and limitations"
-            summary={`${data.coverage.assessed} assessed · ${data.coverage.stale} stale · ${limitations.length} limits`}
+            summary={`${data.coverage.assessed} assessed · ${data.coverage.incomplete ?? "unknown"} incomplete · ${data.coverage.stale} stale · ${limitations.length} limits`}
           >            <dl className="space-y-1.5 text-sm">
               <Row label="Assets assessed" value={String(data.coverage.assessed)} />
               <Row label={`Not scanned in ${data.coverage.stale_after_days} days`} value={String(data.coverage.stale)} />
               <Row label="Failed assessments (24 h)" value={String(data.coverage.failed_recent)} />
-              <Row label="Latest completed" value={formatDate(data.coverage.last_scan_at)} />
+              <Row label="Incomplete or unassessed" value={String(data.coverage.incomplete ?? "Unknown")} />
+              <Row label="Latest scan" value={formatDate(data.coverage.last_scan_at)} />
             </dl>
             <ul className="mt-3 list-disc space-y-1 pl-5 text-xs text-muted">
               {(limitations.length ? limitations : ["No limitations reported."]).map((l) => (

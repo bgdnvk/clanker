@@ -85,6 +85,12 @@ export default function Reports({ embedded = false }: { embedded?: boolean }) {
                         >
                           {r.id}
                         </button>
+                        {r.complete !== true && (
+                          <div className="text-xs text-muted">
+                            {r.complete === false ? "Incomplete" : "Coverage unknown"}
+                            {r.incomplete_reasons?.length ? " · " + r.incomplete_reasons.join(", ") : ""}
+                          </div>
+                        )}
                       </Td>
                       <Td className="mono text-xs">{r.host}</Td>
                       <Td className="text-right">

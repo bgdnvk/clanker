@@ -256,11 +256,10 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		incomplete = true
 	}
 	if opts.Offline && in.Mode != "network" {
-		// An offline scan only means "no intelligence available" when every
-		// local dataset is empty: OSV advisories AND the NVD CVE store.
-		if n, _ := store.AdvisoryCount(ctx); n == 0 {
+		// NVD application data cannot substitute for missing package advisories.
+		if n, err := store.AdvisoryCount(ctx); n == 0 || err != nil {
 			_ = nvd.EnsureSchema(store.DB())
-			if nvdCount, _ := nvd.NewStore(store.DB()).CVECount(ctx, true); nvdCount == 0 {
+			if nvdCount, _ := nvd.NewStore(store.DB()).CVECount(ctx, true); nvdCount == 0 || res.Stats.PackagesConsidered > 0 {
 				errors = append(errors, "offline mode with an empty advisory cache: run `clanker vuln feeds update` while online")
 				incomplete = true
 			}
@@ -356,14 +355,14 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		IncompleteReasons: reasons,
 		Mode:              rep.Metadata.Mode,
 		ToolVersion:       rep.Metadata.ToolVersion,
-		ID:           rep.ReportID,
-		Host:         rep.Metadata.Host,
-		StartedAt:    started,
-		FinishedAt:   opts.Now(),
-		FindingIDs:   report.FindingFingerprints(findings),
-		FindingCount: rep.Summary.Total,
-		Actionable:   rep.Summary.Actionable,
-		KEVCount:     rep.Summary.KEVCount,
+		ID:                rep.ReportID,
+		Host:              rep.Metadata.Host,
+		StartedAt:         started,
+		FinishedAt:        opts.Now(),
+		FindingIDs:        report.FindingFingerprints(findings),
+		FindingCount:      rep.Summary.Total,
+		Actionable:        rep.Summary.Actionable,
+		KEVCount:          rep.Summary.KEVCount,
 	}
 	payload, err := report.MarshalJSON(rep)
 	if err == nil {

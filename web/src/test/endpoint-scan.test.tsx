@@ -57,7 +57,7 @@ const agents = {
 function mockApi(options: { watching?: boolean } = {}) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.endsWith("/scan/cancel")) {
+    if (url.endsWith("/scan/cancel?task_id=TASK-1")) {
       return new Response(JSON.stringify({ cancelled: 1 }), { status: 200 });
     }
     if (url.startsWith("/api/agents/") && url.endsWith("/scan")) {
@@ -80,6 +80,10 @@ function mockApi(options: { watching?: boolean } = {}) {
         status: "queued",
         requested_at: "2026-11-15T10:05:00Z",
       };
+      if (url.endsWith("/events")) {
+        const agent = withTask.fleet.enrolled[0];
+        return Response.json({ agent, events: [], tasks: [agent.task] });
+      }
       return new Response(JSON.stringify(withTask), { status: 200 });
     }
     if (url.startsWith("/api/meta")) {
@@ -152,7 +156,7 @@ describe("endpoint scan", () => {
     // that waits for an endpoint nobody is running a watcher on.
     await userEvent.click(await screen.findByRole("button", { name: /Cancel request/i }));
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith("/api/agents/AGT-1/scan/cancel", expect.objectContaining({ method: "POST" })),
+      expect(fetchMock).toHaveBeenCalledWith("/api/agents/AGT-1/scan/cancel?task_id=TASK-1", expect.objectContaining({ method: "POST" })),
     );
     // And the panel says exactly what to run on the endpoint to fix it.
     expect(screen.getByRole("button", { name: /Copy the command that makes this endpoint reachable/i })).toBeInTheDocument();
@@ -176,13 +180,19 @@ describe("endpoint scan", () => {
   });
 });
 
-  it("offers a Findings button for each endpoint whose scan finished", async () => {
+  it("opens the requested report even if a newer scan finished", async () => {
     const finished = JSON.parse(JSON.stringify(agents));
     finished.fleet.enrolled[0].task = {
       id: "TASK-1", agent_id: "AGT-1", kind: "scan", status: "done", report_id: "SCAN-9",
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      const agent = finished.fleet.enrolled[0];
+      if (url.endsWith("/scan")) return Response.json({ task: agent.task, created: true });
+      if (url.endsWith("/events")) {
+        const newer = { ...agent.task, id: "TASK-2", report_id: "SCAN-10" };
+        return Response.json({ agent, events: [], tasks: [newer, agent.task] });
+      }
       if (url.startsWith("/api/agents")) {
         return new Response(JSON.stringify(finished), { status: 200 });
       }
@@ -202,6 +212,7 @@ describe("endpoint scan", () => {
     await userEvent.click(screen.getByRole("button", { name: /^Continue$/ }));
     await userEvent.click(screen.getByRole("button", { name: /Start Scan/i }));
 
-    const button = await screen.findByRole("button", { name: "Findings" });
-    expect(button).toBeInTheDocument();
+    const button = await screen.findByRole("button", { name: "Report" });
+    await userEvent.click(button);
+    expect(window.location.pathname).toBe("/reports/SCAN-9");
   });

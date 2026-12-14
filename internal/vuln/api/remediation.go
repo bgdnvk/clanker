@@ -98,19 +98,14 @@ func (s *Server) reconcileReport(rep model.Report) {
 // until the next scan, which reads as "nothing to do" rather than "not yet derived".
 func (s *Server) backfillRemediation() {
 	ctx := context.Background()
-	runs, err := s.store.ListRuns(ctx, 200)
+	runs, err := s.store.LatestRunsPerHost(ctx)
 	if err != nil {
 		s.log.Warn("backfill remediation", "err", err)
 		return
 	}
 	policy := remediate.PolicyFromSettings(s.mustSettings())
-	seen := map[string]bool{}
 	hosts, created, updated := 0, 0, 0
 	for _, run := range runs {
-		if seen[run.Host] {
-			continue
-		}
-		seen[run.Host] = true
 		hosts++
 		payload, err := s.store.ReportByID(ctx, run.ID)
 		if err != nil {

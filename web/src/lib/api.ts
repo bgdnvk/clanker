@@ -52,6 +52,7 @@ export interface Overview {
   priority: Vulnerability[];
   coverage: {
     assessed: number;
+    incomplete?: number;
     stale: number;
     failed_recent: number;
     stale_after_days: number;
@@ -478,6 +479,8 @@ export interface Coverage {
 }
 
 export interface RunSummary {
+  complete?: boolean;
+  incomplete_reasons?: string[];
   id: string;
   host: string;
   started_at: string;
@@ -1098,13 +1101,13 @@ export const api = {
       body: JSON.stringify(body),
     }),
   agentEvents: (id: string) =>
-    request<{ agent: EnrolledAgent; events: { at: string; state: string; phase: string; percent: number; message: string }[] }>(
+    request<{ agent: EnrolledAgent; tasks?: AgentTask[]; events: { at: string; state: string; phase: string; percent: number; message: string }[] }>(
       `/api/agents/${encodeURIComponent(id)}/events`,
     ),
   queueAgentScan: (id: string) =>
     request<{ task: AgentTask; created: boolean }>(`/api/agents/${encodeURIComponent(id)}/scan`, { method: "POST" }),
-  cancelAgentScan: (id: string) =>
-    request<{ cancelled: number }>(`/api/agents/${encodeURIComponent(id)}/scan/cancel`, { method: "POST" }),
+  cancelAgentScan: (id: string, taskId: string) =>
+    request<{ cancelled: number }>(`/api/agents/${encodeURIComponent(id)}/scan/cancel?task_id=${encodeURIComponent(taskId)}`, { method: "POST" }),
   revokeAgent: (id: string) =>
     request<{ revoked: string }>(`/api/agents/${encodeURIComponent(id)}/revoke`, { method: "POST" }),
   removeAgent: (id: string) =>

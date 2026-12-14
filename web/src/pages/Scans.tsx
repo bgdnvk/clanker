@@ -158,6 +158,12 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
                           >
                             {r.id}
                           </button>
+                          {r.complete !== true && (
+                            <div className="text-xs text-muted">
+                              {r.complete === false ? "Incomplete" : "Coverage unknown"}
+                              {r.incomplete_reasons?.length ? " · " + r.incomplete_reasons.join(", ") : ""}
+                            </div>
+                          )}
                         </Td>
                         <Td className="mono text-xs">{r.host}</Td>
                         <Td className="num text-right">{r.findings}</Td>
