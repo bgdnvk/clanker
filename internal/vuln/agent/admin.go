@@ -33,7 +33,18 @@ type Heartbeat struct {
 
 // RecordHeartbeat persists a heartbeat atomically (write temp, rename).
 func RecordHeartbeat(h Heartbeat) error {
-	path := HeartbeatFile()
+	return RecordHeartbeatAt("", h)
+}
+
+func heartbeatPath(config string) string {
+	if config == "" || config == ConfigPath() {
+		return HeartbeatFile()
+	}
+	return config + ".heartbeat.json"
+}
+
+func RecordHeartbeatAt(config string, h Heartbeat) error {
+	path := heartbeatPath(config)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -50,7 +61,11 @@ func RecordHeartbeat(h Heartbeat) error {
 
 // LoadHeartbeat reads the last recorded heartbeat.
 func LoadHeartbeat() (Heartbeat, bool, error) {
-	raw, err := os.ReadFile(HeartbeatFile())
+	return LoadHeartbeatAt("")
+}
+
+func LoadHeartbeatAt(config string) (Heartbeat, bool, error) {
+	raw, err := os.ReadFile(heartbeatPath(config))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Heartbeat{}, false, nil
@@ -183,18 +198,14 @@ func ProbeConnection(ctx context.Context, cfg Config) ConnectionProbe {
 	}
 	p.Reachable = true
 	p.Latency = time.Since(start)
-	// The server validates check-in states; "idle" is the honest one for a
-	// probe that is doing no work.
-	if err := client.Checkin(ctx, Status{State: "idle", Phase: "health probe", Version: CurrentVersionForProbe()}); err != nil {
+	// Authenticate without changing watcher state or build information.
+	if err := client.Checkin(ctx, Status{Probe: true, State: "idle"}); err != nil {
 		p.Error = "server is reachable but rejected this agent: " + sanitizeErr(err, cfg.Token)
 		return p
 	}
 	p.Authenticated = true
 	return p
 }
-
-// CurrentVersionForProbe is set at build time by the release builder.
-var CurrentVersionForProbe = func() string { return "dev" }
 
 func sanitizeErr(err error, secret string) string {
 	msg := err.Error()

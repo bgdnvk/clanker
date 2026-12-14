@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"github.com/bgdnvk/clanker/internal/vuln/internal/sqlitepath"
 	"io"
 	"log"
 	"net/http"
@@ -81,6 +82,10 @@ func (s *Server) handleIntelSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "sign in or send a valid agent token")
 		return
 	}
+	// Snapshot downloads can exceed the ordinary HTTP response limit. Keep
+	// this extension local to the stream and below the agent's pull budget.
+	controller := http.NewResponseController(w)
+	_ = controller.SetWriteDeadline(time.Now().Add(45 * time.Minute))
 	path, sum, err := s.intelSnapshot(r.Context())
 	if err != nil {
 		// A snapshot that is still being built is a transient state, not a
@@ -102,7 +107,10 @@ func (s *Server) handleIntelSnapshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-sqlite3")
 	w.Header().Set("Content-Encoding", "gzip")
 	w.Header().Set("X-Intel-SHA256", sum)
-	w.Header().Set("X-Intel-Built-At", s.snapshot.builtAt.UTC().Format(time.RFC3339))
+	s.snapshot.mu.Lock()
+	builtAt := s.snapshot.builtAt
+	s.snapshot.mu.Unlock()
+	w.Header().Set("X-Intel-Built-At", builtAt.UTC().Format(time.RFC3339))
 	w.Header().Set("X-Intel-Size", fmt.Sprintf("%d", st.Size()))
 
 	gz := gzip.NewWriter(w)
@@ -393,8 +401,7 @@ func buildSnapshot(ctx context.Context, src *sql.DB, srcPath, dstPath string) er
 	// Attach read-only: the live database is being written by background
 	// syncs while the copy runs, and a read-write attach joins the WAL in a
 	// way that surfaces as transient BUSY/IOERR under concurrent load.
-	srcURI := strings.ReplaceAll(srcPath, `'`, `''`)
-	if _, err := dst.ExecContext(ctx, `ATTACH DATABASE 'file:`+srcURI+`?mode=ro' AS live`); err != nil {
+	if _, err := dst.ExecContext(ctx, `ATTACH DATABASE ? AS live`, sqlitepath.ReadOnly(srcPath)); err != nil {
 		return fmt.Errorf("attach live database: %w", err)
 	}
 	defer dst.ExecContext(context.Background(), `DETACH DATABASE live`)

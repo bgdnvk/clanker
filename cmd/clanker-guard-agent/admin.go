@@ -49,6 +49,10 @@ type adminStatus struct {
 }
 
 func buildAdminStatus(cfg agent.Config) (adminStatus, error) {
+	return statusForConfig(cfg, "")
+}
+
+func statusForConfig(cfg agent.Config, config string) (adminStatus, error) {
 	st := adminStatus{
 		Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		TLS: "n/a", PendingTasks: "n/a while not watching",
@@ -67,7 +71,7 @@ func buildAdminStatus(cfg agent.Config) (adminStatus, error) {
 			st.TLS = "plain-http"
 		}
 	}
-	if hb, ok, err := agent.LoadHeartbeat(); err == nil && ok {
+	if hb, ok, err := agent.LoadHeartbeatAt(config); err == nil && ok && hb.AgentID == cfg.AgentID && hb.Server == cfg.Server {
 		st.Heartbeat = &hb
 		st.HeartbeatAgeS = int64(time.Since(hb.At).Seconds())
 	}
@@ -91,7 +95,10 @@ func buildAdminStatus(cfg agent.Config) (adminStatus, error) {
 	// Service state: the platform manager's own answer.
 	exe, err := os.Executable()
 	if err == nil {
-		mgr := service.New(exe, agent.ConfigPath())
+		if config == "" {
+			config = agent.ConfigPath()
+		}
+		mgr := service.New(exe, config)
 		svc := mgr.Current(context.Background())
 		st.Service.Platform = svc.Platform
 		st.Service.Installed = svc.Installed
@@ -104,7 +111,7 @@ func buildAdminStatus(cfg agent.Config) (adminStatus, error) {
 	// is — stronger than service-state detection, which the platform can
 	// get wrong (the Windows Startup-shortcut fallback is invisible to
 	// schtasks queries).
-	alive := st.Service.Running || (st.HeartbeatAgeS >= 0 && st.HeartbeatAgeS < 90)
+	alive := st.Service.Running || (st.Heartbeat != nil && st.HeartbeatAgeS >= 0 && st.HeartbeatAgeS < 90)
 	switch {
 	case !st.Registered:
 		st.Overall, st.ExitCode = "not registered", agent.ExitAuth
@@ -112,7 +119,7 @@ func buildAdminStatus(cfg agent.Config) (adminStatus, error) {
 		st.Overall, st.ExitCode = "installed but stopped", agent.ExitStopped
 	case !alive && !st.Service.Installed:
 		st.Overall, st.ExitCode = "service not installed", agent.ExitStopped
-	case st.HeartbeatAgeS > 600:
+	case st.Heartbeat == nil || st.HeartbeatAgeS < 0 || st.HeartbeatAgeS > 600:
 		st.Overall, st.ExitCode = "running but disconnected", agent.ExitConnectivity
 	default:
 		st.Overall, st.ExitCode = "healthy", agent.ExitOK
@@ -134,7 +141,7 @@ func cmdAdminStatus(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: "+err.Error())
 		return agent.ExitConfig
 	}
-	st, err := buildAdminStatus(cfg)
+	st, err := statusForConfig(cfg, *configPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error: "+err.Error())
 		return agent.ExitGeneral
@@ -537,7 +544,7 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 		record("Server connection", "fail", p.Error, agent.ExitConnectivity)
 	}
 
-	if hb, ok, err := agent.LoadHeartbeat(); err == nil && ok {
+	if hb, ok, err := agent.LoadHeartbeatAt(configPath); err == nil && ok && hb.AgentID == cfg.AgentID && hb.Server == cfg.Server {
 		age := time.Since(hb.At)
 		switch {
 		case age < 5*time.Minute:

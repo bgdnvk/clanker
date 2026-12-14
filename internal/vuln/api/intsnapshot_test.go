@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"github.com/bgdnvk/clanker/internal/vuln/internal/sqlitepath"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +52,7 @@ func TestSnapshotContainsOnlyIntelligenceTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The snapshot must open and contain the intelligence tables.
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	db, err := sql.Open("sqlite", sqlitepath.ReadOnly(path))
 	if err != nil {
 		t.Fatal(err)
 	}

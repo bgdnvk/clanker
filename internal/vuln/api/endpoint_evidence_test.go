@@ -55,7 +55,7 @@ func queueClaimedScan(t *testing.T, srv *Server, agentID, token string) string {
 }
 
 func completeBody(taskID, status, reportID string) string {
-	b, _ := json.Marshal(map[string]string{"task_id": taskID, "status": status, "note": "test", "report_id": reportID})
+	b, _ := json.Marshal(map[string]any{"task_id": taskID, "attempt": 1, "status": status, "note": "test", "report_id": reportID})
 	return string(b)
 }
 
@@ -75,7 +75,7 @@ func TestCompleteDoneRequiresAStoredCompleteReport(t *testing.T) {
 	}
 	// The refused claim is still running. Close it honestly as failed before
 	// the next case, which is the only outcome the endpoint may report for it.
-	if rec := request(t, h, "POST", "/api/agents/tasks/complete", completeBody(taskA, "failed", "refused: no stored report"), agentHeaders(token)); rec.Code != http.StatusNoContent {
+	if rec := request(t, h, "POST", "/api/agents/tasks/complete", completeBody(taskA, "failed", ""), agentHeaders(token)); rec.Code != http.StatusNoContent {
 		t.Fatalf("failed outcome for the refused claim = %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -89,7 +89,10 @@ func TestCompleteDoneRequiresAStoredCompleteReport(t *testing.T) {
 	}
 
 	// (c) A stored COMPLETE report from the same agent is the one success path.
-	if rec := request(t, h, "POST", "/api/agents/report", string(reportWithCompleteness(t, "web20", "SCAN-COMPLETE-1", true)), agentHeaders(token)); rec.Code != http.StatusOK {
+	headers := agentHeaders(token)
+	headers["X-Guard-Task"] = taskB
+	headers["X-Guard-Attempt"] = "1"
+	if rec := request(t, h, "POST", "/api/agents/report", string(reportWithCompleteness(t, "web20", "SCAN-COMPLETE-1", true)), headers); rec.Code != http.StatusOK {
 		t.Fatalf("complete upload = %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := request(t, h, "POST", "/api/agents/tasks/complete", completeBody(taskB, "done", "SCAN-COMPLETE-1"), agentHeaders(token)); rec.Code != http.StatusNoContent {
@@ -112,7 +115,7 @@ func TestCompleteRejectsTasksThatWereNeverClaimed(t *testing.T) {
 	if err := json.Unmarshal(q.Body.Bytes(), &queued); err != nil || queued.Task.ID == "" {
 		t.Fatalf("queue body: %v %s", err, q.Body.String())
 	}
-	if rec := request(t, h, "POST", "/api/agents/tasks/complete", completeBody(queued.Task.ID, "failed", "claimed by nobody"), agentHeaders(token)); rec.Code != http.StatusConflict {
+	if rec := request(t, h, "POST", "/api/agents/tasks/complete", completeBody(queued.Task.ID, "failed", ""), agentHeaders(token)); rec.Code != http.StatusConflict {
 		t.Fatalf("completing an unclaimed task = %d, want 409: %s", rec.Code, rec.Body.String())
 	}
 }

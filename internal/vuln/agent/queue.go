@@ -25,7 +25,19 @@ const (
 )
 
 // Queued is one spooled report awaiting upload.
+// Delivery identifies the enrollment and task which own a queued result.
+// Older standalone queue entries have the zero value.
+type Delivery struct {
+	AgentID string `json:"agent_id,omitempty"`
+	Server  string `json:"server,omitempty"`
+	TaskID  string `json:"task_id,omitempty"`
+	Attempt int    `json:"attempt,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Note    string `json:"note,omitempty"`
+}
+
 type Queued struct {
+	Delivery
 	Path       string
 	Sequence   int64
 	EnqueuedAt time.Time
@@ -34,6 +46,7 @@ type Queued struct {
 }
 
 type queueEnvelope struct {
+	Delivery
 	Sequence   int64     `json:"sequence"`
 	EnqueuedAt time.Time `json:"enqueued_at"`
 	ReportID   string    `json:"report_id"`
@@ -83,19 +96,53 @@ func (q *Queue) entries() []string {
 // Enqueue spools a report. Older entries are dropped when the queue is full: the
 // newest assessment is the one an operator needs.
 func (q *Queue) Enqueue(payload []byte, sequence int64, reportID string, now time.Time) error {
-	if len(payload) == 0 {
+	return q.EnqueueDelivery(payload, sequence, reportID, now, Delivery{})
+}
+
+func (q *Queue) EnqueueDelivery(payload []byte, sequence int64, reportID string, now time.Time, delivery Delivery) error {
+	if len(payload) == 0 && !(delivery.TaskID != "" && delivery.Status == "failed") {
 		return fmt.Errorf("refusing to queue an empty report")
 	}
 	if len(payload) > queueMaxBytes {
 		return fmt.Errorf("report is %d bytes, over the %d byte queue limit", len(payload), queueMaxBytes)
 	}
-	env := queueEnvelope{Sequence: sequence, EnqueuedAt: now.UTC(), ReportID: reportID, Payload: payload}
+	env := queueEnvelope{Delivery: delivery, Sequence: sequence, EnqueuedAt: now.UTC(), ReportID: reportID, Payload: payload}
 	blob, err := json.Marshal(env)
 	if err != nil {
 		return err
 	}
 	name := fmt.Sprintf("%s%018d%s", queueFilePrefix, sequence, queueFileSuffix)
 	final := filepath.Join(q.dir, name)
+	if delivery.AgentID != "" {
+		// Never evict an unacknowledged result to make space for another.
+		entries := q.entries()
+		size := int64(len(blob))
+		for _, p := range entries {
+			info, err := os.Stat(p)
+			if err != nil {
+				return err
+			}
+			size += info.Size()
+		}
+		if len(entries) >= queueMaxEntries || size > queueMaxBytes {
+			return fmt.Errorf("pending report queue full")
+		}
+	}
+	return q.write(final, blob)
+}
+
+// Resequence preserves the position of the item when a restored configuration
+// has a lower sequence than the server. Persist before sending the new value.
+func (q *Queue) Resequence(item Queued, sequence int64) error {
+	blob, err := json.Marshal(queueEnvelope{Delivery: item.Delivery, Sequence: sequence,
+		ReportID: item.ReportID, Payload: item.Payload, EnqueuedAt: item.EnqueuedAt})
+	if err != nil {
+		return err
+	}
+	return q.write(item.Path, blob)
+}
+
+func (q *Queue) write(final string, blob []byte) error {
 	tmp, err := os.CreateTemp(q.dir, ".queue-*")
 	if err != nil {
 		return err
@@ -165,7 +212,8 @@ func (q *Queue) List() ([]Queued, error) {
 			continue
 		}
 		out = append(out, Queued{
-			Path: item, Sequence: env.Sequence, EnqueuedAt: env.EnqueuedAt,
+			Delivery: env.Delivery,
+			Path:     item, Sequence: env.Sequence, EnqueuedAt: env.EnqueuedAt,
 			Payload: env.Payload, ReportID: env.ReportID,
 		})
 	}

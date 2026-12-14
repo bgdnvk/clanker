@@ -23,7 +23,7 @@ import (
 func buildTestSnapshot(t *testing.T) ([]byte, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "src.db")
-	db, err := sql.Open("sqlite", "file:"+path)
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestPullIntelInstallsVerifiedSnapshot(t *testing.T) {
 	srv := serveSnapshot(t, data, sum, false)
 	defer srv.Close()
 
-	cache := filepath.Join(t.TempDir(), "intel.db")
+	cache := filepath.Join(t.TempDir(), "intel #1.db")
 	cfg := Config{Server: srv.URL, Token: "enrolled-token", AllowInsecureHTTP: true}
 	res, err := PullIntel(context.Background(), cfg, cache, nil)
 	if err != nil {

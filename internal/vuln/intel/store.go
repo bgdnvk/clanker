@@ -522,6 +522,17 @@ func (s *Store) SyncStates(ctx context.Context) ([]SyncInfo, error) {
 
 // SaveRun stores a completed assessment for history and delta comparison.
 func (s *Store) SaveRun(ctx context.Context, rec model.RunRecord, reportJSON []byte) error {
+	return saveRun(ctx, s.db, rec, reportJSON)
+}
+
+// SaveRunTx commits the same history record alongside a fleet receipt.
+func SaveRunTx(ctx context.Context, tx *sql.Tx, rec model.RunRecord, reportJSON []byte) error {
+	return saveRun(ctx, tx, rec, reportJSON)
+}
+
+func saveRun(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, rec model.RunRecord, reportJSON []byte) error {
 	payload, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -529,7 +540,7 @@ func (s *Store) SaveRun(ctx context.Context, rec model.RunRecord, reportJSON []b
 	// A report ID belongs to the host that produced it. Another host reusing the
 	// ID must not replace the stored report: the upsert only applies when the
 	// existing row belongs to the same host.
-	res, err := s.db.ExecContext(ctx, `INSERT INTO runs (id, host, started_at, finished_at, record, report)
+	res, err := db.ExecContext(ctx, `INSERT INTO runs (id, host, started_at, finished_at, record, report)
 		VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record, report=excluded.report
 		WHERE runs.host = excluded.host`,
 		rec.ID, rec.Host, rec.StartedAt.UTC().Format(time.RFC3339),

@@ -55,7 +55,7 @@ func cmdEnroll(args []string) int {
 	// legitimate reinstall would be blocked (the server refuses to hand the
 	// hostname to a caller that cannot show it already had it).
 	proof := ""
-	if existing, err := agent.LoadConfig(agent.ConfigPath()); err == nil {
+	if existing, err := agent.LoadConfig(*configPath); err == nil {
 		// Present the credential even when the server URL changed: moving an
 		// endpoint to a new address must not cost it its identity. The server
 		// scopes the proof to the agent that owns this hostname, so a credential
@@ -144,6 +144,7 @@ type reporting struct {
 	configPath string
 	reporter   *agent.Reporter
 	warned     bool
+	claim      agent.Delivery
 }
 
 // startReporting loads the enrollment. A missing config is not an error: the
@@ -173,125 +174,153 @@ func (r *reporting) progress(st scan.Stage) {
 	if r == nil {
 		return
 	}
-	err := r.reporter.Send(context.Background(), agent.Status{
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := r.reporter.Send(ctx, agent.Status{
+		TaskID: r.claim.TaskID, Attempt: r.claim.Attempt,
 		State: agentStateScanning, Phase: st.Name, Percent: st.Percent,
 		Message: st.Detail, Version: version, OS: osName(),
 	}, false)
 	r.note(err)
 }
 
-// upload sends the finished report and leaves the endpoint marked idle.
+// upload persists the result before any optional progress traffic.
 func (r *reporting) upload(ctx context.Context, res scan.Result, stderr io.Writer) string {
 	if r == nil {
 		return ""
 	}
-	if err := r.reporter.Send(ctx, agent.Status{
-		State: agentStateReporting, Phase: "upload", Percent: 99,
-		Message: "uploading report", Findings: len(res.Report.Findings), Version: version, OS: osName(),
-	}, true); err != nil {
-		r.note(err)
-		fmt.Fprintf(stderr, "warning: could not report status to %s: %v\n", r.cfg.Server, err)
-		return ""
-	}
 	payload, err := report.MarshalJSON(res.Report)
 	if err != nil {
-		fmt.Fprintf(stderr, "warning: could not encode the report: %v\n", err)
+		fmt.Fprintf(stderr, "cannot encode report: %v\n", err)
 		return ""
 	}
-	// Each successful upload consumes one sequence number. It is persisted so a
-	// restart cannot re-use an old one, which the server treats as a replay.
-	sequence := r.cfg.NextSequence + 1
-	ack, err := r.reporter.Client.ReportWithSequence(ctx, payload, sequence)
-	// A reset local counter (upgrade, restored config, new user profile) would otherwise be
-	// rejected as a replay for ever. Take the server's number, persist it, and try once more.
-	var replay *agent.ReplayError
-	if errors.As(err, &replay) {
-		sequence = replay.LastSequence + 1
-		fmt.Fprintf(stderr, "notice: local report counter was behind %s; resuming at sequence %d\n",
-			r.cfg.Server, sequence)
-		ack, err = r.reporter.Client.ReportWithSequence(ctx, payload, sequence)
-	}
-	if err != nil {
-		// A rejected report (bad request, replay, revoked credential) will not get
-		// better by retrying; a transport failure might, so only that is queued.
-		if isTransportError(err) {
-			if qerr := r.spool(payload, sequence, res.Report.ReportID); qerr == nil {
-				fmt.Fprintf(stderr, "warning: %s is unreachable (%v); report queued locally and will be retried\n",
-					r.cfg.Server, err)
-			} else {
-				fmt.Fprintf(stderr, "warning: report not accepted (%v) and could not be queued (%v)\n", err, qerr)
-			}
-		} else {
-			fmt.Fprintf(stderr, "warning: report was rejected by %s: %v\n", r.cfg.Server, err)
-		}
+	r.claim.Status, r.claim.Note = taskOutcome(res.Report.Metadata.Complete, res.Report.Metadata.IncompleteReasons)
+	if err := r.deliver(ctx, payload, res.Report.ReportID, stderr); err != nil {
+		fmt.Fprintf(stderr, "report delivery: %v\n", err)
 		return ""
 	}
-	r.cfg.NextSequence = sequence
-	if err := agent.SaveConfig(r.configPath, r.cfg); err != nil {
-		fmt.Fprintf(stderr, "warning: could not persist the submission sequence: %v\n", err)
-	}
-	fmt.Fprintf(stderr, "reported to %s: %s (%d findings)\n", r.cfg.Server, ack.RunID, ack.Findings)
-	// The server marks the endpoint idle when it accepts a report; a final status
-	// keeps the dashboard truthful even if the report was deduplicated.
-	_ = r.reporter.Send(ctx, agent.Status{
-		State: agentStateIdle, Phase: "idle", Percent: 100,
-		Message: fmt.Sprintf("idle; last report %s", ack.RunID), Findings: ack.Findings,
-		Version: version, OS: osName(),
-	}, true)
-	return ack.RunID
+	return res.Report.ReportID
 }
 
-// spool stores a report for later delivery, advancing the persisted sequence so the
-// queued copy keeps its place in the replay-protected order.
-func (r *reporting) spool(payload []byte, sequence int64, reportID string) error {
+func (r *reporting) flushQueue(ctx context.Context, stderr io.Writer) error {
+	return r.deliver(ctx, nil, "", stderr)
+}
+
+// deliver serializes sequence reservation, recovery and acknowledgement across
+// the service and one-shot CLI processes using the same enrollment.
+func (r *reporting) deliver(ctx context.Context, payload []byte, id string, stderr io.Writer) error {
 	q, err := agent.OpenQueue(agent.QueuePath(r.configPath))
 	if err != nil {
 		return err
 	}
-	if err := q.Enqueue(payload, sequence, reportID, time.Now().UTC()); err != nil {
+	unlock, err := agent.LockConfig(ctx, r.configPath, "delivery", 10000)
+	if err != nil {
 		return err
 	}
-	r.cfg.NextSequence = sequence
-	return agent.SaveConfig(r.configPath, r.cfg)
-}
-
-// flushQueue uploads spooled reports in order, stopping at the first failure so the
-// server's monotonic sequence check stays satisfied.
-func (r *reporting) flushQueue(ctx context.Context, stderr io.Writer) {
-	q, err := agent.OpenQueue(agent.QueuePath(r.configPath))
+	defer unlock()
+	cfg, err := agent.LoadConfig(r.configPath)
 	if err != nil {
-		return
+		return err
+	}
+	if cfg.AgentID != r.cfg.AgentID || cfg.Server != r.cfg.Server || cfg.Token != r.cfg.Token {
+		return errors.New("enrollment changed while reporting")
 	}
 	items, err := q.List()
-	if err != nil || len(items) == 0 {
-		return
+	if err != nil {
+		return err
 	}
-	sent := 0
 	for _, item := range items {
-		_, err := r.reporter.Client.ReportWithSequence(ctx, item.Payload, item.Sequence)
-		if err != nil {
-			if !isTransportError(err) {
-				// The server will never accept this one; drop it rather than blocking
-				// every later report behind it.
-				_ = q.Remove(item.Path)
-				fmt.Fprintf(stderr, "warning: dropped a queued report the server rejected (%v)\n", err)
-				continue
-			}
-			fmt.Fprintf(stderr, "note: %d report(s) still queued for %s\n", len(items)-sent, r.cfg.Server)
-			return
+		if item.Sequence > cfg.NextSequence {
+			cfg.NextSequence = item.Sequence
 		}
-		_ = q.Remove(item.Path)
-		sent++
 	}
-	if sent > 0 {
-		fmt.Fprintf(stderr, "uploaded %d queued report(s)\n", sent)
+	if payload != nil || r.claim.Status == "failed" && r.claim.TaskID != "" {
+		cfg.NextSequence++
+		d := r.claim
+		d.AgentID, d.Server = cfg.AgentID, cfg.Server
+		if err := q.EnqueueDelivery(payload, cfg.NextSequence, id, time.Now().UTC(), d); err != nil {
+			return fmt.Errorf("queue result: %w", err)
+		}
+		if err := agent.SaveConfig(r.configPath, cfg); err != nil {
+			return err
+		}
+		items, err = q.List()
+		if err != nil {
+			return err
+		}
 	}
+	for _, item := range items {
+		if item.AgentID != "" && (item.AgentID != cfg.AgentID || item.Server != cfg.Server) {
+			fmt.Fprintf(stderr, "leaving report %s queued for its original enrollment\n", item.ReportID)
+			continue
+		}
+		if err := r.sendQueued(ctx, q, item, &cfg); err != nil {
+			var response *agent.ResponseError
+			if !errors.As(err, &response) || !response.Permanent() {
+				return fmt.Errorf("pending delivery retained for retry: %w", err)
+			}
+			// Preserve refused evidence for diagnosis, outside the retry glob.
+			if item.TaskID != "" && response.Code != "stale_attempt" && response.Code != "task_not_running" && response.Code != "agent_not_found" {
+				if failErr := r.reporter.Client.CompleteTaskAttempt(ctx, item.TaskID, item.Attempt, "failed", err.Error(), ""); failErr != nil {
+					var rejected *agent.ResponseError
+					if !errors.As(failErr, &rejected) || !rejected.Permanent() {
+						return failErr
+					}
+				}
+			}
+			if moveErr := os.Rename(item.Path, item.Path+".rejected"); moveErr != nil {
+				return moveErr
+			}
+			fmt.Fprintf(stderr, "report %s rejected: %v\n", item.ReportID, err)
+			if id != "" && item.ReportID == id {
+				return err
+			}
+			continue
+		}
+		if err := q.Remove(item.Path); err != nil {
+			return err
+		}
+		if item.ReportID != "" {
+			fmt.Fprintf(stderr, "reported to %s: %s\n", cfg.Server, item.ReportID)
+		}
+	}
+	return nil
 }
 
-// isTransportError distinguishes "could not deliver" from "server said no".
-// agent.Client wraps request failures with "cannot reach".
-func isTransportError(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "cannot reach")
+func (r *reporting) sendQueued(ctx context.Context, q *agent.Queue, item agent.Queued, cfg *agent.Config) error {
+	client := r.reporter.Client
+	if len(item.Payload) == 0 {
+		return client.CompleteTaskAttempt(ctx, item.TaskID, item.Attempt, item.Status, item.Note, "")
+	}
+	send := func() (agent.Ack, error) {
+		return client.ReportAttempt(ctx, item.Payload, item.Sequence, item.TaskID, item.Attempt)
+	}
+	ack, err := send()
+	var replay *agent.ReplayError
+	if errors.As(err, &replay) {
+		item.Sequence = replay.LastSequence + 1
+		if err := q.Resequence(item, item.Sequence); err != nil {
+			return err
+		}
+		if item.Sequence > cfg.NextSequence {
+			cfg.NextSequence = item.Sequence
+			if err := agent.SaveConfig(r.configPath, *cfg); err != nil {
+				return err
+			}
+		}
+		ack, err = send()
+	}
+	if err != nil {
+		return err
+	}
+	if ack.RunID != item.ReportID {
+		return errors.New("report id mismatch")
+	}
+	if item.TaskID != "" && ack.TaskID == "" {
+		// Older servers still need the separate completion POST.
+		return client.CompleteTaskAttempt(ctx, item.TaskID, item.Attempt, item.Status, item.Note, item.ReportID)
+	}
+	return nil
 }
 
 func (r *reporting) note(err error) {

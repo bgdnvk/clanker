@@ -196,17 +196,23 @@ func RemoveConfig(path string) error {
 
 // Status is what the agent reports about itself.
 type Status struct {
-	State    string `json:"state"`
-	Phase    string `json:"phase,omitempty"`
-	Percent  int    `json:"percent"`
-	Message  string `json:"message,omitempty"`
-	Findings int    `json:"findings"`
-	Version  string `json:"version,omitempty"`
-	OS       string `json:"os,omitempty"`
+	TaskID    string `json:"task_id,omitempty"`
+	Attempt   int    `json:"attempt,omitempty"`
+	Heartbeat bool   `json:"heartbeat,omitempty"`
+	Probe     bool   `json:"probe,omitempty"`
+	State     string `json:"state"`
+	Phase     string `json:"phase,omitempty"`
+	Percent   int    `json:"percent"`
+	Message   string `json:"message,omitempty"`
+	Findings  int    `json:"findings"`
+	Version   string `json:"version,omitempty"`
+	OS        string `json:"os,omitempty"`
 }
 
 // Ack is the server's answer to an ingested report.
 type Ack struct {
+	TaskID   string `json:"task_id,omitempty"`
+	Attempt  int    `json:"attempt,omitempty"`
 	RunID    string `json:"run_id"`
 	Findings int    `json:"findings"`
 	Accepted bool   `json:"accepted"`
@@ -273,11 +279,16 @@ func (c *Client) Report(ctx context.Context, report []byte) (Ack, error) {
 // ReportWithSequence is Report with an explicit sequence. sequence <= 0 lets the
 // server behave as it did before replay protection existed (legacy clients).
 func (c *Client) ReportWithSequence(ctx context.Context, report []byte, sequence int64) (Ack, error) {
+	return c.ReportAttempt(ctx, report, sequence, "", 0)
+}
+
+// ReportAttempt binds a queued scan to the claim that produced it.
+func (c *Client) ReportAttempt(ctx context.Context, report []byte, sequence int64, taskID string, attempt int) (Ack, error) {
 	if len(report) == 0 {
 		return Ack{}, errors.New("report is empty")
 	}
 	if len(report) > maxReportBytes {
-		return Ack{}, fmt.Errorf("report is %d bytes, over the %d byte limit", len(report), maxReportBytes)
+		return Ack{}, &ResponseError{Status: http.StatusRequestEntityTooLarge, Code: "report_too_large", Message: fmt.Sprintf("report is %d bytes, over the %d byte limit", len(report), maxReportBytes)}
 	}
 	sum := sha256.Sum256(report)
 	id := make([]byte, 16)
@@ -291,9 +302,20 @@ func (c *Client) ReportWithSequence(ctx context.Context, report []byte, sequence
 	if sequence > 0 {
 		headers["X-Guard-Sequence"] = strconv.FormatInt(sequence, 10)
 	}
+	if taskID != "" {
+		headers["X-Guard-Task"] = taskID
+		headers["X-Guard-Attempt"] = strconv.Itoa(attempt)
+	}
 	var ack Ack
 	if err := c.postRaw(ctx, "/api/agents/report", report, &ack, headers); err != nil {
 		return Ack{}, err
+	}
+	var sent struct {
+		ID string `json:"report_id"`
+	}
+	if err := json.Unmarshal(report, &sent); err != nil || !ack.Accepted || ack.RunID == "" || ack.RunID != sent.ID ||
+		(ack.TaskID != "" && (ack.TaskID != taskID || ack.Attempt != attempt)) {
+		return Ack{}, errors.New("server did not acknowledge the submitted report")
 	}
 	return ack, nil
 }
@@ -378,7 +400,10 @@ func (c *Client) postRaw(ctx context.Context, path string, payload []byte, out a
 		return fmt.Errorf("cannot reach %s: %w", c.Server, err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read acknowledgement: %w", err)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var apiErr struct {
 			Error        string `json:"error"`
@@ -401,7 +426,7 @@ func (c *Client) postRaw(ctx context.Context, path string, payload []byte, out a
 		if apiErr.Code == "agent_revoked" || resp.StatusCode == http.StatusUnauthorized {
 			return &RevokedError{Detail: msg}
 		}
-		return fmt.Errorf("%s %s: %s", http.MethodPost, path, msg)
+		return &ResponseError{Status: resp.StatusCode, Code: apiErr.Code, Message: msg}
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -562,4 +587,27 @@ func (e *RevokedError) Error() string {
 		return "this endpoint's credential is no longer accepted; enroll it again to reconnect"
 	}
 	return e.Detail
+}
+
+// ResponseError preserves the HTTP status for delivery policy.
+type ResponseError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *ResponseError) Error() string {
+	return fmt.Sprintf("HTTP %d %s: %s", e.Status, e.Code, e.Message)
+}
+
+// Permanent reports a request the server explicitly refused. Unknown failures,
+// short reads, rate limits and unavailable stores must keep their queued copy.
+func (e *ResponseError) Permanent() bool {
+	switch e.Status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return true
+	case http.StatusConflict, http.StatusNotFound:
+		return e.Code != ""
+	}
+	return false
 }

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
-	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
 )
@@ -199,16 +198,24 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		State    string `json:"state"`
-		Phase    string `json:"phase"`
-		Percent  int    `json:"percent"`
-		Message  string `json:"message"`
-		Findings int    `json:"findings"`
-		Version  string `json:"version"`
-		OS       string `json:"os"`
+		State     string `json:"state"`
+		Phase     string `json:"phase"`
+		Percent   int    `json:"percent"`
+		Message   string `json:"message"`
+		Findings  int    `json:"findings"`
+		TaskID    string `json:"task_id"`
+		Attempt   int    `json:"attempt"`
+		Heartbeat bool   `json:"heartbeat"`
+		Probe     bool   `json:"probe"`
+		Version   string `json:"version"`
+		OS        string `json:"os"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
+	if body.Probe {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if !fleet.ValidStates[body.State] {
@@ -217,6 +224,7 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.fleet.Checkin(r.Context(), ag.ID, fleet.Checkin{
+		TaskID: body.TaskID, Attempt: body.Attempt, Heartbeat: body.Heartbeat,
 		State: body.State, Phase: body.Phase, Percent: body.Percent,
 		Message: body.Message, Findings: body.Findings, Version: body.Version, OS: body.OS,
 	}); err != nil {
@@ -279,24 +287,20 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Sequence handling happens after the report id is known, so a plain retry of
-	// an already-stored report is accepted idempotently instead of looking like a
-	// replay attempt.
-	if sequence > 0 && sequence < ag.LastSequence {
-		s.log.Warn("replayed report rejected", "agent", ag.ID, "sequence", sequence, "last", ag.LastSequence)
-		// last_sequence is included so an agent whose local counter was reset (reinstall, new
-		// profile, restored config) can catch up by itself. Without it, a single reset silently
-		// blocks every future report for that endpoint.
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":         fmt.Sprintf("submission sequence %d is older than the last accepted submission (%d)", sequence, ag.LastSequence),
-			"code":          "replay_detected",
-			"last_sequence": ag.LastSequence,
-		})
+	taskID := strings.TrimSpace(r.Header.Get("X-Guard-Task"))
+	attempt, _ := strconv.Atoi(r.Header.Get("X-Guard-Attempt"))
+	if (taskID != "" && attempt < 1) || (taskID == "" && r.Header.Get("X-Guard-Attempt") != "") {
+		writeError(w, http.StatusBadRequest, "invalid_claim", "a task report requires a task id and positive attempt")
 		return
 	}
-
-	// Recompute the counts from the findings themselves rather than trusting the
-	// summary an agent sent: history and the delta view must not be spoofable.
+	sum := sha256.Sum256(raw)
+	if len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 {
+		complete := false
+		rep.Metadata.Complete = &complete
+		if len(rep.Metadata.IncompleteReasons) == 0 {
+			rep.Metadata.IncompleteReasons = rep.Metadata.Errors
+		}
+	}
 	finished := s.opts.Now()
 	if rep.Metadata.FinishedAt != nil {
 		finished = *rep.Metadata.FinishedAt
@@ -321,46 +325,44 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec := model.RunRecord{
+		AgentID: ag.ID, TaskID: taskID, Attempt: attempt, Sequence: sequence, Digest: hex.EncodeToString(sum[:]),
 		Complete:          rep.Metadata.Complete,
 		IncompleteReasons: rep.Metadata.IncompleteReasons,
 		Mode:              "agent",
 		ToolVersion:       rep.Metadata.ToolVersion,
-		ID:           rep.ReportID,
-		Host:         ag.Host,
-		StartedAt:    started,
-		FinishedAt:   finished,
-		FindingIDs:   report.FindingFingerprints(rep.Findings),
-		FindingCount: len(rep.Findings),
-		Actionable:   rep.Summary.Actionable,
-		KEVCount:     rep.Summary.KEVCount,
+		ID:                rep.ReportID,
+		Host:              ag.Host,
+		StartedAt:         started,
+		FinishedAt:        finished,
+		FindingIDs:        report.FindingFingerprints(rep.Findings),
+		FindingCount:      len(rep.Findings),
+		Actionable:        rep.Summary.Actionable,
+		KEVCount:          rep.Summary.KEVCount,
 	}
-	if err := s.store.SaveRun(r.Context(), rec, payload); err != nil {
-		if errors.Is(err, intel.ErrRunOwnedByAnotherHost) {
-			writeError(w, http.StatusConflict, "report_id_conflict", "that report id belongs to another endpoint; the stored report was not replaced")
-			return
-		}
+	duplicate, last, err := s.acceptReport(r.Context(), rec, payload)
+	switch {
+	case errors.Is(err, errSequence):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "submission sequence already used", "code": "replay_detected", "last_sequence": last,
+		})
+		return
+	case errors.Is(err, errReceiptConflict):
+		writeError(w, http.StatusConflict, "report_id_conflict", "report id already belongs to another submission")
+		return
+	case errors.Is(err, fleet.ErrStaleAttempt):
+		s.writeFleetError(w, err)
+		return
+	case err != nil:
 		s.log.Error("store agent report", "agent", ag.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "store_error", "could not store the report")
 		return
 	}
-	if sequence > ag.LastSequence {
-		if err := s.fleet.AdvanceSequence(r.Context(), ag.ID, sequence); err != nil {
-			s.log.Warn("record submission sequence", "agent", ag.ID, "err", err)
-		}
+	if !duplicate {
+		s.reconcileReport(rep)
 	}
-	if err := s.fleet.MarkReport(r.Context(), ag.ID, rep.ReportID, len(rep.Findings)); err != nil {
-		s.log.Warn("record agent report", "agent", ag.ID, "err", err)
-	}
-	// Route the findings into remediation work in the same request that stores them,
-	// so the work queue is never behind the history.
-	s.reconcileReport(rep)
-	s.log.Info("agent report ingested", "agent", ag.ID, "host", ag.Host, "report", rep.ReportID, "findings", len(rep.Findings))
-	// 200 even for a retry: SaveRun upserts by report id, so a network retry is
-	// idempotent and must not look like a failure to the agent.
 	writeJSON(w, http.StatusOK, map[string]any{
-		"run_id":   rec.ID,
-		"findings": len(rep.Findings),
-		"accepted": true,
+		"run_id": rec.ID, "findings": rec.FindingCount, "accepted": true,
+		"task_id": rec.TaskID, "attempt": rec.Attempt,
 	})
 }
 
@@ -650,34 +652,27 @@ func (s *Server) handleAgentCompleteTask(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_request", "status must be done or failed")
 		return
 	}
-	// Success needs evidence: a stored report, produced by THIS endpoint, that
-	// declares complete coverage. Anything less is a failure, not a success.
-	if body.Status == fleet.TaskDone {
-		if strings.TrimSpace(body.ReportID) == "" {
-			writeError(w, http.StatusConflict, "report_required", "a successful scan must name the report it stored")
-			return
-		}
-		rec, rep, err := s.store.AssessmentByID(r.Context(), body.ReportID)
-		if errors.Is(err, intel.ErrNoAssessment) {
-			writeError(w, http.StatusConflict, "report_not_found", "no stored report has that id; the task cannot be marked done")
-			return
-		}
+	// A task report commits its outcome atomically. Only an exact retry can
+	// acknowledge an existing result. Standalone reports cannot settle a job.
+	if body.Status == fleet.TaskDone || body.ReportID != "" {
+		var matched bool
+		err := s.store.DB().QueryRowContext(r.Context(), `SELECT EXISTS(
+			SELECT 1 FROM agent_tasks t JOIN runs r ON r.id = t.report_id
+			WHERE t.id = ? AND t.agent_id = ? AND t.attempts = ? AND t.status = ? AND t.report_id = ?)`,
+			body.TaskID, ag.ID, body.Attempt, body.Status, body.ReportID).Scan(&matched)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+			s.writeFleetError(w, err)
 			return
 		}
-		if !strings.EqualFold(strings.TrimSpace(rec.Host), strings.TrimSpace(ag.Host)) {
-			writeError(w, http.StatusConflict, "report_host_mismatch", "that report belongs to another endpoint")
+		if !matched {
+			writeError(w, http.StatusConflict, "report_required", "no accepted report for this task and attempt")
 			return
 		}
-		if rep.Metadata.Complete == nil || !*rep.Metadata.Complete {
-			msg := "the stored report does not declare complete coverage, so the task cannot be marked done"
-			if len(rep.Metadata.IncompleteReasons) > 0 {
-				msg += ": " + strings.Join(rep.Metadata.IncompleteReasons, "; ")
-			}
-			writeError(w, http.StatusConflict, "report_incomplete", msg)
-			return
-		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if body.Attempt == 0 {
+		body.Attempt = 1 // Legacy failure messages can refer only to the first claim.
 	}
 	if err := s.fleet.CompleteTaskAttempt(r.Context(), ag.ID, body.TaskID, body.Attempt, body.Status, body.Note, body.ReportID); err != nil {
 		s.writeFleetError(w, err)
@@ -690,7 +685,7 @@ func (s *Server) handleAgentCompleteTask(w http.ResponseWriter, r *http.Request)
 // handleAgentCancelScan withdraws a queued scan request.
 func (s *Server) handleAgentCancelScan(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	n, err := s.fleet.CancelTask(r.Context(), id)
+	n, err := s.fleet.CancelTaskID(r.Context(), id, r.URL.Query().Get("task_id"))
 	switch {
 	case errors.Is(err, fleet.ErrNotFound):
 		writeError(w, http.StatusNotFound, "nothing_queued",

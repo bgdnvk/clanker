@@ -33,6 +33,8 @@ var errFake = os.ErrInvalid
 func newManager(t *testing.T, goos string) (*Manager, *fakeRunner, string) {
 	t.Helper()
 	home := t.TempDir()
+	// The runner may have an XDG_CONFIG_HOME outside this fixture.
+	t.Setenv("XDG_CONFIG_HOME", "")
 	f := &fakeRunner{fail: map[string]bool{}, out: map[string]string{}}
 	m := &Manager{
 		ExePath:    "/usr/local/bin/clanker-guard-agent",

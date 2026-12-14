@@ -8,6 +8,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 )
 
 // TestShouldPullIntel pins the rescue behaviour: an enrolled endpoint with no
@@ -55,7 +56,7 @@ func TestIntelDatasetPresentDistinguishesDataFromFile(t *testing.T) {
 	if present, err := intelDatasetPresentAt(cachePath); err != nil || present {
 		t.Fatalf("empty cache file: present=%v err=%v, want false", present, err)
 	}
-	// Real intelligence: present.
+	// A prioritization feed alone cannot evaluate installed applications.
 	st2, err := intel.OpenStore(cachePath)
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +65,31 @@ func TestIntelDatasetPresentDistinguishesDataFromFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	st2.Close()
+	if present, err := intelDatasetPresentAt(cachePath); err != nil || present {
+		t.Fatalf("KEV-only cache: present=%v err=%v, want false", present, err)
+	}
+	st3, err := intel.OpenStore(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st3.Close()
+	ns := nvd.NewStore(st3.DB())
+	now := time.Now().UTC()
+	for _, status := range []string{"failed", "ok"} {
+		seq, err := ns.RecordSyncStart(t.Context(), "cves", "full", time.Time{}, time.Time{}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ns.RecordSyncFinish(t.Context(), seq, status, 0, 0, 0, 0, "", now); err != nil {
+			t.Fatal(err)
+		}
+		if present, err := intelDatasetPresentAt(cachePath); err != nil || present {
+			t.Fatalf("%s history without records: present=%v err=%v", status, present, err)
+		}
+	}
+	if _, _, err := ns.SaveCVEs(t.Context(), []nvd.Record{{ID: "CVE-2026-0001", Status: "Analyzed"}}, now); err != nil {
+		t.Fatal(err)
+	}
 	if present, err := intelDatasetPresentAt(cachePath); err != nil || !present {
 		t.Fatalf("seeded cache: present=%v err=%v, want true", present, err)
 	}

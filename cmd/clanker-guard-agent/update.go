@@ -126,7 +126,7 @@ func configPathOr(p *string) string {
 // maybeAutoUpdate runs the opted-in daily self-update check. It returns true
 // when the binary was replaced and this process must exit (the swap helper
 // starts the new watcher).
-func maybeAutoUpdate(cfg agent.Config, exePath string) bool {
+func maybeAutoUpdate(cfg agent.Config, exePath, configPath string) bool {
 	if !cfg.AutoUpdate {
 		return false
 	}
@@ -135,7 +135,7 @@ func maybeAutoUpdate(cfg agent.Config, exePath string) bool {
 		return false
 	}
 	cfg.LastUpdateCheck = now
-	if err := agent.SaveConfig(agent.ConfigPath(), cfg); err != nil {
+	if err := saveCheckTime(configPath, cfg, false); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not record the update check: %v\n", err)
 	}
 	updater := &agent.Updater{
@@ -143,7 +143,7 @@ func maybeAutoUpdate(cfg agent.Config, exePath string) bool {
 		Version:     version,
 		Logf:        func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) },
 	}
-	res, err := updater.Update(context.Background(), exePath, agent.ConfigPath())
+	res, err := updater.Update(context.Background(), exePath, configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: self-update check failed: %v\n", err)
 		return false
@@ -163,7 +163,7 @@ var pullMu sync.Mutex
 // maybePullIntel refreshes the intelligence cache from the enrolled server
 // when it is missing or older than a week. Failures are loud but never fatal:
 // the endpoint keeps working with whatever dataset it has.
-func maybePullIntel(cfg agent.Config) {
+func maybePullIntel(ctx context.Context, cfg agent.Config, configPath string) {
 	pullMu.Lock()
 	defer pullMu.Unlock()
 	now := time.Now()
@@ -178,11 +178,7 @@ func maybePullIntel(cfg agent.Config) {
 	if !intelRefreshDue(cfg, cacheExists, cacheAge, datasetPresent, now) {
 		return
 	}
-	cfg.LastIntelPull = now
-	if err := agent.SaveConfig(agent.ConfigPath(), cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not record the intelligence pull: %v\n", err)
-	}
-	pullCtx, pullCancel := context.WithTimeout(context.Background(), 50*time.Minute)
+	pullCtx, pullCancel := context.WithTimeout(ctx, 50*time.Minute)
 	defer pullCancel()
 	res, err := agent.PullIntel(pullCtx, cfg, cachePath, func(format string, a ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", a...)
@@ -191,9 +187,34 @@ func maybePullIntel(cfg agent.Config) {
 		fmt.Fprintf(os.Stderr, "warning: intelligence pull failed: %v\n", err)
 		return
 	}
-	if res.Pulled {
+	if res.Pulled && intelDatasetPresent() {
+		cfg.LastIntelPull = now
+		if err := saveCheckTime(configPath, cfg, true); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not record intelligence pull: %v\n", err)
+		}
 		fmt.Fprintf(os.Stderr, "intelligence snapshot installed from %s (%d bytes)\n", cfg.Server, res.Bytes)
 	}
+}
+
+func saveCheckTime(path string, cfg agent.Config, intel bool) error {
+	unlock, err := agent.LockConfig(context.Background(), path, "delivery", 10000)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, err := agent.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if current.AgentID != cfg.AgentID || current.Server != cfg.Server {
+		return fmt.Errorf("enrollment changed during update")
+	}
+	if intel {
+		current.LastIntelPull = cfg.LastIntelPull
+	} else {
+		current.LastUpdateCheck = cfg.LastUpdateCheck
+	}
+	return agent.SaveConfig(path, current)
 }
 
 // intelRefreshDue decides whether the intelligence cache needs a refresh.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 )
 
@@ -35,6 +36,9 @@ func cmdWatch(args []string) int {
 		*hold = 30 * time.Second
 	}
 
+	if *configPath == "" {
+		*configPath = agent.ConfigPath()
+	}
 	cfg, err := agent.LoadConfig(*configPath)
 	if errors.Is(err, agent.ErrNotEnrolled) {
 		fmt.Fprintln(os.Stderr, "error: watch needs an enrolled agent; run:")
@@ -49,18 +53,20 @@ func cmdWatch(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: "+err.Error())
 		return 3
 	}
-	// Flush spooled reports first: if the outage that queued them is over, the
-	// dashboard should catch up before new work starts.
-	if rep, err := startReporting(*configPath, false); err == nil && rep != nil {
-		rep.flushQueue(context.Background(), os.Stderr)
+	unlock, err := agent.LockConfig(context.Background(), *configPath, "watch", 0)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot start a second watcher:", err)
+		return 4
 	}
+	defer unlock()
 	client := agent.New(cfg.Server, cfg.Token)
-	// A restarted agent was possibly interrupted mid-scan: tell the server
-	// immediately so its unfinished work is requeued now, not after the
-	// 30-minute lease. Best-effort — the lease is the fallback when this
-	// call cannot reach the server.
-	if err := client.RequeueInterrupted(context.Background()); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not requeue interrupted work: %v\n", err)
+	// Recover durable outcomes before returning an interrupted claim to the
+	// queue. A one-shot sync is never evidence of a crashed service.
+	recovered := flushPending(*configPath)
+	if recovered && !*once {
+		if err := client.RequeueInterrupted(context.Background()); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not requeue interrupted work: %v\n", err)
+		}
 	}
 	agent.AppendLog("watcher started (server %s, agent %s, version %s)", cfg.Server, cfg.AgentID, version)
 	fmt.Fprintf(os.Stderr, "watching %s as %s — scans requested from the dashboard start immediately\n",
@@ -74,23 +80,27 @@ func cmdWatch(args []string) int {
 	// before doing any work. A successful update replaced this binary, so the
 	// process exits and the newly started watcher takes over.
 	if cfg.AutoUpdate {
-		if exe, err := os.Executable(); err == nil && maybeAutoUpdate(cfg, exe) {
+		if exe, err := os.Executable(); err == nil && maybeAutoUpdate(cfg, exe, *configPath) {
 			return 0
 		}
 	}
-	// Intelligence pull: opt-in (PullIntel) replaces the local dataset when
-	// it is missing or older than a week. Additionally, an enrolled endpoint
-	// whose local dataset is missing entirely gets a one-shot rescue pull:
-	// without any dataset a scan can only report zero findings, which reads
-	// as "this system is clean" when it really means "nothing to match
-	// against". maybePullIntel keeps its own freshness and backoff guards.
-	if shouldPullIntel(cfg, intelDatasetPresent()) {
-		maybePullIntel(cfg)
-	}
+	// Pull intelligence inside a claimed task so a slow initial download
+	// cannot prevent the watcher from establishing contact.
 
 	ctx := context.Background()
 	backoff := time.Second
 	for {
+		if !recovered {
+			recovered = flushPending(*configPath)
+			if !recovered {
+				if *once {
+					return 4
+				}
+				time.Sleep(backoff)
+				backoff = min(30*time.Second, 2*backoff)
+				continue
+			}
+		}
 		task, err := client.ClaimTaskWait(ctx, *hold)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -123,7 +133,7 @@ func cmdWatch(args []string) int {
 		backoff = time.Second
 		// A successful claim cycle means the server heard us: record the
 		// heartbeat so `status` and `health` can say when.
-		_ = agent.RecordHeartbeat(agent.Heartbeat{
+		_ = agent.RecordHeartbeatAt(*configPath, agent.Heartbeat{
 			At: time.Now().UTC(), Host: cfg.Host, AgentID: cfg.AgentID, Server: cfg.Server,
 		})
 		// Announce the running version once per process. Idle check-ins carry
@@ -141,9 +151,13 @@ func cmdWatch(args []string) int {
 			taskCtx, cancel := context.WithTimeout(ctx, maxTaskDuration)
 			runTask(taskCtx, cfg, task, *configPath)
 			cancel()
-			if *once {
-				return 0
+			recovered = false
+			if *once && !flushPending(*configPath) {
+				return 4
 			}
+		}
+		if task == nil {
+			recovered = flushPending(*configPath)
 		}
 		if *once {
 			return 0
@@ -169,24 +183,30 @@ var (
 func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath string) {
 	agent.AppendLog("task %s: starting scan", task.ID)
 	fmt.Fprintf(os.Stderr, "task %s: running scan\n", task.ID)
-	// Flush spooled reports first: if the outage that queued them is over, the
-	// dashboard should catch up before new work starts.
-	if rep, err := startReporting(configPath, false); err == nil && rep != nil {
-		rep.flushQueue(context.Background(), os.Stderr)
-	}
 	client := agent.New(cfg.Server, cfg.Token)
 	rep, err := startReporting(configPath, false)
-	if err != nil || rep == nil {
-		_ = client.CompleteTaskAttempt(ctx, task.ID, task.Attempts, "failed", "agent could not load its config", "")
+	if err != nil || rep == nil || rep.cfg.AgentID != cfg.AgentID || rep.cfg.Server != cfg.Server {
+		failCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := client.CompleteTaskAttempt(failCtx, task.ID, task.Attempts, "failed", "agent configuration unavailable", ""); err != nil {
+			agent.AppendLog("cannot report failed task %s: %v", task.ID, err)
+		}
 		return
 	}
-	// Intelligence before scanning: a dashboard scan must not run against an
-	// empty dataset. The pull is serialised and guarded.
-	if !datasetReady() {
-		_ = client.Checkin(ctx, agent.Status{State: "scanning", Phase: "intelligence", Percent: 40, Message: "pulling the intelligence snapshot", Version: version})
-		fmt.Fprintf(os.Stderr, "task %s: intelligence dataset missing; pulling before scanning\n", task.ID)
-		maybePullIntel(cfg)
-		_ = client.Checkin(ctx, agent.Status{State: "scanning", Phase: "intelligence", Percent: 55, Message: "intelligence snapshot ready", Version: version})
+	rep.claim = agent.Delivery{TaskID: task.ID, Attempt: task.Attempts}
+	pulseCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	go heartbeatTask(pulseCtx, client, rep.cfg, task, configPath, 20*time.Second)
+	if shouldPullIntel(rep.cfg, datasetReady()) {
+		rep.progress(scan.Stage{Name: "intelligence", Percent: 1, Detail: "checking intelligence snapshot"})
+		maybePullIntel(ctx, rep.cfg, configPath)
+		if datasetReady() {
+			rep.progress(scan.Stage{Name: "intelligence", Percent: 2, Detail: "intelligence snapshot ready"})
+		} else {
+			// OSV can still provide evidence. The scanner must decide coverage
+			// from the actual inventory, never from a progress message.
+			rep.progress(scan.Stage{Name: "intelligence", Percent: 2, Detail: "NVD unavailable, application coverage may be incomplete"})
+		}
 	}
 	res, err := scanRun(ctx, scan.Options{
 		Format:      "json",
@@ -196,19 +216,22 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
 	})
+	// A timed-out scan still has to deliver its failure.
+	deliveryCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
 	if err != nil {
-		_ = client.CompleteTaskAttempt(ctx, task.ID, task.Attempts, "failed", err.Error(), "")
+		rep.claim.Status, rep.claim.Note = "failed", err.Error()
+		if err := rep.deliver(deliveryCtx, nil, "", os.Stderr); err != nil {
+			agent.AppendLog("task %s: failure delivery: %v", task.ID, err)
+		}
 		return
 	}
-	runID := rep.upload(ctx, res, os.Stderr)
-	if runID == "" {
-		_ = client.CompleteTaskAttempt(ctx, task.ID, task.Attempts, "failed", "report was not accepted", "")
+	if rep.upload(deliveryCtx, res, os.Stderr) == "" {
+		agent.AppendLog("task %s: delivery unconfirmed", task.ID)
 		return
 	}
 	printSummary(res)
-	status, note := taskOutcome(res.Report.Metadata.Complete, res.Report.Metadata.IncompleteReasons)
-	_ = client.CompleteTaskAttempt(ctx, task.ID, task.Attempts, status, note, runID)
-	agent.AppendLog("task %s: %s", task.ID, note)
+	agent.AppendLog("task %s: %s", task.ID, rep.claim.Note)
 }
 
 // shouldPullIntel decides whether the watcher refreshes the intelligence
@@ -237,9 +260,45 @@ func intelDatasetPresentAt(cachePath string) (bool, error) {
 		return false, err
 	}
 	defer st.Close()
-	var kev, epss, nvd int
-	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM kev`).Scan(&kev)
-	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM epss`).Scan(&epss)
-	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM nvd_sync_history`).Scan(&nvd)
-	return kev+epss+nvd > 0, nil
+	if err := nvd.EnsureSchema(st.DB()); err != nil {
+		return false, err
+	}
+	_, usable, err := nvd.NewStore(st.DB()).UsableCVEs(context.Background())
+	return usable, err
+}
+
+func flushPending(path string) bool {
+	rep, err := startReporting(path, false)
+	if err != nil || rep == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := rep.flushQueue(ctx, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return false
+	}
+	return true
+}
+
+func heartbeatTask(ctx context.Context, client *agent.Client, cfg agent.Config, task *agent.Task, path string, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ping, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := client.Checkin(ping, agent.Status{
+				State: agentStateScanning, TaskID: task.ID, Attempt: task.Attempts, Heartbeat: true,
+			})
+			cancel()
+			if err == nil {
+				_ = agent.RecordHeartbeatAt(path, agent.Heartbeat{At: time.Now().UTC(), Host: cfg.Host, AgentID: cfg.AgentID, Server: cfg.Server})
+			} else if ctx.Err() == nil {
+				agent.AppendLog("task %s heartbeat: %v", task.ID, err)
+			}
+		}
+	}
 }

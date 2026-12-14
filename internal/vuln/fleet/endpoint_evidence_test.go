@@ -30,6 +30,9 @@ func TestLateOutcomeFromAnObsoleteAttemptIsRefused(t *testing.T) {
 	if err != nil || second == nil || second.ID != task.ID || second.Attempts != 2 {
 		t.Fatalf("reclaim after lease = %+v %v, want the same task as attempt 2", second, err)
 	}
+	if err := st.CompleteTaskAttempt(ctx, agent.ID, task.ID, 0, TaskFailed, "unbound", ""); !errors.Is(err, ErrStaleAttempt) {
+		t.Fatalf("zero attempt: %v", err)
+	}
 	if err := st.CompleteTaskAttempt(ctx, agent.ID, task.ID, 1, TaskDone, "late", "SCAN-LATE"); !errors.Is(err, ErrStaleAttempt) {
 		t.Fatalf("late outcome from attempt 1 = %v, want ErrStaleAttempt", err)
 	}
@@ -56,7 +59,7 @@ func TestTasksRequestedInTheSameSecondKeepTheirOrder(t *testing.T) {
 	if _, err := st.ClaimTask(ctx, agent.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CompleteTaskAttempt(ctx, agent.ID, first.ID, 0, TaskDone, "scan finished", "SCAN-FIRST"); err != nil {
+	if err := st.CompleteTaskAttempt(ctx, agent.ID, first.ID, 1, TaskDone, "scan finished", "SCAN-FIRST"); err != nil {
 		t.Fatal(err)
 	}
 	// Same instant: the clock does not move between the two requests.
@@ -88,7 +91,7 @@ func TestIdleCheckinKeepsTheFindingCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Checkin(ctx, ag.ID, Checkin{State: StateReporting, Phase: "upload", Percent: 99, Message: "uploading report", Findings: 18}); err != nil {
+	if err := st.MarkReport(ctx, ag.ID, "previous", 18); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Checkin(ctx, ag.ID, Checkin{State: StateIdle, Phase: "idle", Percent: 100, Message: "watching for work", Version: "0.4.16"}); err != nil {
@@ -98,6 +101,12 @@ func TestIdleCheckinKeepsTheFindingCount(t *testing.T) {
 		t.Fatalf("an idle check-in reset the finding count to %d, want 18", got.Findings)
 	}
 	if err := st.Checkin(ctx, ag.ID, Checkin{State: StateReporting, Phase: "upload", Percent: 99, Message: "uploading report", Findings: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Get(ctx, ag.ID); got.Findings != 18 || got.LastReport != "previous" {
+		t.Fatalf("unaccepted upload changed evidence: %+v", got)
+	}
+	if err := st.MarkReport(ctx, ag.ID, "next", 0); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := st.Get(ctx, ag.ID); got.Findings != 0 {

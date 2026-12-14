@@ -108,13 +108,16 @@ type Event struct {
 
 // Checkin is what an agent reports about itself.
 type Checkin struct {
-	State    string
-	Phase    string
-	Percent  int
-	Message  string
-	Findings int
-	Version  string
-	OS       string
+	TaskID    string
+	Attempt   int
+	Heartbeat bool
+	State     string
+	Phase     string
+	Percent   int
+	Message   string
+	Findings  int
+	Version   string
+	OS        string
 }
 
 const schema = `
@@ -460,14 +463,39 @@ func (s *Store) Checkin(ctx context.Context, agentID string, ci Checkin) error {
 		return fmt.Errorf("unknown agent state %q", ci.State)
 	}
 	now := s.now()
-	res, err := s.db.ExecContext(ctx, `UPDATE agents SET
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if ci.TaskID != "" {
+		res, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET lease_expires_at = ?
+			WHERE id = ? AND agent_id = ? AND status = ? AND attempts = ? AND lease_expires_at >= ?`,
+			now.Add(TaskLease).Format(time.RFC3339), ci.TaskID, agentID, TaskRunning, ci.Attempt, now.Format(time.RFC3339))
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return ErrStaleAttempt
+		}
+	}
+	if ci.Heartbeat {
+		if ci.TaskID == "" {
+			return ErrStaleAttempt
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE agents SET last_seen = ? WHERE id = ? AND revoked = 0", now.Format(time.RFC3339), agentID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	// Check-ins describe work in progress. Only report ingestion owns the count.
+	res, err := tx.ExecContext(ctx, `UPDATE agents SET
 		state = ?, phase = ?, percent = ?, message = ?,
-		findings = CASE WHEN ? = ? OR ? > 0 THEN ? ELSE findings END,
 		version = CASE WHEN ? <> '' THEN ? ELSE version END,
 		os = CASE WHEN ? <> '' THEN ? ELSE os END,
 		last_seen = ? WHERE id = ? AND revoked = 0`,
 		ci.State, truncate(ci.Phase, 64), clampPercent(ci.Percent), truncate(ci.Message, 500),
-		ci.State, StateReporting, ci.Findings, ci.Findings, truncate(ci.Version, 64), truncate(ci.Version, 64),
+		truncate(ci.Version, 64), truncate(ci.Version, 64),
 		truncate(ci.OS, 120), truncate(ci.OS, 120), now.Format(time.RFC3339), agentID)
 	if err != nil {
 		return err
@@ -475,16 +503,19 @@ func (s *Store) Checkin(ctx context.Context, agentID string, ci Checkin) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
 		VALUES (?,?,?,?,?,?)`,
 		agentID, now.Format(time.RFC3339), ci.State, truncate(ci.Phase, 64), clampPercent(ci.Percent),
 		truncate(ci.Message, 500)); err != nil {
 		return err
 	}
 	// Keep a short trailing history per agent instead of an unbounded table.
-	_, err = s.db.ExecContext(ctx, `DELETE FROM agent_events WHERE agent_id = ? AND seq NOT IN (
+	_, err = tx.ExecContext(ctx, `DELETE FROM agent_events WHERE agent_id = ? AND seq NOT IN (
 		SELECT seq FROM agent_events WHERE agent_id = ? ORDER BY seq DESC LIMIT 100)`, agentID, agentID)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Touch records contact without changing what the agent is doing.
@@ -845,10 +876,23 @@ func (s *Store) QueueScan(ctx context.Context, agentID string) (Task, bool, erro
 	}
 	now := s.now()
 	t := Task{ID: id, AgentID: agentID, Kind: TaskScan, Status: TaskQueued, RequestedAt: now}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_tasks
-		(id, agent_id, kind, status, requested_at) VALUES (?,?,?,?,?)`,
-		t.ID, t.AgentID, t.Kind, t.Status, now.Format(time.RFC3339)); err != nil {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO agent_tasks
+		(id, agent_id, kind, status, requested_at)
+		SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
+			SELECT 1 FROM agent_tasks WHERE agent_id = ? AND status IN (?, ?))`,
+		t.ID, t.AgentID, t.Kind, t.Status, now.Format(time.RFC3339), agentID, TaskQueued, TaskRunning)
+	if err != nil {
 		return Task{}, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		pending, err := s.pendingTask(ctx, agentID)
+		if err != nil {
+			return Task{}, false, err
+		}
+		if pending == nil {
+			return Task{}, false, ErrNotFound
+		}
+		return *pending, false, nil
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
 		VALUES (?,?,?,?,?,?)`, agentID, now.Format(time.RFC3339), StateIdle, "queued", 0,
@@ -880,7 +924,8 @@ func (s *Store) ClaimTask(ctx context.Context, agentID string) (*Task, error) {
 	}
 	pending.Status = TaskRunning
 	pending.StartedAt = &now
-	// The claim is attempt number Attempts+1; the agent echoes it on completion.
+	expires := now.Add(TaskLease)
+	pending.LeaseExpiresAt = &expires
 	pending.Attempts++
 	return pending, nil
 }
@@ -893,15 +938,13 @@ var ErrTaskNotRunning = errors.New("task is not running for this agent")
 // the lease expired and the work was handed out again.
 var ErrStaleAttempt = errors.New("task attempt is stale")
 
-// CompleteTask records the outcome of a claimed task without naming an attempt.
+// CompleteTask is the legacy first-claim completion helper.
 func (s *Store) CompleteTask(ctx context.Context, agentID, taskID, status, note, reportID string) error {
-	return s.CompleteTaskAttempt(ctx, agentID, taskID, 0, status, note, reportID)
+	return s.CompleteTaskAttempt(ctx, agentID, taskID, 1, status, note, reportID)
 }
 
 // CompleteTaskAttempt records the outcome of a claimed task. Only a RUNNING
-// claim can complete: a queued task has not been handed to any agent. When
-// attempt is non-zero it must match the claim that is running now, so a late
-// outcome from an obsolete attempt is refused.
+// claim with a matching, unexpired attempt can finish.
 func (s *Store) CompleteTaskAttempt(ctx context.Context, agentID, taskID string, attempt int, status, note, reportID string) error {
 	if status != TaskDone && status != TaskFailed {
 		return fmt.Errorf("task status must be %q or %q", TaskDone, TaskFailed)
@@ -909,9 +952,9 @@ func (s *Store) CompleteTaskAttempt(ctx context.Context, agentID, taskID string,
 	now := s.now()
 	res, err := s.db.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?, report_id = ?,
 		lease_expires_at = NULL
-		WHERE id = ? AND agent_id = ? AND status = ? AND (? = 0 OR attempts = ?)`,
+		WHERE id = ? AND agent_id = ? AND status = ? AND attempts = ? AND lease_expires_at >= ?`,
 		status, now.Format(time.RFC3339), truncate(note, 500), truncate(reportID, 120),
-		taskID, agentID, TaskRunning, attempt, attempt)
+		taskID, agentID, TaskRunning, attempt, now.Format(time.RFC3339))
 	if err != nil {
 		return err
 	}
@@ -927,8 +970,18 @@ func (s *Store) CompleteTaskAttempt(ctx context.Context, agentID, taskID string,
 			return qerr
 		}
 		// A claim that is running now but belongs to another attempt is stale.
-		if attempt != 0 && current == TaskRunning && currentAttempts != attempt {
+		if current == TaskRunning && (currentAttempts != attempt || attempt <= 0) {
 			return ErrStaleAttempt
+		}
+		// A retry after a lost failure acknowledgement must not repeat events.
+		if status == TaskFailed && reportID == "" && current == status && currentAttempts == attempt {
+			var empty bool
+			if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(report_id, '') = '' AND note = ? FROM agent_tasks WHERE id = ? AND agent_id = ?`, truncate(note, 500), taskID, agentID).Scan(&empty); err != nil {
+				return err
+			}
+			if empty {
+				return nil
+			}
 		}
 		// Queued means never handed to an agent: the endpoint cannot report it.
 		if current == TaskQueued {
@@ -940,6 +993,11 @@ func (s *Store) CompleteTaskAttempt(ctx context.Context, agentID, taskID string,
 	msg := "scan finished"
 	if status == TaskFailed {
 		msg = "scan failed: " + truncate(note, 200)
+		if _, err := s.db.ExecContext(ctx, `UPDATE agents SET state = ?, phase = 'failed', message = ?
+			WHERE id = ? AND NOT EXISTS (SELECT 1 FROM agent_tasks WHERE agent_id = ? AND status = ?)`,
+			StateError, msg, agentID, agentID, TaskRunning); err != nil {
+			return err
+		}
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
 		VALUES (?,?,?,?,?,?)`, agentID, now.Format(time.RFC3339), StateIdle, "task", 100, msg)
@@ -1044,10 +1102,14 @@ func taskID() (string, error) {
 // scan cannot be cancelled from here: there is no command channel, so the honest
 // move is to let it finish rather than pretend it stopped.
 func (s *Store) CancelTask(ctx context.Context, agentID string) (int, error) {
+	return s.CancelTaskID(ctx, agentID, "")
+}
+
+func (s *Store) CancelTaskID(ctx context.Context, agentID, taskID string) (int, error) {
 	now := s.now()
 	res, err := s.db.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?
-		WHERE agent_id = ? AND status = ?`,
-		TaskFailed, now.Format(time.RFC3339), "cancelled by operator", agentID, TaskQueued)
+		WHERE agent_id = ? AND status = ? AND (? = '' OR id = ?)`,
+		TaskFailed, now.Format(time.RFC3339), "cancelled by operator", agentID, TaskQueued, taskID, taskID)
 	if err != nil {
 		return 0, err
 	}
@@ -1086,8 +1148,8 @@ const maxTaskAttempts = 3
 func (s *Store) RequeueInterrupted(ctx context.Context, agentID string) (int, error) {
 	now := s.now().Format(time.RFC3339)
 	res, err := s.db.ExecContext(ctx, `UPDATE agent_tasks
-		SET status = ?, lease_expires_at = NULL, attempts = attempts + 1, note = ?
-		WHERE agent_id = ? AND status = ? AND attempts + 1 < ?`,
+		SET status = ?, lease_expires_at = NULL, note = ?
+		WHERE agent_id = ? AND status = ? AND attempts < ?`,
 		TaskQueued, "interrupted: requeued after the agent restarted", agentID, TaskRunning, maxTaskAttempts)
 	if err != nil {
 		return 0, err
@@ -1095,7 +1157,7 @@ func (s *Store) RequeueInterrupted(ctx context.Context, agentID string) (int, er
 	// Out-of-budget rows fail with a reason instead of cycling forever.
 	_, _ = s.db.ExecContext(ctx, `UPDATE agent_tasks
 		SET status = ?, lease_expires_at = NULL, finished_at = ?, note = ?
-		WHERE agent_id = ? AND status = ? AND attempts + 1 >= ?`,
+		WHERE agent_id = ? AND status = ? AND attempts >= ?`,
 		TaskFailed, now, "interrupted repeatedly: retry budget exhausted", agentID, TaskRunning, maxTaskAttempts)
 	n, _ := res.RowsAffected()
 	return int(n), nil

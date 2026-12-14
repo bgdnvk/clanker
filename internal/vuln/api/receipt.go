@@ -1,0 +1,92 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/bgdnvk/clanker/internal/vuln/fleet"
+	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/model"
+)
+
+var (
+	errSequence        = errors.New("submission sequence already used")
+	errReceiptConflict = errors.New("report id already used")
+)
+
+// acceptReport commits the immutable receipt, current fleet evidence and
+// task outcome together. An ACK lost after commit is safe to request again.
+func (s *Server) acceptReport(ctx context.Context, rec model.RunRecord, payload []byte) (bool, int64, error) {
+	tx, err := s.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback()
+	var last int64
+	if err := tx.QueryRowContext(ctx, "SELECT last_sequence FROM agents WHERE id = ? AND revoked = 0", rec.AgentID).Scan(&last); err != nil {
+		return false, 0, err
+	}
+	var record []byte
+	err = tx.QueryRowContext(ctx, "SELECT record FROM runs WHERE id = ?", rec.ID).Scan(&record)
+	switch {
+	case err == nil:
+		var old model.RunRecord
+		if json.Unmarshal(record, &old) != nil || old.AgentID != rec.AgentID || old.TaskID != rec.TaskID ||
+			old.Attempt != rec.Attempt || old.Digest != rec.Digest || old.Sequence != rec.Sequence {
+			return false, last, errReceiptConflict
+		}
+		if rec.TaskID == "" && rec.Sequence > 0 && rec.Sequence < last {
+			return false, last, errSequence
+		}
+		return true, last, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, last, err
+	}
+	if rec.Sequence > 0 && rec.Sequence <= last {
+		return false, last, errSequence
+	}
+	now := s.opts.Now().UTC().Format(time.RFC3339)
+	state := fleet.StateIdle
+	note := fmt.Sprintf("reported %d findings", rec.FindingCount)
+	if rec.TaskID != "" {
+		status := fleet.TaskDone
+		if rec.Complete == nil || !*rec.Complete {
+			status, state = fleet.TaskFailed, fleet.StateError
+			note = "incomplete: coverage not declared"
+			if len(rec.IncompleteReasons) != 0 {
+				note = "incomplete: " + strings.Join(rec.IncompleteReasons, ", ")
+			}
+			if runes := []rune(note); len(runes) > 500 {
+				note = string(runes[:500])
+			}
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?,
+			note = ?, report_id = ?, lease_expires_at = NULL
+			WHERE id = ? AND agent_id = ? AND status = ? AND attempts = ? AND lease_expires_at >= ?`,
+			status, now, note, rec.ID, rec.TaskID, rec.AgentID, fleet.TaskRunning, rec.Attempt, now)
+		if err != nil {
+			return false, last, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return false, last, fleet.ErrStaleAttempt
+		}
+	}
+	if err := intel.SaveRunTx(ctx, tx, rec, payload); err != nil {
+		return false, last, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE agents SET last_sequence = MAX(last_sequence, ?),
+		last_report_id = ?, findings = ?, last_seen = ?, state = ?, phase = ?, percent = 100, message = ?
+		WHERE id = ?`, rec.Sequence, rec.ID, rec.FindingCount, now, state, state, note, rec.AgentID); err != nil {
+		return false, last, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_events(agent_id, at, state, phase, percent, message)
+		VALUES (?, ?, ?, 'report', 100, ?)`, rec.AgentID, now, state, note); err != nil {
+		return false, last, err
+	}
+	return false, last, tx.Commit()
+}

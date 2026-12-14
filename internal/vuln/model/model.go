@@ -179,12 +179,12 @@ type Asset struct {
 
 // Inventory is the complete output of the inventory stage.
 type Inventory struct {
-	Asset       Asset          `json:"asset"`
-	Packages    []Package      `json:"packages"`
-	CollectedAt time.Time      `json:"collected_at"`
-	Warnings    []string       `json:"warnings,omitempty"`
-	CollectionErrors []string `json:"-"`
-	Skipped     []SkippedCheck `json:"skipped_checks,omitempty"`
+	Asset            Asset          `json:"asset"`
+	Packages         []Package      `json:"packages"`
+	CollectedAt      time.Time      `json:"collected_at"`
+	Warnings         []string       `json:"warnings,omitempty"`
+	CollectionErrors []string       `json:"-"`
+	Skipped          []SkippedCheck `json:"skipped_checks,omitempty"`
 	// Windows is present only on Windows endpoints. It is an optional block so reports
 	// written by older agents stay valid, and a Windows report without it is treated as
 	// "not assessed" rather than "nothing to fix".
@@ -466,18 +466,24 @@ type Delta struct {
 
 // RunRecord is what the local store keeps for history/deltas.
 type RunRecord struct {
-	Complete          *bool    `json:"complete,omitempty"`
-	IncompleteReasons []string `json:"incomplete_reasons,omitempty"`
-	Mode              string   `json:"mode,omitempty"`
-	ToolVersion       string   `json:"tool_version,omitempty"`
-	ID           string    `json:"id"`
-	Host         string    `json:"host"`
-	StartedAt    time.Time `json:"started_at"`
-	FinishedAt   time.Time `json:"finished_at"`
-	FindingIDs   []string  `json:"finding_ids"`
-	FindingCount int       `json:"finding_count"`
-	Actionable   int       `json:"actionable"`
-	KEVCount     int       `json:"kev_count"`
+	// The ingestion receipt lives with its report and is pruned with it.
+	AgentID           string    `json:"agent_id,omitempty"`
+	TaskID            string    `json:"task_id,omitempty"`
+	Attempt           int       `json:"attempt,omitempty"`
+	Sequence          int64     `json:"sequence,omitempty"`
+	Digest            string    `json:"digest,omitempty"`
+	Complete          *bool     `json:"complete,omitempty"`
+	IncompleteReasons []string  `json:"incomplete_reasons,omitempty"`
+	Mode              string    `json:"mode,omitempty"`
+	ToolVersion       string    `json:"tool_version,omitempty"`
+	ID                string    `json:"id"`
+	Host              string    `json:"host"`
+	StartedAt         time.Time `json:"started_at"`
+	FinishedAt        time.Time `json:"finished_at"`
+	FindingIDs        []string  `json:"finding_ids"`
+	FindingCount      int       `json:"finding_count"`
+	Actionable        int       `json:"actionable"`
+	KEVCount          int       `json:"kev_count"`
 }
 
 // ----------------------------------------------------------------- identity ---

@@ -179,7 +179,7 @@ func TestCheckinUpdatesStatusAndKeepsHistory(t *testing.T) {
 	if got.State != StateScanning || got.Phase != "correlation" || got.Percent != 45 {
 		t.Fatalf("status not recorded: %+v", got)
 	}
-	if got.Findings != 3 || got.Message != "correlating advisories" {
+	if got.Findings != 0 || got.Message != "correlating advisories" {
 		t.Fatalf("status not recorded: %+v", got)
 	}
 	if got.Version != "0.1.0" {
@@ -645,7 +645,7 @@ func TestTaskLeaseReturnsWorkFromADeadAgent(t *testing.T) {
 	}
 
 	// The restarted agent finishes the reclaimed scan and the outcome sticks.
-	if err := st.CompleteTask(ctx, agent.ID, task.ID, TaskDone, "scan finished", "SCAN-RESTARTED"); err != nil {
+	if err := st.CompleteTaskAttempt(ctx, agent.ID, task.ID, stale.Attempts, TaskDone, "scan finished", "SCAN-RESTARTED"); err != nil {
 		t.Fatalf("complete after restart: %v", err)
 	}
 	done, _ := st.LatestTask(ctx, agent.ID)
