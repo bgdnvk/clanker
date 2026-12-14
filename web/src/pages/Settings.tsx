@@ -38,11 +38,11 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
     <div>
       <PageHeader
         title="Administration"
-        description="Configuration and governance. Daily work happens in Scans, Findings and Remediation."
+        description="Manage scanner policies, intelligence feeds, endpoint agents and access."
               help={`Configuration for the scanner, the vulnerability data it uses, the software that collects results from your systems, and the people who can sign in. Daily work happens on the other pages; this one is for setup and governance.`}
       />
       <Tabs.Root defaultValue={initialTab}>
-        <Tabs.List className="mb-3 flex flex-wrap gap-1 border-b border-border" aria-label="Settings sections">
+        <Tabs.List className="mb-5 flex flex-wrap gap-1 border-b border-border" aria-label="Settings sections">
           {[
             ["general", "General"],
             ["intelligence", "Intelligence"],
@@ -59,7 +59,7 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
             <Tabs.Trigger
               key={value}
               value={value}
-              className="rounded-t-md border-b-2 border-transparent px-3 py-2 text-sm text-muted hover:text-fg data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-accent"
+              className="rounded-t-md border-b-2 border-transparent px-2.5 py-2.5 text-[0.8125rem] text-muted hover:text-fg data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-accent"
             >
               {label}
             </Tabs.Trigger>

@@ -24,10 +24,10 @@ export function StatCard({
   return (
     <Card className="p-4">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted">{label}</p>
+        <p className="text-[0.8125rem] font-medium text-muted">{label}</p>
         {icon ? <span className="text-muted" aria-hidden="true">{icon}</span> : null}
       </div>
-      <p className={cn("num mt-2 text-3xl font-semibold tracking-tight", toneClass)}>{value}</p>
+      <p className={cn("num mt-2 text-3xl font-bold tracking-[-0.035em]", toneClass)}>{value}</p>
       {hint ? <p className="mt-1 text-xs text-muted">{hint}</p> : null}
     </Card>
   );

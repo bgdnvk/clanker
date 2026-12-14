@@ -104,10 +104,10 @@ export default function Vulnerabilities() {
     <div>
       <PageHeader
         title="Findings"
-        description="One row per affected package and advisory. Applicability and confidence come from the backend — a version match alone is never presented as validated."
+        description="Review affected packages, the evidence for each match and available fixes."
         actions={
           data ? (
-            <span className="text-sm text-muted">
+            <span className="rounded-lg border border-border bg-surface px-3 py-2 text-[0.8125rem] font-medium text-muted">
               {pluralize(data.total, "finding")}
               {data.facets.kev > 0 ? ` · ${data.facets.kev} KEV` : ""}
             </span>
@@ -117,9 +117,9 @@ export default function Vulnerabilities() {
       />
 
       <Card>
-        <div className="space-y-3 border-b border-border p-3">
+        <div className="flex flex-col gap-3 border-b border-border p-4">
           <div className="flex flex-wrap items-end gap-2">
-            <div className="min-w-[16rem] flex-1">
+            <div className="min-w-[min(100%,16rem)] flex-1">
               <label htmlFor="vuln-search" className="sr-only">
                 Search by CVE, package, or asset
               </label>
@@ -332,7 +332,7 @@ export default function Vulnerabilities() {
                     <Td>
                       <button
                         type="button"
-                        className="mono text-left text-accent underline underline-offset-2"
+                        className="text-left text-[0.8125rem] font-semibold text-accent underline-offset-2 hover:underline"
                         onClick={(e) => {
                           e.stopPropagation();
                           setOpenId(v.id);
@@ -340,18 +340,18 @@ export default function Vulnerabilities() {
                       >
                         {v.cve}
                       </button>
-                      <div className="text-xs text-muted">
+                      <div className="mt-1 text-xs text-muted">
                         {v.source}
                         {v.aliases && v.aliases.length > 1 ? ` · ${v.aliases.length} aliases` : ""}
                       </div>
                     </Td>
                     <Td>
-                      <span className="mono text-xs">{v.asset}</span>
-                      <div className="whitespace-nowrap text-xs text-muted">first seen {relativeTime(v.first_seen)}</div>
+                      <span className="font-medium">{v.asset}</span>
+                      <div className="mt-1 whitespace-nowrap text-xs text-muted">first seen {relativeTime(v.first_seen)}</div>
                     </Td>
                     <Td>
                       <span className="text-sm">{v.product}</span>
-                      <div className="mono text-xs text-muted">
+                      <div className="mono mt-1 text-xs text-muted">
                         {v.installed_version} · {v.ecosystem}
                       </div>
                     </Td>
@@ -363,7 +363,7 @@ export default function Vulnerabilities() {
                       <ApplicabilityBadge value={v.affected} />
                     </Td>
                     <Td>
-                      <div className="flex flex-col gap-1">
+                      <div className="flex flex-col items-start gap-1">
                         {v.kev ? <KevBadge ransomware={v.kev_ransomware} /> : <span className="text-xs text-muted">Not in KEV</span>}
                         <span className="num text-xs text-muted">EPSS {pct(v.epss)}</span>
                       </div>

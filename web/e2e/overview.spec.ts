@@ -61,7 +61,7 @@ test.describe("overview", () => {
     const disclosure = page.getByRole("button", { name: /Coverage and limitations/ });
     await expect(disclosure).toBeVisible();
     await disclosure.click();
-    await expect(page.getByText(/Latest completed/i)).toBeVisible();
+    await expect(page.getByText("Latest scan", { exact: true })).toBeVisible();
     await expect(page.getByText(/A completed scan is not proof the environment is secure/i)).toBeVisible();
   });
 

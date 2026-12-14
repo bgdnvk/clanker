@@ -229,7 +229,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
     <div className="space-y-4">
       <PageHeader
         title="Remediation"
-        description="Who owes each fix, by when, and the upgrade that closes it. Findings stay evidence; this is the work."
+        description="Track owners, deadlines and the upgrades that resolve findings."
               help={`This is the work queue: who owes each fix, by when, and what will close it. One upgrade often closes many findings at once, which is why the By upgrade view exists. A finding is only marked resolved when a later scan stops reporting it; closing a ticket does not do that.`}
       />
 
@@ -269,8 +269,8 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
             { label: "Resolved", value: s.resolved, hint: "verified" },
           ].map((card) => (
             <Card key={card.label} className="p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted">{card.label}</p>
-              <p className="num mt-1 text-2xl font-semibold">{card.value}</p>
+              <p className="text-[0.8125rem] font-medium text-muted">{card.label}</p>
+              <p className="num mt-1.5 text-[1.75rem] font-bold tracking-tight">{card.value}</p>
               <p className="mt-0.5 text-xs text-subtle">{card.hint}</p>
             </Card>
           ))}
@@ -281,8 +281,8 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
         <Card className="p-4">
           <div className="flex flex-wrap items-center gap-2">
             <Timer className="h-4 w-4 text-muted" aria-hidden="true" />
-            <p className="text-sm font-medium">Is the programme getting better?</p>
-            <span className="ml-auto text-xs text-subtle">from stored evidence, not counters</span>
+            <h2 className="text-base font-semibold tracking-tight">Remediation progress</h2>
+            <span className="ml-auto text-xs text-subtle">Based on recorded assessments</span>
           </div>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <div>
@@ -300,7 +300,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
               <p className="text-xs uppercase tracking-wide text-muted">Time to fix</p>
               {(metrics.data.time_to_fix ?? []).length === 0 ? (
                 <p className="mt-1 text-sm text-muted">
-                  Nothing verified yet. This fills in as findings are closed by a later scan.
+                  Time to fix appears once a rescan confirms a resolution.
                 </p>
               ) : (
                 <ul className="mt-1 space-y-1 text-sm">
@@ -331,7 +331,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
       <Card className={tab === "ownership" ? "hidden" : undefined}>
         <CardHeader
           title={tab === "upgrades" ? "Remediation units" : "Work queue"}
-          description="Routed from asset ownership, then the responsibility mapping. Unknown assets wait for a human instead of defaulting to a team — set them in Ownership."
+          description="Work routes by asset owner, then by responsibility mapping. Assign unowned assets in Ownership."
         />
         <CardBody className="space-y-3">
           <div className="flex flex-wrap items-end gap-2">

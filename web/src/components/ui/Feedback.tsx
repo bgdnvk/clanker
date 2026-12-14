@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Inbox, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Inbox, Info, Loader2, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { Button } from "./Button";
@@ -28,12 +28,12 @@ export function EmptyState({
   icon?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
-      <div className="rounded-full bg-surface-2 p-3 text-muted" aria-hidden="true">
+    <div className="flex flex-col items-center justify-center gap-3 px-5 py-14 text-center">
+      <div className="rounded-xl bg-accent-soft p-3.5 text-accent" aria-hidden="true">
         {icon ?? <Inbox className="h-5 w-5" />}
       </div>
-      <h3 className="text-sm font-semibold">{title}</h3>
-      <p className="max-w-md text-sm text-muted">{description}</p>
+      <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
+      <p className="max-w-md text-sm leading-relaxed text-muted">{description}</p>
       {action}
     </div>
   );
@@ -81,10 +81,10 @@ export function Banner({
     success: "border-low/30 bg-low-soft",
     danger: "border-critical/30 bg-critical-soft",
   }[tone];
-  const Icon = tone === "success" ? CheckCircle2 : tone === "info" ? Inbox : AlertTriangle;
+  const Icon = tone === "success" ? CheckCircle2 : tone === "info" ? Info : AlertTriangle;
   return (
-    <div className={cn("flex items-start gap-2 rounded-lg border p-3 text-sm", styles)}>
-      <Icon className="mt-0.5 h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+    <div className={cn("flex items-start gap-3 rounded-[10px] border px-4 py-3 text-[0.8125rem] leading-5", styles)}>
+      <Icon className={cn("mt-px size-[18px] shrink-0", {info:"text-accent",warn:"text-high",success:"text-low",danger:"text-critical"}[tone])} aria-hidden="true" />
       <div className="min-w-0">
         {title ? <p className="font-semibold">{title}</p> : null}
         {children ? <div className={cn(title && "mt-0.5", "text-muted")}>{children}</div> : null}

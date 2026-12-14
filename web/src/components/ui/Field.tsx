@@ -2,7 +2,7 @@ import { forwardRef, useId, type InputHTMLAttributes, type ReactNode, type Selec
 import { cn } from "../../lib/cn";
 
 const control =
-  "h-9 w-full rounded-md border border-border-strong bg-surface px-2.5 text-sm text-fg placeholder:text-subtle " +
+  "control-field h-10 w-full rounded-control border border-border-strong bg-surface px-3 text-sm text-fg placeholder:text-subtle " +
   "focus-visible:border-accent disabled:opacity-60";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input(
@@ -37,7 +37,7 @@ export function Field({
   const id = htmlFor ?? auto;
   return (
     <div className={cn("space-y-1.5", className)}>
-      <label htmlFor={id} className="block text-xs font-medium text-muted">
+      <label htmlFor={id} className="block text-[0.8125rem] font-medium text-fg">
         {label}
       </label>
       {children}

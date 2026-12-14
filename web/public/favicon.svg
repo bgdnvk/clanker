@@ -1,8 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Clanker Guard">
-  <!-- Same mark as the sign-in screen: accent tile, white shield, accent check.
-       Drawn at 32 px so the shield edges stay crisp at 16 px, which is the size a
-       browser tab actually shows. -->
-  <rect width="32" height="32" rx="7" fill="#2563eb"/>
-  <path d="M22.6 15.4c0 4.15-2.9 6.22-6.36 7.43a.83.83 0 0 1-.55 0C12.23 21.62 9.33 19.55 9.33 15.4V9.63a.83.83 0 0 1 .83-.83c1.66 0 3.73-1 5.17-2.26a.97.97 0 0 1 1.26 0c1.44 1.26 3.51 2.26 5.17 2.26a.83.83 0 0 1 .84.83z" fill="#ffffff"/>
-  <path d="m13.6 14.4 1.9 1.9 3.9-3.9" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" role="img" aria-label="Clanker Guard">
+  <path fill="#58dbec" d="M20 1.8 36 8v12.3C36 28.5 28.6 35 20 39c-8.6-4-16-10.5-16-18.7V8L20 1.8Z"/>
+  <path fill="#4483ff" d="M20 1.8 36 8v12.3C36 28.5 28.6 35 20 39Z"/>
+  <path fill="#102449" d="M20 7 31.5 11.5v8.4c0 6.4-5.3 11-11.5 14.2-6.2-3.2-11.5-7.8-11.5-14.2v-8.4L20 7Z"/>
+  <path fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.2" d="m14.5 20.3 3.7 3.8 7.7-8.5"/>
 </svg>

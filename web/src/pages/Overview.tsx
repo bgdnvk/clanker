@@ -1,4 +1,5 @@
-import { ArrowRight, Radar, ShieldAlert, Timer, TriangleAlert, Users } from "lucide-react";
+import { ArrowRight, ChevronRight, Clock3, Plus, Radar, Server, ShieldAlert, Timer, TriangleAlert, Users } from "lucide-react";
+import { RadarArt } from "../components/RadarArt";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useApi";
 import { Link, navigate } from "../lib/router";
@@ -15,17 +16,7 @@ import { AgingBars } from "../components/charts/AgingBars";
 import { Collapsible } from "../components/ui/Collapsible";
 import { InfoTooltip } from "../components/ui/InfoTooltip";
 
-/**
- * The landing screen answers four questions in order, and nothing else:
- *
- *   1. What is my posture?        one sentence, with the numbers behind it
- *   2. What needs attention?      a short list of things that are wrong *now*
- *   3. What do I do next?         one primary action, derived from the data
- *   4. Is it getting better?      ageing and time-to-fix, not a wall of statistics
- *
- * Everything that does not support one of those decisions moved into the "Technical detail"
- * disclosure at the bottom (severity split, coverage, limitations) or onto its own screen.
- */
+
 import { postureFor, coverageIsCurrent } from "../lib/posture";
 export default function Overview() {
 
@@ -42,10 +33,13 @@ export default function Overview() {
   const data = overview.data;
   if (!data.has_data) {
     return (
-      <div className="mx-auto max-w-3xl">
-        <Card className="mt-6">
+      <div className="mx-auto max-w-2xl">
+        <Card className="first-scan mt-6 overflow-hidden sm:mt-14">
+          <div className="brand-gradient relative h-32 overflow-hidden" aria-hidden="true">
+            <RadarArt className="absolute left-1/2 top-1/2 w-96 -translate-x-[59%] -translate-y-1/2" />
+          </div>
           <EmptyState
-            icon={<ShieldAlert className="h-5 w-5" />}
+            icon={<ShieldAlert className="size-7" />}
             title="Run your first scan"
             description={
               <>
@@ -98,7 +92,7 @@ export default function Overview() {
     if (triage > 0) {
       return {
         title: `Route ${pluralize(triage, "unowned asset")}`,
-        why: "Routing never guesses: work on these assets waits until somebody owns them.",
+        why: "Assign an owner to route remediation work for these assets.",
         label: "Set ownership",
         to: "/remediation?tab=ownership",
       };
@@ -106,7 +100,7 @@ export default function Overview() {
     if (overdue > 0) {
       return {
         title: `Work ${pluralize(overdue, "overdue item")}`,
-        why: "Past the agreed deadline. Overdue work is the number an auditor asks for.",
+        why: "Review the findings that have passed their agreed deadlines.",
         label: "Open overdue work",
         to: "/remediation?tab=queue&overdue=1",
       };
@@ -130,7 +124,7 @@ export default function Overview() {
     if (open === 0) {
       return {
         title: "No open remediation work",
-        why: "The last assessment found nothing actionable in scope. Scan again after changes to keep it true.",
+        why: "Check scan coverage and reassess after changes.",
         label: "Run a scan",
         to: "/scans/new",
       };
@@ -177,77 +171,31 @@ export default function Overview() {
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="overview space-y-4 xl:space-y-5">
       <PageHeader
         title="Overview"
         description={
           <>
-            {pluralize(data.metrics.assets, "asset")} · last scan {relativeTime(data.coverage.last_scan_at)} ·{" "}
-            {formatDate(data.coverage.last_scan_at)}
+            <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 align-middle">
+              <span className="inline-flex items-center gap-1.5">
+                <Server className="size-3.5" aria-hidden="true" />{pluralize(data.metrics.assets, "asset")}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Clock3 className="size-3.5" aria-hidden="true" />Last scan {relativeTime(data.coverage.last_scan_at)}
+              </span>
+              <span className="text-subtle">{formatDate(data.coverage.last_scan_at)}</span>
+            </span>
           </>
         }
         help={`This page answers four questions: how exposed you are right now, what needs attention, what to do next, and whether things are improving. The numbers come from the most recent completed assessment of each system, so a system scanned a week ago still counts with its old results until it is scanned again.`}
         actions={
           <Button className="hidden sm:inline-flex" variant="primary" onClick={() => navigate("/scans/new")}>
-            <Radar className="h-4 w-4" aria-hidden="true" /> New scan
+            <Plus className="size-[18px]" aria-hidden="true" /> New scan
           </Button>
         }
       />
 
-      {/* 1 + 2: posture and what needs attention, in one block. */}
-      <div className="grid gap-3 lg:grid-cols-3">
-        <Card className="p-4 lg:col-span-2">
-          <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
-            Current posture
-            <InfoTooltip label="About current posture">
-              A partial scan can add findings. Only a complete scan can establish that
-              an earlier finding is absent. Check the report for skipped checks.
-            </InfoTooltip>
-          </p>
-          <p className="mt-1 text-lg leading-snug">
-            {posture.kind === "unknown" ? (
-              <>
-                {!coverageComplete ? "Scan coverage is incomplete, stale or unknown" : "Remediation status is unavailable or inconsistent"}
-                {data.metrics.actionable ? ` (${data.metrics.actionable} actionable in the last assessment)` : ""}. Review scan history before relying on these counts.
-              </>
-            ) : posture.kind === "clear" ? (
-              <>No actionable findings in scope.</>
-            ) : (
-              <>
-                <span className="num font-semibold">{open}</span> open {open === 1 ? "finding" : "findings"} over{" "}
-                <span className="num font-semibold">{units}</span> {units === 1 ? "upgrade" : "upgrades"},{" "}
-                {overdue > 0 ? (
-                  <span className="font-semibold text-critical">
-                    {overdue} past deadline
-                  </span>
-                ) : (
-                  <span className="text-muted">none past deadline</span>
-                )}
-                {triage > 0 ? (
-                  <>
-                    , and <span className="font-semibold text-high">{pluralize(triage, "asset")} with no owner</span>
-                  </>
-                ) : null}
-                .
-              </>
-            )}
-          </p>
-        </Card>
-
-        {/* 3: the next action, derived from the data rather than guessed. */}
-        <Card className="border-accent/40 p-4">
-          <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-accent">
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" /> Do this next
-          </p>
-          <p className="mt-1 text-sm font-semibold">{nextAction.title}</p>
-          <p className="mt-1 text-xs text-muted">{nextAction.why}</p>
-          <Button variant="primary" size="sm" className="mt-3" onClick={() => navigate(nextAction.to)}>
-            {nextAction.label} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </Card>
-      </div>
-
-      <div className="stagger grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:gap-5">
         <MetricCard
           label="Open findings"
           value={open}
@@ -259,16 +207,16 @@ export default function Overview() {
         <MetricCard
           label="Critical findings"
           value={data.metrics.critical}
-          hint="severity from the advisory"
+          hint="By advisory severity"
           icon={TriangleAlert}
           to="/vulnerabilities?severity=critical"
           tone={data.metrics.critical > 0 ? "critical" : "neutral"}
           help={<>Findings whose advisory rates them critical. Severity describes the vulnerability, not how urgent it is here — priority adds known exploitation, internet exposure and what the system is worth.</>}
         />
         <MetricCard
-          label="Systems needing an owner"
+          label="Unowned systems"
           value={triage}
-          hint="routing waits for these"
+          hint="Awaiting assignment"
           icon={Users}
           to="/remediation?tab=ownership"
           tone={triage > 0 ? "high" : "positive"}
@@ -277,7 +225,7 @@ export default function Overview() {
         <MetricCard
           label="Past deadline"
           value={overdue}
-          hint={overdue > 0 ? "behind the agreed SLA" : "nothing is late"}
+          hint={overdue > 0 ? "Beyond the agreed SLA" : "No overdue findings"}
           icon={Timer}
           to="/remediation?tab=queue&overdue=1"
           tone={overdue > 0 ? "critical" : "positive"}
@@ -285,7 +233,78 @@ export default function Overview() {
         />
       </div>
 
-      <ProcessStrip steps={steps} />
+      <div className="overview-summary grid gap-4 xl:gap-5">
+        <Card className="flex flex-col overflow-hidden">
+          <div className="posture-summary brand-gradient relative flex flex-1 flex-col justify-center overflow-hidden px-5 py-5 text-white sm:px-6">
+            <RadarArt className="posture-art" />
+            <h2 className="relative flex items-center gap-1 text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-[#a9d9ff]">
+              Current posture
+              <InfoTooltip label="About current posture">
+                A partial scan can add findings. Only a complete scan can establish that
+                an earlier finding is absent. Check the report for skipped checks.
+              </InfoTooltip>
+            </h2>
+            <p className={`relative mt-1.5 max-w-[32rem] text-balance leading-snug tracking-tight ${posture.kind === "unknown" ? "text-sm" : "text-lg sm:text-xl"}`}>
+              {posture.kind === "unknown" ? (
+                <>
+                  {!coverageComplete ? "Scan coverage is incomplete, stale or unknown" : "Remediation status is unavailable or inconsistent"}
+                  {data.metrics.actionable ? ` (${data.metrics.actionable} actionable in the last assessment)` : ""}. Review scan history before relying on these counts.
+                </>
+              ) : posture.kind === "clear" ? (
+                <>No actionable findings in scope.</>
+              ) : (
+                <>
+                  <span className="block font-semibold">
+                    {pluralize(open, "open finding")} across{" "}
+                    <span className="whitespace-nowrap">{pluralize(units, "upgrade")}</span>
+                  </span>
+                  <span className="mt-1.5 block text-sm tracking-normal text-blue-100">
+                    {overdue > 0 ? (
+                      <span className="font-semibold text-[#ffafbf]">{overdue} past deadline</span>
+                    ) : (
+                      "No findings past deadline"
+                    )}
+                    {triage > 0 ? (
+                      <span className="font-semibold text-[#ffd091]"> · {pluralize(triage, "asset")} with no owner</span>
+                    ) : null}
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
+          <div className="next-action flex flex-wrap items-center justify-between gap-3 px-5 py-4 sm:px-6">
+            <div className="min-w-[min(100%,14rem)] flex-1">
+              <p className="mb-1 text-[0.6875rem] font-semibold uppercase tracking-[0.1em] text-accent">Next action</p>
+              <p className="text-sm font-semibold">{nextAction.title}</p>
+              <p className="mt-1 text-xs leading-[1.125rem] text-muted">{nextAction.why}</p>
+            </div>
+            <Button variant="secondary" size="sm" className="border-accent/20 bg-accent-soft text-accent hover:bg-accent/15" onClick={() => navigate(nextAction.to)}>
+              {nextAction.label} <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </Card>
+        <Card className="flex flex-col p-4 sm:p-5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2">
+            <h2 className="flex items-center gap-1 text-base font-semibold tracking-[-0.025em]">
+              Severity mix
+              <InfoTooltip label="About severity mix">
+                What the open findings look like by advisory severity, across every assessed system.
+                Select a band to jump to those findings. Severity is the advisory&apos;s rating; priority
+                on the Remediation page is when this organisation should act.
+              </InfoTooltip>
+            </h2>
+            <Link to="/vulnerabilities" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
+              Open the findings list <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+          <div className="my-auto">
+            <SeverityDonut
+              rows={severity.map((r) => ({ key: r.key, count: r.count }))}
+              onSelect={(sev) => navigate(`/vulnerabilities?severity=${encodeURIComponent(sev)}`)}
+            />
+          </div>
+        </Card>
+      </div>
 
       {staleFeeds.length > 0 ? (
         <Banner tone="warn" title="Vulnerability intelligence is stale">
@@ -318,15 +337,14 @@ export default function Overview() {
         </Banner>
       ) : null}
 
-      {/* Priority findings: the short list, not the pile. */}
-      <div className="grid gap-3 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
+      <div className="overview-analysis grid gap-4 xl:gap-5">
+        <Card className="min-w-0">
           <CardHeader
             title="Most urgent findings"
-            description="Ranked by the backend risk model: KEV, EPSS, severity, exposure and confidence."
+            description="Ranked by risk, including exploitation, exposure and confidence."
             actions={
-              <Link to="/vulnerabilities" className="text-xs text-accent underline underline-offset-2">
-                View all
+              <Link to="/vulnerabilities" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
+                View all <ArrowRight className="size-3.5" aria-hidden="true" />
               </Link>
             }
           />
@@ -337,25 +355,31 @@ export default function Overview() {
                 below.
               </p>
             ) : (
-              <ul className="divide-y divide-border">
+              <ul className="urgent-list divide-y divide-border">
                 {priority.slice(0, 5).map((f) => (
                   <li key={f.id}>
                     <Link
                       to={`/vulnerabilities?q=${encodeURIComponent(f.cve)}`}
-                      className="flex flex-col gap-1 px-4 py-2.5 hover:bg-surface-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3"
+                      className="urgent-row hover:bg-surface-2"
                     >
-                      <span className="mono text-xs text-muted">{f.asset}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">
-                          {f.product} <span className="mono text-xs text-muted">{f.installed_version}</span>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-semibold">{f.cve}</span>
+                        <span className="mt-1 flex flex-wrap items-baseline gap-x-1 text-xs text-subtle">
+                          <span>{f.product}</span>
+                          <span className="font-mono">{f.installed_version}</span>
                         </span>
-                        <span className="mono text-xs text-muted">{f.cve}</span>
+                      </span>
+                      <span className="flex min-w-0 items-center gap-1.5 text-[0.8125rem] text-muted">
+                        <Server className="size-3.5 shrink-0" aria-hidden="true" />{f.asset}
                       </span>
                       <span className="flex flex-wrap items-center gap-1.5">
                         <SeverityBadge severity={f.severity} />
                         {f.kev ? <KevBadge ransomware={f.kev_ransomware} /> : null}
                         <ApplicabilityBadge value={f.affected} />
+                      </span>
+                      <span className="flex items-center justify-end gap-2">
                         <span className={`num text-sm font-semibold ${riskTone(f.risk_score)}`}>{f.risk_score.toFixed(1)}</span>
+                        <ChevronRight className="size-4 text-subtle" aria-hidden="true" />
                       </span>
                     </Link>
                   </li>
@@ -364,21 +388,45 @@ export default function Overview() {
             )}
           </CardBody>
         </Card>
+        <Card className="flex flex-col p-4 sm:p-5">
+          <h2 className="mb-4 flex items-center gap-1 text-base font-semibold tracking-[-0.025em]">
+            Age of open findings
+            <InfoTooltip label="About finding age">
+              How long open findings have been known, measured from the first scan that reported them.
+              A shape that piles up on the right means fixes are not keeping up with discovery, even
+              if the total stays flat.
+            </InfoTooltip>
+          </h2>
+          <AgingBars buckets={metrics.data?.age_buckets ?? []} />
+        </Card>
+      </div>
 
+      <ProcessStrip steps={steps} />
+
+      {data.improvements_available > 0 ? (
+        <Banner tone="success" title={`${pluralize(data.improvements_available, "detection improvement")} available for review`}>
+          Generated from verified analyst reviews, tested against fixtures. Nothing is deployed without approval.{" "}
+          <Link to="/settings?tab=improvement" className="text-accent underline underline-offset-2 hover:text-accent-hover">
+            Review proposals
+          </Link>
+        </Banner>
+      ) : null}
+
+      <div className="grid items-start gap-4 lg:grid-cols-2 xl:gap-5">
         {/* 4: progress, from stored evidence. */}
-        <Card className="p-4">
-          <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
-            Is it getting better?
+        <Card className="p-4 sm:p-5">
+          <h2 className="flex items-center gap-1 text-base font-semibold tracking-[-0.025em]">
+            Remediation progress
             <InfoTooltip label="About process metrics">
               Time to fix is measured from the first scan that reported a finding to the scan that
               proved it gone. It only appears for findings that have been verified, so a new
               installation shows a dash rather than an invented number. Ageing counts open findings
               by how long ago they were first seen.
             </InfoTooltip>
-          </p>
+          </h2>
           {m ? (
             <>
-              <dl className="mt-2 space-y-1.5 text-sm">
+              <dl className="mt-3 space-y-2.5 text-sm">
                 <div className="flex items-baseline justify-between gap-2">
                   <dt className="text-muted">Median time to fix</dt>
                   <dd className="num font-medium">
@@ -406,50 +454,12 @@ export default function Overview() {
             <p className="mt-2 text-sm text-muted">Process metrics are unavailable on this server.</p>
           )}
         </Card>
-      </div>
-
-      {data.improvements_available > 0 ? (
-        <Banner tone="success" title={`${pluralize(data.improvements_available, "detection improvement")} available for review`}>
-          Generated from verified analyst reviews, tested against fixtures. Nothing is deployed without approval.{" "}
-          <Link to="/settings?tab=improvement" className="text-accent underline underline-offset-2 hover:text-accent-hover">
-            Review proposals
-          </Link>
-        </Banner>
-      ) : null}
-
-      {/* Everything below supports analysis, not the next action: collapsed by default. */}
-      <div className="grid items-start gap-3 lg:grid-cols-2">
-        <Card className="p-4">
-          <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
-            Severity mix
-            <InfoTooltip label="About severity mix">
-              What the open findings look like by advisory severity, across every assessed system.
-              Select a band to jump to those findings. Severity is the advisory&apos;s rating; priority
-              on the Remediation page is when this organisation should act.
-            </InfoTooltip>
-          </p>
-          <SeverityDonut rows={severity.map((r) => ({ key: r.key, count: r.count }))} onSelect={(sev) => navigate(`/vulnerabilities?severity=${encodeURIComponent(sev)}`)} />
-          <Link to="/vulnerabilities" className="mt-3 inline-block text-xs text-accent underline underline-offset-2">
-            Open the findings list
-          </Link>
-        </Card>
-        <Card className="p-4">
-          <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
-            Age of open findings
-            <InfoTooltip label="About finding age">
-              How long open findings have been known, measured from the first scan that reported them.
-              A shape that piles up on the right means fixes are not keeping up with discovery, even
-              if the total stays flat.
-            </InfoTooltip>
-          </p>
-          <AgingBars buckets={metrics.data?.age_buckets ?? []} />
-        </Card>
-
-        <Card className="p-4">
+        <Card className="p-4 sm:p-5">
           <Collapsible
             title="Coverage and limitations"
             summary={`${data.coverage.assessed} assessed · ${data.coverage.incomplete ?? "unknown"} incomplete · ${data.coverage.stale} stale · ${limitations.length} limits`}
-          >            <dl className="space-y-1.5 text-sm">
+          >
+            <dl className="space-y-1.5 text-sm">
               <Row label="Assets assessed" value={String(data.coverage.assessed)} />
               <Row label={`Not scanned in ${data.coverage.stale_after_days} days`} value={String(data.coverage.stale)} />
               <Row label="Failed assessments (24 h)" value={String(data.coverage.failed_recent)} />
@@ -480,8 +490,8 @@ export default function Overview() {
       </div>
 
       {data.apps ? (
-        <Card className="p-4">
-          <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
+        <Card className="p-4 sm:p-5">
+          <p className="flex items-center gap-1 text-base font-semibold tracking-[-0.025em] mb-4">
             Application assessment
             <InfoTooltip label="About application assessment">
               Installed desktop applications (browsers, Office, runtimes, third-party software) are

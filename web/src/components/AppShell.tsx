@@ -18,7 +18,7 @@ import {
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, navigate, usePathname } from "../lib/router";
 import { applyTheme, resolveInitialTheme, type Theme } from "../lib/theme";
-import { cn } from "../lib/cn";
+import { Brand } from "./Brand";
 import { Button } from "./ui/Button";
 import { AskGuard } from "./AskGuard";
 import { AuthGate } from "./AuthGate";
@@ -170,7 +170,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   const renderNav = (items: typeof NAV, label: string) => (
-    <nav aria-label={label} className="flex flex-col gap-0.5">
+    <nav aria-label={label} className="flex flex-col gap-1">
       {items.map((item) => {
         const active =
           item.to === "/" ? pathname === "/" : pathname === item.to || pathname.startsWith(item.to + "/");
@@ -180,13 +180,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             key={item.to}
             to={item.to}
             aria-current={active ? "page" : undefined}
-            className={cn(
-              "flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm",
-              "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-              active ? "bg-accent-soft font-medium text-accent" : "text-muted hover:bg-surface-2 hover:text-fg",
-            )}
+            className="workspace-link"
           >
-            <Icon className="h-4 w-4" aria-hidden="true" />
+            <Icon className="size-[18px]" strokeWidth={1.8} aria-hidden="true" />
             {item.label}
           </Link>
         );
@@ -195,10 +191,27 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   const nav = (
-    <div className="flex flex-1 flex-col justify-between gap-4">
-      {renderNav(NAV, "Workflow")}
-      <div className="border-t border-border pt-2">{renderNav(ADMIN_NAV, "Administration")}</div>
-    </div>
+    <>
+      <div className="flex-1">
+        <p className="mb-3 mt-7 px-3.5 text-[0.65rem] font-semibold uppercase tracking-[0.15em] text-[#98adca]">
+          Workspace
+        </p>
+        {renderNav(NAV, "Workflow")}
+        <div className="mt-5 border-t border-white/10 pt-5">{renderNav(ADMIN_NAV, "Administration")}</div>
+      </div>
+      <div className="mt-6 border-t border-white/10 pb-5 pt-5">
+        <Button
+          variant="ghost"
+          className="w-full border-white/20 bg-white/[0.06] text-white hover:bg-white/15"
+          onClick={() => navigate("/scans/new")}
+        >
+          <Plus className="size-4" aria-hidden="true" /> New Scan
+        </Button>
+        <p className="mt-4 text-center text-xs text-[#a4b6d1]" title="Version reported by this server">
+          v{version}
+        </p>
+      </div>
+    </>
   );
 
   return (
@@ -208,52 +221,35 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
 
       {/* Sidebar (desktop) */}
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-border bg-surface px-3 py-4 lg:flex">
-        <Link to="/" className="mb-5 flex items-center gap-2 px-1.5" aria-label="Clanker Guard home">
-          <span className="grid h-7 w-7 place-items-center rounded-md bg-accent text-accent-fg" aria-hidden="true">
-            <ShieldAlert className="h-4 w-4" />
-          </span>
-          <span className="text-sm font-semibold tracking-tight">Clanker Guard</span>
+      <aside className="workspace-rail fixed inset-y-0 left-0 z-30 hidden w-60 flex-col overflow-y-auto px-4 lg:flex">
+        <Link to="/" className="flex min-h-[72px] items-center border-b border-white/10 px-2 text-white" aria-label="Clanker Guard home">
+          <Brand />
         </Link>
         {nav}
-        <div className="mt-4 border-t border-border pt-3">
-          <Button variant="primary" className="w-full" onClick={() => navigate("/scans/new")}>
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            New Scan
-          </Button>
-          <p className="mt-2 text-center text-xs text-subtle" title="Version reported by this server">
-            v{version}
-          </p>
-        </div>
       </aside>
 
-      {/* Mobile nav */}
       {mobileNav ? (
         <div className="fixed inset-0 z-40 lg:hidden">
-          <div className="absolute inset-0 bg-black/40" onClick={() => setMobileNav(false)} aria-hidden="true" />
-          <div className="absolute inset-y-0 left-0 w-64 border-r border-border bg-surface p-3">
-            <div className="mb-4 flex items-center justify-between">
-              <span className="text-sm font-semibold">Clanker Guard</span>
+          <div className="absolute inset-0 bg-slate-950/45" onClick={() => setMobileNav(false)} aria-hidden="true" />
+          <div className="workspace-rail absolute inset-y-0 left-0 flex w-[min(18rem,92vw)] flex-col overflow-y-auto px-4">
+            <div className="flex min-h-16 items-center justify-between border-b border-white/10 text-white">
+              <Brand />
               <button
-                className="rounded-md p-1.5 text-muted hover:bg-surface-2"
+                className="rounded-md p-2 hover:bg-white/10"
                 onClick={() => setMobileNav(false)}
                 aria-label="Close navigation"
               >
-                <X className="h-4 w-4" aria-hidden="true" />
+                <X className="size-5" aria-hidden="true" />
               </button>
             </div>
             {nav}
-            <Button variant="primary" className="mt-4 w-full" onClick={() => navigate("/scans/new")}>
-              <Plus className="h-4 w-4" aria-hidden="true" /> New Scan
-            </Button>
-            <p className="mt-2 text-center text-xs text-subtle">v{version}</p>
           </div>
         </div>
       ) : null}
 
       <div className="lg:pl-60">
-        <header className="sticky top-0 z-20 border-b border-border bg-surface/85 backdrop-blur">
-          <div className="flex h-14 items-center gap-2 px-3 sm:px-5">
+        <header className="workspace-topbar sticky top-0 z-20">
+          <div className="mx-auto flex h-16 max-w-[100rem] items-center gap-1 px-3 sm:gap-2 sm:px-6 lg:h-[72px] xl:px-8">
             <Button
               variant="ghost"
               size="sm"
@@ -261,16 +257,17 @@ export function AppShell({ children }: { children: ReactNode }) {
               onClick={() => setMobileNav(true)}
               aria-label="Open navigation"
             >
-              <Menu className="h-4 w-4" aria-hidden="true" />
+              <Menu className="size-5" aria-hidden="true" />
             </Button>
 
+            <span className="compact-brand mr-auto inline-flex sm:hidden"><Brand /></span>
             <form onSubmit={submitSearch} role="search" className="hidden min-w-0 flex-1 items-center sm:flex">
               <label htmlFor="global-search" className="sr-only">
                 Search hostnames, IP addresses, packages or CVE identifiers
               </label>
-              <div className="relative w-full max-w-md">
+              <div className="workspace-search relative w-full max-w-[30rem] rounded-control border border-border bg-surface-2">
                 <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle"
+                  className="pointer-events-none absolute left-3 top-1/2 size-[17px] -translate-y-1/2 text-subtle"
                   aria-hidden="true"
                 />
                 <input
@@ -279,16 +276,17 @@ export function AppShell({ children }: { children: ReactNode }) {
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search host, IP, package or CVE…"
-                  className="h-9 w-full rounded-md border border-border bg-surface-2 pl-8 pr-3 text-sm placeholder:text-subtle focus-visible:border-accent focus-visible:bg-surface"
+                  className="h-[38px] w-full bg-transparent pl-10 pr-3 text-sm placeholder:text-subtle focus-visible:outline-none"
                 />
               </div>
             </form>
 
-            <Button variant="ghost" size="sm" onClick={() => setAskOpen(true)} className="hidden sm:inline-flex">
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
+            <Button variant="secondary" size="sm" onClick={() => setAskOpen(true)} className="hidden border-border sm:inline-flex">
+              <Sparkles className="size-4 text-accent" aria-hidden="true" />
               Ask Guard
             </Button>
 
+            <span className="mx-1 hidden h-6 w-px bg-border sm:block" aria-hidden="true" />
             {/* A password session shows who is signed in and offers sign-out;
                 a token-authenticated browser keeps the key button so the token
                 can be replaced or cleared. */}
@@ -333,14 +331,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 
             {/* The sidebar carries the primary action from lg up; below that this
                 is the only visible entry point. */}
-            <Button variant="primary" size="sm" className="md:inline-flex lg:hidden" onClick={() => navigate("/scans/new")}>
+            <Button variant="primary" size="sm" className="shrink-0 whitespace-nowrap sm:ml-1 lg:hidden" onClick={() => navigate("/scans/new")}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               New Scan
             </Button>
           </div>
         </header>
 
-        <main id="main" className="mx-auto w-full max-w-[100rem] px-3 py-5 sm:px-5">
+        <main id="main" className="workspace-main mx-auto w-full max-w-[100rem] px-4 py-5 sm:px-6 sm:py-6 xl:px-8 xl:py-7">
           {/* Nothing renders until the auth model is known, and a
               password-protected server must not paint data before the redirect
               to /login lands. Token-only servers keep rendering the pages so

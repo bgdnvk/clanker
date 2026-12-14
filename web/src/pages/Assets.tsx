@@ -141,10 +141,10 @@ export default function Assets() {
                 {filtered.map((a) => (
                   <Tr key={a.host}>
                     <Td>
-                      <Link to={`/assets/${encodeURIComponent(a.host)}`} className="font-medium text-accent underline underline-offset-2">
+                      <Link to={`/assets/${encodeURIComponent(a.host)}`} className="text-sm font-semibold text-accent underline-offset-2 hover:underline">
                         {a.host}
                       </Link>
-                      <div className="text-xs text-muted">
+                      <div className="mt-1 text-xs text-muted">
                         {a.mode} scan
                         {a.agent_version ? ` · agent ${a.agent_version}` : a.scan_tool ? ` · scanned by ${a.scan_tool}` : ""}
                         {a.agent_outdated ? (
@@ -162,10 +162,10 @@ export default function Assets() {
                       <div className="mono text-xs text-muted">{a.os_version}{a.arch ? ` · ${a.arch}` : ""}</div>
                     </Td>
                     <Td className="num text-right">{a.packages}</Td>
-                    <Td className="text-right">
+                    <Td className="min-w-[13rem] text-right">
                       <span className="num font-medium">{a.actionable}</span>
                       <span className="text-xs text-muted"> / {a.findings}</span>
-                      <div className="mt-1 flex justify-end gap-1">
+                      <div className="mt-1 flex flex-wrap justify-end gap-1 whitespace-nowrap">
                         {a.critical > 0 ? <Badge className="border-critical/30 bg-critical-soft text-critical">{a.critical} critical</Badge> : null}
                         {a.high > 0 ? <Badge className="border-high/30 bg-high-soft text-high">{a.high} high</Badge> : null}
                         {a.kev > 0 ? <Badge className="border-critical/40 bg-critical-soft text-critical">KEV</Badge> : null}

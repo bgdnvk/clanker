@@ -54,8 +54,10 @@ test("axe: finding detail panel meets the same bar", async ({ page }) => {
 test.describe("keyboard workflows", () => {
   test("skip link is first and moves focus to main content", async ({ page }) => {
     await page.goto("/");
-    await page.keyboard.press("Tab");
     const skip = page.getByRole("link", { name: /Skip to content/i });
+    // Wait for the app shell to mount before sending the first keystroke.
+    await expect(skip).toBeAttached();
+    await page.keyboard.press("Tab");
     await expect(skip).toBeFocused();
     await expect(skip).toBeVisible();
     await page.keyboard.press("Enter");

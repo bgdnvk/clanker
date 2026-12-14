@@ -42,7 +42,6 @@ test("unknown route shows a recoverable 404 screen", async ({ page }) => {
 
 test("sidebar navigation reaches every section", async ({ page }) => {
   await page.goto("/");
-  const nav = page.getByRole("navigation", { name: /Workflow/i });
   for (const [label, url] of [
     ["Assets", /\/assets$/],
     ["Findings", /\/vulnerabilities/],
@@ -51,7 +50,9 @@ test("sidebar navigation reaches every section", async ({ page }) => {
     ["Administration", /\/settings/],
     ["Overview", /\/$/],
   ] as const) {
-    await nav.getByRole("link", { name: label }).click();
+    const group = label === "Administration" ? "Administration" : "Workflow";
+    const nav = page.getByRole("navigation", { name: group, exact: true });
+    await nav.getByRole("link", { name: label, exact: true }).click();
     await expect(page).toHaveURL(url);
   }
 });

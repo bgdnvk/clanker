@@ -31,7 +31,7 @@ export function Drawer({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/30" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[2px]" />
         <DialogPrimitive.Content
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -45,11 +45,11 @@ export function Drawer({
         >
           <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
             <div>
-              <DialogPrimitive.Title className="text-base font-semibold tracking-tight">
+              <DialogPrimitive.Title className="text-lg font-semibold tracking-tight">
                 {title}
               </DialogPrimitive.Title>
               {description ? (
-                <DialogPrimitive.Description className="mt-1 text-xs text-muted">
+                <DialogPrimitive.Description className="mt-1 text-[0.8125rem] text-muted">
                   {description}
                 </DialogPrimitive.Description>
               ) : null}
@@ -92,20 +92,20 @@ export function Modal({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/30" />
+        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[2px]" />
         <DialogPrimitive.Content
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const target = opener.current;
             if (target && document.contains(target)) target.focus();
           }}
-          className="fixed left-1/2 top-1/2 z-50 w-[min(34rem,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-surface p-5 shadow-xl"
+          className="fixed left-1/2 top-1/2 z-50 w-[min(34rem,92vw)] -translate-x-1/2 -translate-y-1/2 max-h-[90dvh] overflow-y-auto rounded-card border border-border bg-surface p-6 shadow-xl"
         >
           <div className="flex items-start justify-between gap-4">
             <div>
-              <DialogPrimitive.Title className="text-base font-semibold">{title}</DialogPrimitive.Title>
+              <DialogPrimitive.Title className="text-lg font-semibold">{title}</DialogPrimitive.Title>
               {description ? (
-                <DialogPrimitive.Description className="mt-1 text-xs text-muted">
+                <DialogPrimitive.Description className="mt-1 text-[0.8125rem] text-muted">
                   {description}
                 </DialogPrimitive.Description>
               ) : null}

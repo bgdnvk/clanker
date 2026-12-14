@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Laptop, Loader2, MonitorSmartphone, Network, Package, XCircle } from "lucide-react";
+import { ArrowRight, AlertTriangle, CheckCircle2, Laptop, Loader2, MonitorSmartphone, Network, Package, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError, downloadReportExport, type EnrolledAgent, type Job } from "../lib/api";
 import { navigate } from "../lib/router";
@@ -163,32 +163,40 @@ export default function NewScan() {
     <div className="mx-auto max-w-4xl">
       <PageHeader
         title="New scan"
-        description="Three steps: choose what to assess, configure it, review. Nothing runs until you confirm."
+        description="Choose what to assess, configure the scan and review it before starting."
       />
 
-      <ol className="mb-4 flex flex-wrap items-center gap-2 text-sm" aria-label="Scan setup steps">
+      <ol className="scan-steps mb-6 flex items-center" aria-label="Scan setup steps">
         {["Choose scan type", "Configure", "Review"].map((label, i) => {
           const n = i + 1;
           return (
-            <li key={label} className="flex items-center gap-2">
+            <li key={label} className={cn("flex min-w-0 items-center", n < 3 && "flex-1")}>
               <span
                 aria-current={step === n ? "step" : undefined}
                 className={cn(
-                  "flex items-center gap-2 rounded-full border px-3 py-1",
-                  step === n ? "border-accent bg-accent-soft font-medium text-accent" : "border-border text-muted",
+                  "flex items-center gap-1.5 text-xs sm:gap-2.5 sm:text-sm",
+                  step === n ? "font-semibold text-accent" : "font-medium text-muted",
                 )}
               >
-                <span className="num" aria-hidden="true">{n}</span>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "num grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold sm:size-8 sm:text-sm",
+                    n === step ? "bg-accent text-accent-fg" : n < step ? "bg-low-soft text-low" : "border border-border-strong bg-surface",
+                  )}
+                >
+                  {n < step ? <CheckCircle2 className="size-4" /> : n}
+                </span>
                 {label}
               </span>
-              {n < 3 ? <span className="text-subtle" aria-hidden="true">→</span> : null}
+              {n < 3 ? <span className="mx-2 h-px flex-1 bg-border-strong sm:mx-5" aria-hidden="true" /> : null}
             </li>
           );
         })}
       </ol>
 
       {step === 1 ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" role="group" aria-label="Scan type">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-5" role="group" aria-label="Scan type">
           <TypeCard
             selected={kind === "local"}
             onSelect={() => setKind("local")}
@@ -529,12 +537,12 @@ export default function NewScan() {
       ) : null}
 
       {step < 3 ? (
-        <div className="mt-4 flex justify-between">
+        <div className="mt-6 flex justify-between border-t border-border pt-5">
           <Button variant="ghost" onClick={() => (step === 1 ? navigate("/") : setStep(step - 1))}>
             {step === 1 ? "Cancel" : "Back"}
           </Button>
           <Button variant="primary" onClick={() => setStep(step + 1)} disabled={starting}>
-            Continue
+            Continue <ArrowRight className="size-4" aria-hidden="true" />
           </Button>
         </div>
       ) : null}
@@ -570,23 +578,24 @@ function TypeCard({
       // border must not depend on stylesheet ordering to be visible.
       style={selected ? { borderColor: "var(--accent)" } : undefined}
       className={cn(
-        "card p-4 text-left transition-colors",
+        "card scan-type relative flex flex-col items-start px-5 py-5 text-left transition-colors sm:px-6 sm:py-6",
         selected && "card-selected",
         disabled ? "cursor-not-allowed opacity-70" : "hover:border-accent/60",
       )}
     >
-      <div className="flex items-center justify-between">
-        <span className="text-accent" aria-hidden="true">
+      <span className="mb-4 flex w-full items-center justify-between" aria-hidden="true">
+        <span className={cn("grid size-11 place-items-center rounded-xl", selected ? "bg-accent text-accent-fg" : "bg-accent-soft text-accent")}>
           {icon}
         </span>
-        {badge ? (
-          <Badge className={disabled ? "border-border bg-surface-2 text-muted" : "border-low/30 bg-low-soft text-low"}>
-            {badge}
-          </Badge>
-        ) : null}
-      </div>
-      <p className="mt-3 text-sm font-semibold">{title}</p>
-      <p className="mt-1 text-xs text-muted">{description}</p>
+        <span className={cn("grid size-[18px] place-items-center rounded-full border", selected ? "border-accent bg-accent" : "border-border-strong bg-surface")}>
+          {selected ? <span className="size-2 rounded-full bg-accent-fg" /> : null}
+        </span>
+      </span>
+      <span className="text-base font-semibold tracking-tight">{title}</span>
+      <span className="mb-4 mt-1.5 text-[0.84375rem] leading-5 text-muted">{description}</span>
+      {badge ? (
+        <Badge className="mt-auto border-border bg-surface-2 text-muted">{badge}</Badge>
+      ) : null}
     </button>
   );
 }

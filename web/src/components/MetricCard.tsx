@@ -7,10 +7,6 @@ import { InfoTooltip } from "./ui/InfoTooltip";
 /**
  * One headline number, its meaning, and the way to act on it.
  *
- * The tile is deliberately neutral except for a thin accent rule at the top: on a security
- * dashboard colour has to keep meaning "this is dangerous", so a card is only tinted when its
- * number is a problem (see `tone`).
- *
  * A trend is shown only when a real comparison exists. Passing nothing is better than inventing
  * a percentage from a snapshot.
  */
@@ -35,37 +31,26 @@ export function MetricCard({
   /** Only pass this when the comparison is computed from stored history. */
   trend?: { label: string; direction: "up" | "down" | "flat" };
 }) {
-  const rule = {
-    neutral: "bg-border-strong",
-    critical: "bg-critical",
-    high: "bg-high",
-    positive: "bg-low",
-  }[tone];
   const iconTone = {
-    neutral: "bg-surface-2 text-muted",
+    neutral: "bg-accent-soft text-accent",
     critical: "bg-critical-soft text-critical",
     high: "bg-high-soft text-high",
     positive: "bg-low-soft text-low",
   }[tone];
-  const valueTone = {
-    neutral: "text-fg",
-    critical: "text-critical",
-    high: "text-high",
-    positive: "text-low",
-  }[tone];
 
   const body = (
     <>
-      <span className={cn("absolute inset-x-0 top-0 h-[3px]", rule)} aria-hidden="true" />
-      <div className="flex items-start justify-between gap-2">
-        <span className={cn("grid h-9 w-9 place-items-center rounded-lg", iconTone)}>
-          <Icon className="h-4 w-4" aria-hidden="true" />
-        </span>
-        <InfoTooltip label={`About ${label}`}>{help}</InfoTooltip>
+      <div className="flex items-center gap-1">
+        <span className="text-[0.8125rem] font-medium leading-5 text-muted">{label}</span>
+        <span className="relative z-[1] inline-flex"><InfoTooltip label={`About ${label}`}>{help}</InfoTooltip></span>
       </div>
-      <p className={cn("num mt-3 text-3xl font-semibold leading-none tracking-tight", valueTone)}>{value}</p>
-      <p className="mt-1.5 text-xs font-medium text-fg">{label}</p>
-      {hint ? <p className="mt-0.5 text-xs text-subtle">{hint}</p> : null}
+      <div className="mt-2 flex items-center gap-3 sm:mt-2.5">
+        <span className={cn("grid size-9 shrink-0 place-items-center rounded-[10px] sm:size-10", iconTone)}>
+          <Icon className="size-5" strokeWidth={1.9} aria-hidden="true" />
+        </span>
+        <span className="num text-[2rem] font-bold leading-none tracking-[-0.045em] sm:text-[2.125rem]">{value}</span>
+      </div>
+      {hint ? <p className="mt-2.5 text-xs leading-[1.125rem] text-subtle">{hint}</p> : null}
       {trend ? (
         <p className="mt-2 text-xs text-muted">
           <span aria-hidden="true">{trend.direction === "up" ? "↑" : trend.direction === "down" ? "↓" : "→"}</span>{" "}
@@ -75,14 +60,13 @@ export function MetricCard({
     </>
   );
 
-  const className =
-    "relative block overflow-hidden rounded-card border border-border bg-surface p-4 transition-colors duration-150 hover:border-border-strong";
-
-  return to ? (
-    <Link to={to} className={cn(className, "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent")}>
+  const className = "card relative flex min-w-0 flex-col p-3.5 sm:px-5 sm:py-4";
+  return (
+    <div className={cn(className, to && "metric-link")}>
       {body}
-    </Link>
-  ) : (
-    <div className={className}>{body}</div>
+      {to ? (
+        <Link to={to} aria-label={label} className="absolute inset-0 rounded-card focus-visible:outline-accent" />
+      ) : null}
+    </div>
   );
 }

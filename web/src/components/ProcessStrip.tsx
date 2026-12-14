@@ -23,22 +23,22 @@ export type ProcessStep = {
 
 export function ProcessStrip({ steps }: { steps: ProcessStep[] }) {
   return (
-    <nav aria-label="Security workflow" className="rounded-lg border border-border bg-surface">
-      <ol className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-3 sm:divide-y-0 lg:flex lg:divide-y-0">
+    <nav aria-label="Security workflow" className="card overflow-hidden">
+      <ol className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 xl:grid-cols-6">
         {steps.map((step, i) => {
           const action = step.tone === "action";
           return (
-            <li key={step.key} className="min-w-0 lg:min-w-[8.5rem] lg:flex-1">
+            <li key={step.key} className="min-w-0 bg-surface">
               <Link
                 to={step.to}
                 className={cn(
-                  "flex h-full flex-col gap-1 px-3 py-2.5 hover:bg-surface-2",
+                  "flex h-full flex-col gap-1.5 px-4 py-4 hover:bg-surface-2",
                   "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
                 )}
               >
-                <span className="flex items-center gap-1.5 text-[0.6875rem] uppercase tracking-wide text-subtle">
+                <span className="flex items-center gap-1.5 text-[0.8125rem] font-semibold text-muted">
                   {step.tone === "done" ? (
-                    <Check className="h-3 w-3 text-low" aria-hidden="true" />
+                    <Check className="size-4 rounded-full bg-low-soft p-0.5 text-low" aria-hidden="true" />
                   ) : (
                     <span
                       className={cn(
@@ -52,10 +52,10 @@ export function ProcessStrip({ steps }: { steps: ProcessStep[] }) {
                   )}
                   {step.label}
                 </span>
-                <span className={cn("num text-lg font-semibold leading-none", action && "text-high")}>
+                <span className={cn("num text-xl font-semibold leading-none", action && "text-high")}>
                   {step.count ?? "—"}
                 </span>
-                {step.hint ? <span className="text-[0.6875rem] text-muted">{step.hint}</span> : null}
+                {step.hint ? <span className="text-xs text-muted">{step.hint}</span> : null}
               </Link>
             </li>
           );

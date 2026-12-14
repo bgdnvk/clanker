@@ -62,7 +62,7 @@ export function InfoTooltip({
             side={side}
             sideOffset={6}
             collisionPadding={12}
-            className="z-[60] max-w-sm rounded-md border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-fg shadow-lg"
+            className="z-[60] max-w-[min(24rem,calc(100vw-1.5rem))] rounded-md border border-border bg-surface px-3 py-2 text-xs leading-relaxed text-fg shadow-lg"
           >
             {children}
             <TooltipPrimitive.Arrow className="fill-[var(--surface)]" />
