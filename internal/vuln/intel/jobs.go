@@ -169,6 +169,8 @@ type RunSummary struct {
 	ToolVersion string    `json:"tool_version,omitempty"`
 	Mode        string    `json:"mode,omitempty"`
 	Incomplete  bool      `json:"incomplete"`
+	Complete    *bool     `json:"complete,omitempty"`
+	IncompleteReasons []string `json:"incomplete_reasons,omitempty"`
 	ReportID    string    `json:"report_id"`
 	// FindingIDs are the stable fingerprints recorded for the run (not exposed
 	// over the API; used to compute first-seen dates).
@@ -181,7 +183,7 @@ func (s *Store) ListRuns(ctx context.Context, limit int) ([]RunSummary, error) {
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs
-		ORDER BY finished_at DESC LIMIT ?`, limit)
+		ORDER BY finished_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +201,8 @@ func (s *Store) ListRuns(ctx context.Context, limit int) ([]RunSummary, error) {
 			continue
 		}
 		rs := RunSummary{
+			Complete: rec.Complete, Incomplete: rec.Complete == nil || !*rec.Complete,
+			IncompleteReasons: rec.IncompleteReasons, Mode: rec.Mode, ToolVersion: rec.ToolVersion,
 			ID: id, Host: host, Findings: rec.FindingCount, Actionable: rec.Actionable,
 			KEVCount: rec.KEVCount, ReportID: id, FindingIDs: rec.FindingIDs,
 		}
@@ -232,7 +236,10 @@ func (s *Store) LatestRunsPerHost(ctx context.Context) ([]RunSummary, error) {
 		if err := json.Unmarshal([]byte(record), &rec); err != nil {
 			continue
 		}
-		rs := RunSummary{ID: id, Host: host, Findings: rec.FindingCount, Actionable: rec.Actionable,
+		rs := RunSummary{
+			Complete: rec.Complete, Incomplete: rec.Complete == nil || !*rec.Complete,
+			IncompleteReasons: rec.IncompleteReasons, Mode: rec.Mode, ToolVersion: rec.ToolVersion,
+			ID: id, Host: host, Findings: rec.FindingCount, Actionable: rec.Actionable,
 			KEVCount: rec.KEVCount, ReportID: id, FindingIDs: rec.FindingIDs}
 		rs.StartedAt, _ = time.Parse(time.RFC3339, started)
 		rs.FinishedAt, _ = time.Parse(time.RFC3339, finished)

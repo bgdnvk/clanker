@@ -12,6 +12,20 @@ permissions:
   contents: read
 
 jobs:
+  guard-tests:
+    name: Guard scanner and agent regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run scanner, storage and endpoint tests
+        run: go test -count=1 -timeout=8m ./internal/vuln/... ./cmd/clanker-guard-agent
+      - name: Check agent builds for Windows
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/clanker-guard-agent
+
   govulncheck:
     name: Go vulnerability check
     runs-on: ubuntu-latest

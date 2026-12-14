@@ -269,10 +269,9 @@ func (e *Engine) fetchOnline(ctx context.Context, pkgs []model.Package) (map[str
 	for _, p := range pkgs {
 		queries = append(queries, intel.Query{Ecosystem: p.Ecosystem, Name: p.Name, Version: p.Version})
 	}
-	refs, err := e.OSV.QueryBatch(ctx, queries)
-	if err != nil && len(refs) == 0 {
-		return nil, nil, err
-	}
+	// QueryBatch reserves one slot per input even when a request fails.
+	// Keep completed chunks but propagate the failure through the detail pass.
+	refs, firstErr := e.OSV.QueryBatch(ctx, queries)
 
 	// collect unique advisory IDs
 	idSet := map[string]struct{}{}
@@ -291,7 +290,6 @@ func (e *Engine) fetchOnline(ctx context.Context, pkgs []model.Package) (map[str
 	var mu sync.Mutex
 	sem := make(chan struct{}, e.Concurrency)
 	var wg sync.WaitGroup
-	var firstErr error
 
 	for _, id := range ids {
 		// cache hit: skip the network call unless a newer revision exists

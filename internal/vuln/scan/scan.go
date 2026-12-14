@@ -172,7 +172,7 @@ func runLocal(ctx context.Context, opts Options) (Result, error) {
 	}
 	opts.report(Stage{Name: "discovery", Percent: 20, Detail: fmt.Sprintf("%d packages collected", len(inv.Packages))})
 
-	return finish(ctx, store, opts, started, inv, nil, "local", nil, nil, nil, nil)
+	return finish(ctx, store, opts, started, inv, nil, "local", nil, nil, nil, inv.CollectionErrors)
 }
 
 // pipelineInput is what a mode hands to the shared reporting stage.
@@ -349,8 +349,13 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 	})
 	complete, reasons := completenessOf(incomplete, errors, in.Inventory.Windows)
 	applyCompleteness(&rep, complete, reasons)
+	incomplete = !complete
 
 	rec := model.RunRecord{
+		Complete:          rep.Metadata.Complete,
+		IncompleteReasons: reasons,
+		Mode:              rep.Metadata.Mode,
+		ToolVersion:       rep.Metadata.ToolVersion,
 		ID:           rep.ReportID,
 		Host:         rep.Metadata.Host,
 		StartedAt:    started,
@@ -360,10 +365,12 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		Actionable:   rep.Summary.Actionable,
 		KEVCount:     rep.Summary.KEVCount,
 	}
-	if payload, err := report.MarshalJSON(rep); err == nil {
-		if err := store.SaveRun(ctx, rec, payload); err != nil {
-			errors = append(errors, "history write failed: "+err.Error())
-		}
+	payload, err := report.MarshalJSON(rep)
+	if err == nil {
+		err = store.SaveRun(ctx, rec, payload)
+	}
+	if err != nil {
+		return Result{Report: rep, Incomplete: true, ExitCode: 4}, fmt.Errorf("persist assessment: %w", err)
 	}
 
 	outPath := ""

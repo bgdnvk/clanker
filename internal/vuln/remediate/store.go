@@ -913,7 +913,10 @@ func (s *Store) ExpireAcceptances(ctx context.Context) ([]Item, error) {
 // team hears about it before the exception silently lapses.
 func (s *Store) AcceptancesDue(ctx context.Context, window time.Duration) ([]Item, error) {
 	until := s.now().Add(window).UTC().Format(time.RFC3339)
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM remediation_items
+	rows, err := s.db.QueryContext(ctx, `SELECT id, asset, finding_key, vulnerability_id, product, installed_version,
+		ecosystem, severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
+		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
+		notes, first_seen, last_seen, updated_at FROM remediation_items
 		WHERE state = ? AND accept_expires_at IS NOT NULL AND accept_expires_at < ?
 		AND accept_expires_at >= ?`,
 		string(StateRiskAccepted), until, s.now().UTC().Format(time.RFC3339))
@@ -923,13 +926,12 @@ func (s *Store) AcceptancesDue(ctx context.Context, window time.Duration) ([]Ite
 	defer rows.Close()
 	out := []Item{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		// The cursor owns the only connection. Never call Get inside this loop.
+		item, err := scanItem(rows)
+		if err != nil {
 			return nil, err
 		}
-		if item, err := s.Get(id); err == nil {
-			out = append(out, *item)
-		}
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }

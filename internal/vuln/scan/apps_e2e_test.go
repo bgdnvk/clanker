@@ -191,6 +191,9 @@ func TestWindowsApplicationMissingNVDIntelligenceIsVisible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !res.Incomplete || res.ExitCode != 4 || res.Report.Metadata.Complete == nil || *res.Report.Metadata.Complete {
+		t.Fatalf("missing NVD must propagate to every verdict: %+v", res.Report.Metadata)
+	}
 	cov := res.Report.Metadata.Coverage.Apps
 	if cov == nil || cov.Evaluated != 0 {
 		t.Fatalf("without NVD intelligence nothing may be evaluated: %+v", cov)

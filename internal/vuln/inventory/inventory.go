@@ -100,7 +100,9 @@ func (r *Runner) Run(ctx context.Context, opts Options) (model.Inventory, error)
 				Reason: err.Error(),
 			})
 		case err != nil:
-			inv.Warnings = append(inv.Warnings, fmt.Sprintf("%s: %v", c.Name(), err))
+			problem := fmt.Sprintf("%s: %v", c.Name(), err)
+			inv.Warnings = append(inv.Warnings, problem)
+			inv.CollectionErrors = append(inv.CollectionErrors, problem)
 		}
 		for i := range got {
 			normalizePackage(&got[i])
@@ -109,7 +111,11 @@ func (r *Runner) Run(ctx context.Context, opts Options) (model.Inventory, error)
 		if sc, ok := c.(StateCollector); ok {
 			state, err := sc.CollectState(ctx, opts)
 			if err != nil {
-				inv.Warnings = append(inv.Warnings, c.Name()+" state: "+err.Error())
+				problem := c.Name() + " state: " + err.Error()
+				inv.Warnings = append(inv.Warnings, problem)
+				if !errors.Is(err, ErrUnavailable) {
+					inv.CollectionErrors = append(inv.CollectionErrors, problem)
+				}
 				continue
 			}
 			windows = &state

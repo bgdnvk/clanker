@@ -207,11 +207,12 @@ func (c *OSVClient) queryChunk(ctx context.Context, queries []Query) ([][]VulnRe
 	if err := c.postJSON(ctx, "/v1/querybatch", body, &resp); err != nil {
 		return nil, err
 	}
+	if len(resp.Results) != len(queries) {
+		return nil, fmt.Errorf("OSV returned %d results for %d packages", len(resp.Results), len(queries))
+	}
 	out := make([][]VulnRef, len(queries))
 	for i := range out {
-		if i < len(resp.Results) {
-			out[i] = resp.Results[i].Vulns
-		}
+		out[i] = resp.Results[i].Vulns
 	}
 	return out, nil
 }

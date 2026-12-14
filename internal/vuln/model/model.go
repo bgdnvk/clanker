@@ -183,6 +183,7 @@ type Inventory struct {
 	Packages    []Package      `json:"packages"`
 	CollectedAt time.Time      `json:"collected_at"`
 	Warnings    []string       `json:"warnings,omitempty"`
+	CollectionErrors []string `json:"-"`
 	Skipped     []SkippedCheck `json:"skipped_checks,omitempty"`
 	// Windows is present only on Windows endpoints. It is an optional block so reports
 	// written by older agents stay valid, and a Windows report without it is treated as
@@ -465,6 +466,10 @@ type Delta struct {
 
 // RunRecord is what the local store keeps for history/deltas.
 type RunRecord struct {
+	Complete          *bool    `json:"complete,omitempty"`
+	IncompleteReasons []string `json:"incomplete_reasons,omitempty"`
+	Mode              string   `json:"mode,omitempty"`
+	ToolVersion       string   `json:"tool_version,omitempty"`
 	ID           string    `json:"id"`
 	Host         string    `json:"host"`
 	StartedAt    time.Time `json:"started_at"`

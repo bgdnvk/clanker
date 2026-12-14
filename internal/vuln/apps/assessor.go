@@ -239,8 +239,12 @@ func (a *Assessor) Assess(ctx context.Context, inv model.Inventory) (Result, err
 	}
 
 	// --- intelligence availability ------------------------------------------
-	lastSync, _, _ := store.LastSuccessfulSync(ctx, "cves")
-	if lastSync.FinishedAt.IsZero() {
+	lastSync, usable, err := store.UsableCVEs(ctx)
+	if err != nil {
+		return res, fmt.Errorf("verify NVD data: %w", err)
+	}
+	if !usable {
+		res.Errors = append(res.Errors, "installed applications were not evaluated because NVD CVE data is unavailable")
 		res.Coverage.IntelFreshness = "never synchronized"
 		res.Limitations = append(res.Limitations,
 			"NVD intelligence has not been synchronized (run `clanker-guard-agent feeds update --with-nvd`); "+

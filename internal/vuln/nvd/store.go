@@ -454,6 +454,19 @@ func (s *Store) DictionaryStats(ctx context.Context) (total, deprecated int, err
 	return total, deprecated, nil
 }
 
+// UsableCVEs requires both a completed import and actual advisory data.
+// A history row may describe a failed sync or a dictionary-only update.
+func (s *Store) UsableCVEs(ctx context.Context) (SyncState, bool, error) {
+	last, ok, err := s.LastSuccessfulSync(ctx, "cves")
+	if err != nil || !ok || last.FinishedAt.IsZero() {
+		return last, false, err
+	}
+	var present bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nvd_cves
+		WHERE vuln_status IS NULL OR UPPER(vuln_status) <> 'REJECTED')`).Scan(&present)
+	return last, present, err
+}
+
 // CVECount returns how many CVE records are stored, optionally excluding
 // rejected ones.
 func (s *Store) CVECount(ctx context.Context, excludeRejected bool) (int, error) {

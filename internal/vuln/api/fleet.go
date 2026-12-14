@@ -50,8 +50,12 @@ func (s *Server) agentFromRequest(w http.ResponseWriter, r *http.Request) (fleet
 	case errors.Is(err, fleet.ErrRevoked):
 		writeError(w, http.StatusForbidden, "agent_revoked", "this endpoint was revoked by the operator; enroll again to reconnect")
 		return fleet.Agent{}, false
-	case err != nil:
+	case errors.Is(err, fleet.ErrNotFound):
 		writeError(w, http.StatusUnauthorized, "unauthorized", "agent token is not valid")
+		return fleet.Agent{}, false
+	case err != nil:
+		s.log.Error("agent lookup failed", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "agent lookup temporarily unavailable")
 		return fleet.Agent{}, false
 	}
 	return ag, true
@@ -293,7 +297,6 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 
 	// Recompute the counts from the findings themselves rather than trusting the
 	// summary an agent sent: history and the delta view must not be spoofable.
-	rep.Summary = report.Summarize(rep.Findings)
 	finished := s.opts.Now()
 	if rep.Metadata.FinishedAt != nil {
 		finished = *rep.Metadata.FinishedAt
@@ -311,12 +314,17 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 			s.log.Info("finding suppressed as a distribution-managed package", "agent", ag.ID, "reason", reason)
 		}
 	}
+	rep.Summary = report.Summarize(rep.Findings)
 	payload, err := report.MarshalJSON(rep)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not encode the report")
 		return
 	}
 	rec := model.RunRecord{
+		Complete:          rep.Metadata.Complete,
+		IncompleteReasons: rep.Metadata.IncompleteReasons,
+		Mode:              "agent",
+		ToolVersion:       rep.Metadata.ToolVersion,
 		ID:           rep.ReportID,
 		Host:         ag.Host,
 		StartedAt:    started,
