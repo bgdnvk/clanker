@@ -113,7 +113,7 @@ func build(path string) error {
 		rec := model.RunRecord{
 			ID: rep.ReportID, Host: rep.Metadata.Host,
 			StartedAt: now.Add(-time.Minute), FinishedAt: now,
-			FindingIDs: reportFindingIDs(rep.Findings),
+			FindingIDs:   reportFindingIDs(rep.Findings),
 			FindingCount: rep.Summary.Total, Actionable: rep.Summary.Actionable,
 			KEVCount: rep.Summary.KEVCount,
 		}
@@ -126,10 +126,10 @@ func build(path string) error {
 
 func report(host, id string, inv model.Inventory, findings []model.Finding, now time.Time) model.Report {
 	summary := model.Summary{
-		Total:       len(findings),
-		BySeverity:  map[string]int{},
-		ByAffected:  map[string]int{},
-		Actionable:  0,
+		Total:      len(findings),
+		BySeverity: map[string]int{},
+		ByAffected: map[string]int{},
+		Actionable: 0,
 	}
 	for _, f := range findings {
 		summary.BySeverity[f.Severity]++
@@ -164,10 +164,10 @@ func ubuntuFinding(asset, cve, product, version, sev string, score float64, kev 
 	f := model.Finding{
 		FindingID: "FIX-" + cve, Asset: asset, Product: product, InstalledVersion: version,
 		AdvisoryID: "UBUNTU-" + cve,
-		Ecosystem: "Ubuntu:24.04:LTS", VulnerabilityID: cve, Source: "Ubuntu",
+		Ecosystem:  "Ubuntu:24.04:LTS", VulnerabilityID: cve, Source: "Ubuntu",
 		Affected: model.ApplicabilityConfirmed, ValidationStatus: model.ValidationVersion,
 		Confidence: model.ConfidenceHigh, Severity: sev,
-		CVSS: &model.CVSS{Score: score, Source: "Ubuntu"},
+		CVSS:         &model.CVSS{Score: score, Source: "Ubuntu"},
 		FixedVersion: "3.0.13-0ubuntu3.9",
 		Remediation:  "Upgrade " + product + " to 3.0.13-0ubuntu3.9 or later.",
 		Explanation:  "fixture: vendor enumeration lists the installed build as affected.",
