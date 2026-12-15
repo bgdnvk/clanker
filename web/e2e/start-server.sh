@@ -53,7 +53,8 @@ if [ "$MODE" = "password" ]; then
     --listen "127.0.0.1:$PORT" \
     --cache "$STATE/cache/intel.db" \
     --auth-file "$AUTH_FILE" \
-    --web-dir "$ROOT/web/dist"
+    --web-dir "$ROOT/web/dist" \
+    --no-background-jobs
 fi
 
 export CLANKER_GUARD_TOKEN="$TOKEN"
@@ -64,5 +65,4 @@ exec "$ROOT/bin/clanker" vuln serve \
   --cache "$STATE/cache/intel.db" \
   --auth-file "" \
   --web-dir "$ROOT/web/dist" \
-  --no-background-jobs \
   --no-background-jobs

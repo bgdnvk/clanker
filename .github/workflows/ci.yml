@@ -195,10 +195,13 @@ jobs:
         working-directory: web
         run: npx playwright install --with-deps chromium firefox webkit
 
-      - name: Run the complete browser suite against a fresh fixture
+      - name: Build the deterministic e2e fixture
+        run: |
+          rm -f web/.e2e/fixture.db
+          go run ./web/e2e/fixture -o web/.e2e/fixture.db
+
+      - name: Run the complete browser suite
         working-directory: web
-        env:
-          E2E_REBUILD_FIXTURE: '1'
         run: npx playwright test
 
       - name: Upload Playwright reports and failure artifacts

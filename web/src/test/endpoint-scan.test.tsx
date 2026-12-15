@@ -216,3 +216,34 @@ describe("endpoint scan", () => {
     await userEvent.click(button);
     expect(window.location.pathname).toBe("/reports/SCAN-9");
   });
+
+  it("offers a Findings button for a finished endpoint scan and filters by the host", async () => {
+    const finished = JSON.parse(JSON.stringify(agents));
+    finished.fleet.enrolled[0].task = {
+      id: "TASK-1", agent_id: "AGT-1", kind: "scan", status: "done", report_id: "SCAN-9",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const agent = finished.fleet.enrolled[0];
+        if (url.endsWith("/scan")) return Response.json({ task: agent.task, created: true });
+        if (url.endsWith("/events")) return Response.json({ agent, events: [], tasks: [agent.task] });
+        if (url.startsWith("/api/agents")) return Response.json(finished);
+        if (url.startsWith("/api/meta")) return Response.json({ tool: "clanker-guard", capabilities: {} });
+        return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      }),
+    );
+    render(<NewScan />);
+    await userEvent.click(screen.getByRole("button", { name: /Endpoint Scan/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Continue$/ }));
+    await screen.findByText("web01");
+    await userEvent.click(screen.getByRole("checkbox", { name: /web01/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Continue$/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Start Scan/i }));
+
+    const findings = await screen.findByRole("button", { name: "Findings" });
+    await userEvent.click(findings);
+    expect(window.location.pathname).toBe("/vulnerabilities");
+    expect(window.location.search).toBe("?q=web01");
+  });

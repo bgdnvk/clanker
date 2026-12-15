@@ -150,6 +150,22 @@ export default function ReportView({ id }: { id: string }) {
         </CardBody>
       </Card>
 
+      {data.metadata.complete === false ? (
+        <Banner tone="warn" title="Assessment incomplete">
+          <p className="text-sm">
+            This report does not cover everything it was asked to assess. Findings it observed are kept, but absence of a
+            finding here is not evidence that it was fixed.
+          </p>
+          {(data.metadata.incomplete_reasons ?? []).length > 0 ? (
+            <ul className="list-disc pl-4">
+              {(data.metadata.incomplete_reasons ?? []).map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          ) : null}
+        </Banner>
+      ) : null}
+
       {(data.metadata.errors ?? []).length > 0 ? (
         <Banner tone="warn" title="Degraded coverage">
           <ul className="list-disc pl-4">

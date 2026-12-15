@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { apiGet, trackIssues, expectNoIssues } from "./helpers";
+import { apiGet, enrollEndpoint, trackIssues, expectNoIssues } from "./helpers";
 
 type Job = { id: string; status: string; percent: number; stage?: string; report_id?: string; error?: string };
 
@@ -31,23 +31,23 @@ test.describe("scan workflow", () => {
   });
 
   test("endpoint scan queues work for an enrolled agent instead of pretending to start", async ({ page }) => {
+    // The fixture has no endpoints by default; enroll one explicitly so this test
+    // always exercises the workflow and cannot silently return early.
+    const endpoint = await enrollEndpoint(page, "e2e-scans-endpoint");
     await page.goto("/scans/new");
     await page.getByRole("button", { name: /Endpoint Scan/i }).click();
     await page.getByRole("button", { name: /^Continue$/ }).click();
-
-    // The snapshot may have no enrolled endpoints (fresh machine): say so, don't fail.
-    const empty = page.getByText(/No endpoints are enrolled yet/i);
-    if (await empty.isVisible().catch(() => false)) return;
-
-    const firstAgent = page.getByRole("checkbox").first();
-    await firstAgent.check();
+    await expect(page.getByText(endpoint.host).first()).toBeVisible();
+    await page.getByRole("checkbox", { name: new RegExp(endpoint.host) }).check();
     await page.getByRole("button", { name: /^Continue$/ }).click();
-    await expect(page.getByText(/Endpoint scan/i)).toBeVisible();
+    await expect(page.getByText(/Endpoint scan/i).first()).toBeVisible();
     await page.getByRole("button", { name: /Start Scan/i }).click();
 
     await expect(page.getByRole("heading", { name: /Endpoint scan queued/i })).toBeVisible();
-    // A reachable endpoint starts immediately; an unreachable one is queued, and
-    // the page says which instead of showing a progress bar that never moves.
+    // The queued row names the endpoint and says it is waiting instead of showing
+    // a progress bar that never moves.
+    await expect(page.getByText(endpoint.host).first()).toBeVisible();
+    await expect(page.getByText(/dispatched — starting now|endpoint unreachable — queued until it reconnects/i)).toBeVisible();
     await expect(page.getByText(/A reachable endpoint starts the scan immediately/i)).toBeVisible();
     await expect(page.getByRole("button", { name: /^New scan$/ })).toBeVisible();
   });

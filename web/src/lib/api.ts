@@ -522,6 +522,9 @@ export interface ReportDoc {
     mode: string;
     host: string;
     offline: boolean;
+    complete?: boolean;
+    incomplete_reasons?: string[];
+    evidence_completeness?: Record<string, { complete: boolean; reasons?: string[] }>;
     errors?: string[];
     skipped_checks?: { check: string; reason: string }[];
     coverage: Coverage;
