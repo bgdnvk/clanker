@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,14 @@ import (
 // fakeSyncFuncs replaces every network-bound sync function for tests.
 type fakeSyncFuncs struct {
 	kevCalls, epssCalls, nvdCalls, msrcCalls atomic.Int32
+	now                                      time.Time
+}
+
+func (f *fakeSyncFuncs) at() time.Time {
+	if !f.now.IsZero() {
+		return f.now
+	}
+	return time.Now().UTC()
 }
 
 func (f *fakeSyncFuncs) install(t *testing.T) {
@@ -45,7 +55,7 @@ func (f *fakeSyncFuncs) install(t *testing.T) {
 		if err := nvd.EnsureSchema(store.DB()); err != nil {
 			return err
 		}
-		now := time.Now().UTC()
+		now := f.at()
 		if _, _, err := nvd.NewStore(store.DB()).SaveCVEs(ctx, []nvd.Record{{
 			ID: "CVE-2026-0001", Status: "Analyzed", Description: "fixture",
 		}}, now); err != nil {
@@ -59,7 +69,18 @@ func (f *fakeSyncFuncs) install(t *testing.T) {
 	}
 	msrcSyncFunc = func(ctx context.Context, db *sql.DB, opts msrc.SyncOptions) (msrc.SyncState, error) {
 		f.msrcCalls.Add(1)
-		return msrc.SyncState{}, nil
+		// Record the state the real sync would record so cadence checks see it.
+		st := msrc.SyncState{SyncedAt: f.at(), Documents: 1, Available: 1, CVE: 1, Fixes: 1, Months: 1}
+		if err := msrc.EnsureSchema(db); err != nil {
+			return msrc.SyncState{}, err
+		}
+		raw, _ := json.Marshal(st)
+		if _, err := db.Exec(`INSERT INTO msrc_sync (id, synced_at, state) VALUES (1,?,?)
+			ON CONFLICT(id) DO UPDATE SET synced_at=excluded.synced_at, state=excluded.state`,
+			st.SyncedAt.Format(time.RFC3339), string(raw)); err != nil {
+			return msrc.SyncState{}, err
+		}
+		return st, nil
 	}
 	t.Cleanup(func() {
 		kevFetchFunc, epssFetchFunc, nvdSyncFunc, msrcSyncFunc = oldKev, oldEpss, oldNVD, oldMSRC
@@ -68,8 +89,9 @@ func (f *fakeSyncFuncs) install(t *testing.T) {
 
 func TestScheduledIntelligenceSyncRunsWhenDue(t *testing.T) {
 	fakes := &fakeSyncFuncs{}
-	fakes.install(t)
 	srv, _ := newTestServer(t)
+	fakes.now = srv.opts.Now()
+	fakes.install(t)
 
 	// Backdate KEV and EPSS so both are due.
 	old := srv.opts.Now().Add(-48 * time.Hour)
@@ -80,12 +102,11 @@ func TestScheduledIntelligenceSyncRunsWhenDue(t *testing.T) {
 	}
 
 	srv.runIntelligenceSync(context.Background())
-	waitFor(t, func() bool { return fakes.kevCalls.Load() >= 1 && fakes.epssCalls.Load() >= 1 })
-	waitFor(t, func() bool { return fakes.nvdCalls.Load() >= 1 })
-	waitFor(t, func() bool {
-		_, busy := srv.registry.get("nvd")
-		return !busy
-	})
+	srv.syncWG.Wait()
+
+	if fakes.kevCalls.Load() != 1 || fakes.epssCalls.Load() != 1 {
+		t.Fatalf("due sources must run once: kev=%d epss=%d", fakes.kevCalls.Load(), fakes.epssCalls.Load())
+	}
 	if fakes.nvdCalls.Load() != 1 {
 		t.Fatalf("first NVD population must run when never synced, calls=%d", fakes.nvdCalls.Load())
 	}
@@ -107,35 +128,175 @@ func TestScheduledIntelligenceSyncRunsWhenDue(t *testing.T) {
 	}
 }
 
-func TestSyncRegistryPreventsDuplicates(t *testing.T) {
+func TestScheduledIntelligenceSyncSkipsSourcesNotDue(t *testing.T) {
+	fakes := &fakeSyncFuncs{}
+	srv, _ := newTestServer(t)
+	recent := srv.opts.Now().Add(-time.Hour)
+	fakes.now = recent
+	fakes.install(t)
+
+	for _, src := range []string{"KEV", "EPSS"} {
+		if err := srv.store.RecordSyncAt(context.Background(), src, 1, "recent", recent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Record a recent NVD and MSRC success using the same fake functions, then
+	// reset counters: this proves the scheduler itself is idle, not that the
+	// fakes were never called during setup.
+	if err := nvdSyncFunc(context.Background(), srv.opts.CachePath, nvd.SyncOptions{}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := msrcSyncFunc(context.Background(), srv.store.DB(), msrc.SyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	fakes.kevCalls.Store(0)
+	fakes.epssCalls.Store(0)
+	fakes.nvdCalls.Store(0)
+	fakes.msrcCalls.Store(0)
+
+	srv.runIntelligenceSync(context.Background())
+	srv.syncWG.Wait()
+	if fakes.kevCalls.Load() != 0 || fakes.epssCalls.Load() != 0 || fakes.nvdCalls.Load() != 0 || fakes.msrcCalls.Load() != 0 {
+		t.Fatalf("not-due sources must not run: kev=%d epss=%d nvd=%d msrc=%d",
+			fakes.kevCalls.Load(), fakes.epssCalls.Load(), fakes.nvdCalls.Load(), fakes.msrcCalls.Load())
+	}
+}
+
+func TestScheduledIntelligenceSyncDisabledStaysInactive(t *testing.T) {
 	fakes := &fakeSyncFuncs{}
 	fakes.install(t)
-	srv, _ := newTestServer(t)
+	srv, _ := newTestServer(t) // background jobs are disabled in tests
+	srv.startIntelligenceSync()
+	srv.syncWG.Wait()
+	if fakes.kevCalls.Load() != 0 || fakes.epssCalls.Load() != 0 || fakes.nvdCalls.Load() != 0 || fakes.msrcCalls.Load() != 0 {
+		t.Fatalf("disabled scheduler must not start syncs: kev=%d epss=%d nvd=%d msrc=%d",
+			fakes.kevCalls.Load(), fakes.epssCalls.Load(), fakes.nvdCalls.Load(), fakes.msrcCalls.Load())
+	}
+}
 
-	_, started, err := srv.syncOneSource(context.Background(), "kev", "manual", "tester")
-	if err != nil || !started {
+func TestScheduledIntelligenceSyncCancellationStopsCleanly(t *testing.T) {
+	srv, _ := newTestServer(t)
+	started := make(chan struct{})
+	old := kevFetchFunc
+	t.Cleanup(func() { kevFetchFunc = old })
+	kevFetchFunc = func(ctx context.Context) ([]intel.KEVEntry, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	srv.runScheduledSync(ctx, "kev")
+	<-started
+	cancel()
+	srv.syncWG.Wait()
+	if _, busy := srv.registry.get("kev"); busy {
+		t.Fatal("cancelled sync must release its registry slot")
+	}
+	var hist struct {
+		Items []intel.SyncRunRow `json:"items"`
+	}
+	if rec := doJSON(t, srv.Handler(), "GET", "/api/intel/sync/history?source=kev", nil, &hist); rec.Code != http.StatusOK {
+		t.Fatalf("history: %d", rec.Code)
+	}
+	if len(hist.Items) == 0 || hist.Items[0].Status != "cancelled" {
+		t.Fatalf("cancelled sync must be recorded as cancelled: %+v", hist.Items)
+	}
+}
+
+func TestScheduledIntelligenceSyncFailurePreservesState(t *testing.T) {
+	srv, _ := newTestServer(t)
+	old := kevFetchFunc
+	t.Cleanup(func() { kevFetchFunc = old })
+	kevFetchFunc = func(ctx context.Context) ([]intel.KEVEntry, error) {
+		return nil, context.DeadlineExceeded
+	}
+	before, err := srv.store.KEVCount(context.Background())
+	if err != nil || before == 0 {
+		t.Fatalf("fixture KEV state missing: %d %v", before, err)
+	}
+	srv.runScheduledSync(context.Background(), "kev")
+	srv.syncWG.Wait()
+	after, err := srv.store.KEVCount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("failed sync must preserve existing KEV records: before=%d after=%d", before, after)
+	}
+	var hist struct {
+		Items []intel.SyncRunRow `json:"items"`
+	}
+	if rec := doJSON(t, srv.Handler(), "GET", "/api/intel/sync/history?source=kev", nil, &hist); rec.Code != http.StatusOK {
+		t.Fatalf("history: %d", rec.Code)
+	}
+	if len(hist.Items) == 0 || hist.Items[0].Status != "failed" {
+		t.Fatalf("failed sync must be recorded as failed: %+v", hist.Items)
+	}
+}
+
+func TestScheduledIntelligenceSyncDoesNotDuplicateRunningWork(t *testing.T) {
+	srv, _ := newTestServer(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	old := kevFetchFunc
+	t.Cleanup(func() { kevFetchFunc = old })
+	kevFetchFunc = func(ctx context.Context) ([]intel.KEVEntry, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return []intel.KEVEntry{{CVEID: "CVE-2026-0001", DateAdded: "2026-11-01"}}, nil
+	}
+	_, started1, err1 := srv.syncOneSource(context.Background(), "kev", "manual", "tester")
+	if err1 != nil || !started1 {
+		t.Fatalf("first start: %v", err1)
+	}
+	<-started
+	if _, started2, err2 := srv.syncOneSource(context.Background(), "kev", "manual", "tester"); err2 == nil || started2 {
+		t.Fatalf("duplicate sync must be refused: started=%v err=%v", started2, err2)
+	}
+	close(release)
+	srv.syncWG.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("duplicate scheduling executed work twice: calls=%d", calls.Load())
+	}
+}
+
+func TestSyncRegistryPreventsDuplicates(t *testing.T) {
+	srv, _ := newTestServer(t)
+	old := kevFetchFunc
+	t.Cleanup(func() { kevFetchFunc = old })
+	kevFetchFunc = func(ctx context.Context) ([]intel.KEVEntry, error) {
+		return []intel.KEVEntry{{CVEID: "CVE-2026-0001", DateAdded: "2026-11-01"}}, nil
+	}
+	if _, started, err := srv.syncOneSource(context.Background(), "kev", "manual", "tester"); err != nil || !started {
 		t.Fatalf("first start: %v", err)
 	}
-	// Second start while running must be refused.
-	if _, started, err := srv.syncOneSource(context.Background(), "kev", "manual", "tester"); err == nil || started {
-		t.Fatalf("duplicate sync must be refused: started=%v err=%v", started, err)
+	srv.syncWG.Wait()
+	if _, busy := srv.registry.get("kev"); busy {
+		t.Fatal("completed sync must leave the registry")
 	}
-	waitFor(t, func() bool { return fakes.kevCalls.Load() >= 1 })
-	// After completion a new run is allowed again.
-	waitFor(t, func() bool {
-		_, busy := srv.registry.get("kev")
-		return !busy
-	})
 	if _, started, err := srv.syncOneSource(context.Background(), "kev", "manual", "tester"); err != nil || !started {
 		t.Fatalf("retry after completion: %v", err)
 	}
-	waitFor(t, func() bool { _, busy := srv.registry.get("kev"); return !busy })
+	srv.syncWG.Wait()
 }
 
 func TestIntelSyncEndpoints(t *testing.T) {
 	fakes := &fakeSyncFuncs{}
 	fakes.install(t)
 	srv, _ := newTestServer(t)
+	// Hold the first KEV fetch so the duplicate-start check is deterministic.
+	previousKev := kevFetchFunc
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	kevFetchFunc = func(ctx context.Context) ([]intel.KEVEntry, error) {
+		once.Do(func() { close(started); <-release })
+		return previousKev(ctx)
+	}
+	t.Cleanup(func() { kevFetchFunc = previousKev })
 
 	// Status view.
 	var view intelSyncView
@@ -154,6 +315,7 @@ func TestIntelSyncEndpoints(t *testing.T) {
 	if rec := doJSON(t, srv.Handler(), "POST", "/api/intel/sync/kev", nil, &start); rec.Code != http.StatusAccepted || !start.Accepted {
 		t.Fatalf("start: %d %+v", rec.Code, start)
 	}
+	<-started
 	// Duplicate while running → 409.
 	rec := doJSON(t, srv.Handler(), "POST", "/api/intel/sync/kev", nil, nil)
 	if rec.Code != http.StatusConflict {
@@ -167,9 +329,9 @@ func TestIntelSyncEndpoints(t *testing.T) {
 	if rec := doJSON(t, srv.Handler(), "POST", "/api/intel/sync/epss/cancel", nil, nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("cancel with nothing running must be 404, got %d", rec.Code)
 	}
+	close(release)
+	srv.syncWG.Wait()
 
-	// History reflects the attempt.
-	waitFor(t, func() bool { return fakes.kevCalls.Load() >= 1 })
 	var hist struct {
 		Items []intel.SyncRunRow `json:"items"`
 	}
@@ -184,9 +346,6 @@ func TestIntelSyncEndpoints(t *testing.T) {
 		if row.Status == "ok" {
 			foundOK = true
 		}
-		if row.Actor != "api-token" && row.Actor != "" {
-			// any actor is fine; the trigger must be manual
-		}
 		if row.Trigger != "manual" {
 			t.Fatalf("manual trigger not recorded: %+v", row)
 		}
@@ -194,18 +353,6 @@ func TestIntelSyncEndpoints(t *testing.T) {
 	if !foundOK {
 		t.Fatalf("history has no successful row: %+v", hist.Items)
 	}
-}
-
-func waitFor(t *testing.T, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("condition not met within 10s")
 }
 
 // TestIntelSyncStatusDerivation pins the user-facing lifecycle: a source
@@ -220,11 +367,7 @@ func TestIntelSyncStatusDerivation(t *testing.T) {
 	if _, started, err := srv.syncOneSource(context.Background(), "kev", "manual", "tester"); err != nil || !started {
 		t.Fatalf("kev sync start: %v", err)
 	}
-	waitFor(t, func() bool { return fakes.kevCalls.Load() >= 1 })
-	waitFor(t, func() bool {
-		_, busy := srv.registry.get("kev")
-		return !busy
-	})
+	srv.syncWG.Wait()
 
 	var view intelSyncView
 	if rec := doJSON(t, srv.Handler(), "GET", "/api/intel/sync", nil, &view); rec.Code != http.StatusOK {
@@ -246,4 +389,18 @@ func TestIntelSyncStatusDerivation(t *testing.T) {
 	if view.NeverSynced < 0 || view.UpToDate < 1 {
 		t.Fatalf("counters wrong: up_to_date=%d never=%d", view.UpToDate, view.NeverSynced)
 	}
+}
+
+// waitFor is used by unrelated snapshot tests that wait on a background rebuild
+// without a completion handle.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("condition not met within 10s")
 }

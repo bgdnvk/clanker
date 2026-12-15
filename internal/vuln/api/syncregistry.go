@@ -148,7 +148,9 @@ func (s *Server) syncOneSource(ctx context.Context, source, trigger, actor strin
 		return "", false, err
 	}
 
+	s.syncWG.Add(1)
 	go func() {
+		defer s.syncWG.Done()
 		defer cancel()
 		defer s.registry.finish(source)
 		defer s.invalidateIntelSnapshot()

@@ -92,6 +92,9 @@ type Server struct {
 	// syncMu serialises scheduled and manual intelligence syncs so two runs
 	// never double-spend the NVD rate limit.
 	syncMu sync.Mutex
+	// syncWG tracks sync goroutines so tests can wait for completion
+	// deterministically instead of polling. Production never waits on it.
+	syncWG sync.WaitGroup
 	// registry tracks running intelligence sync jobs for the dashboard.
 	registry *syncRegistry
 	// snapshot caches the filtered intelligence snapshot agents pull.
