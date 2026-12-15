@@ -17,7 +17,7 @@ import (
 // itself reads), and its Version field carries the distribution revision that
 // makes vendor-backport reasoning possible.
 func ParseDpkgStatus(path, ecosystem, vendor string) ([]model.Package, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- package database path is derived from the explicitly requested scan root
 	if err != nil {
 		return nil, fmt.Errorf("open dpkg status: %w", err)
 	}
@@ -150,7 +150,7 @@ func parseRPMOutput(raw, ecosystem, vendor string) []model.Package {
 
 // ParseAPKInstalled parses the Alpine package database.
 func ParseAPKInstalled(path, ecosystem, vendor string) ([]model.Package, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- apk database path is derived from the explicitly requested scan root
 	if err != nil {
 		return nil, fmt.Errorf("open apk db: %w", err)
 	}

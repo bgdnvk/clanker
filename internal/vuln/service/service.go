@@ -72,7 +72,7 @@ func New(exePath, configPath string) *Manager {
 }
 
 func execRunner(ctx context.Context, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- callers pass fixed service-manager commands and arguments; no shell interpolation
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {
@@ -466,11 +466,11 @@ func (m *Manager) installStartupShortcut() error {
 	if path == "" {
 		return errors.New("cannot resolve the Startup folder")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	content := fmt.Sprintf("@echo off\r\nstart \"\" \"%s\" watch --config \"%s\"\r\n", m.ExePath, m.ConfigPath)
-	return os.WriteFile(path, []byte(content), 0o644)
+	return os.WriteFile(path, []byte(content), 0o600)
 }
 
 // shortErr keeps the service detail line readable.

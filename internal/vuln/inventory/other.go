@@ -309,7 +309,7 @@ func collectWinget(ctx context.Context, execFn func(context.Context, string, ...
 	if _, err := execFn(cctx, "winget", "export", "-o", name, "--accept-source-agreements"); err != nil {
 		return nil, false
 	}
-	raw, err := os.ReadFile(name)
+	raw, err := os.ReadFile(name) // #nosec G304 -- name is the temporary export file created by this function
 	if err != nil {
 		return nil, false
 	}

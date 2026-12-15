@@ -201,7 +201,7 @@ func (q *Queue) trim() {
 func (q *Queue) List() ([]Queued, error) {
 	out := []Queued{}
 	for _, item := range q.entries() {
-		raw, err := os.ReadFile(item)
+		raw, err := os.ReadFile(item) // #nosec G304 -- item is a file path inside the agent's own queue directory
 		if err != nil {
 			return nil, fmt.Errorf("read queued delivery: %w", err)
 		}

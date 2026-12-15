@@ -58,7 +58,7 @@ func ParseFile(path string) (Document, error) {
 	if st.Size() > MaxDocumentBytes {
 		return Document{}, fmt.Errorf("%s is larger than %d bytes", path, int64(MaxDocumentBytes))
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- manifest/SBOM path is explicitly supplied by the operator
 	if err != nil {
 		return Document{}, err
 	}

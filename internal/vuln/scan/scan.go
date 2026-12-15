@@ -584,7 +584,7 @@ func writeReport(opts Options, rep model.Report) (string, error) {
 	if out == "-" {
 		return "stdout", report.Render(opts.Stdout, rep, opts.Format)
 	}
-	f, err := os.OpenFile(out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- output path is the operator-requested report destination
 	if err != nil {
 		return "", fmt.Errorf("write report: %w", err)
 	}

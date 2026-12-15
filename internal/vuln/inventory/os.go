@@ -58,7 +58,7 @@ func DetectAsset(ctx context.Context, opts Options) (model.Asset, []string) {
 			warnings = append(warnings, "no os-release found; distribution-specific advisories cannot be selected")
 		}
 		// Kernel from /proc (no uname syscall import needed, keeps this portable).
-		if b, err := os.ReadFile(filepath.Join(root, "proc/sys/kernel/osrelease")); err == nil {
+		if b, err := os.ReadFile(filepath.Join(root, "proc/sys/kernel/osrelease")); err == nil { // #nosec G304 -- root is the explicitly requested scan root
 			info.Kernel = strings.TrimSpace(string(b))
 		}
 	}
@@ -119,7 +119,7 @@ func EcosystemFromFields(fields map[string]string) string {
 
 // ParseOSReleaseFieldsPath is kept for callers with a file path.
 func parseOSRelease(path string) (map[string]string, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- os-release path is derived from the explicitly requested scan root
 	if err != nil {
 		return nil, err
 	}

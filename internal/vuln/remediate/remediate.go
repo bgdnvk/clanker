@@ -120,29 +120,29 @@ type Ownership struct {
 
 // Item is one remediation work item.
 type Item struct {
-	ID               string     `json:"id"`
-	Asset            string     `json:"asset"`
-	FindingKey       string     `json:"finding_key"`
-	VulnerabilityID  string     `json:"vulnerability_id"`
-	Product          string     `json:"product"`
-	InstalledVersion string     `json:"installed_version"`
-	Ecosystem        string     `json:"ecosystem"`
-	Severity         string     `json:"severity"`
-	Category         string     `json:"category"`
+	ID               string `json:"id"`
+	Asset            string `json:"asset"`
+	FindingKey       string `json:"finding_key"`
+	VulnerabilityID  string `json:"vulnerability_id"`
+	Product          string `json:"product"`
+	InstalledVersion string `json:"installed_version"`
+	Ecosystem        string `json:"ecosystem"`
+	Severity         string `json:"severity"`
+	Category         string `json:"category"`
 	// EvidenceScope names the evidence category (packages, applications,
 	// windows_updates, network) that must be complete to verify this item.
 	// Empty on items created before scoped completeness; derive from
 	// Ecosystem and Category in that case.
-	EvidenceScope string `json:"evidence_scope,omitempty"`
-	Team             string     `json:"team,omitempty"`
-	Owner            string     `json:"owner,omitempty"`
-	State            State      `json:"state"`
-	Priority         string     `json:"priority"`
-	DueAt            *time.Time `json:"due_at,omitempty"`
-	FixedVersion     string     `json:"fixed_version,omitempty"`
-	Remediation      string     `json:"remediation,omitempty"`
-	Evidence         string     `json:"evidence,omitempty"`
-	ReportID         string     `json:"report_id,omitempty"`
+	EvidenceScope string     `json:"evidence_scope,omitempty"`
+	Team          string     `json:"team,omitempty"`
+	Owner         string     `json:"owner,omitempty"`
+	State         State      `json:"state"`
+	Priority      string     `json:"priority"`
+	DueAt         *time.Time `json:"due_at,omitempty"`
+	FixedVersion  string     `json:"fixed_version,omitempty"`
+	Remediation   string     `json:"remediation,omitempty"`
+	Evidence      string     `json:"evidence,omitempty"`
+	ReportID      string     `json:"report_id,omitempty"`
 	// VerifiedReport is the assessment whose absence of this finding resolved the item.
 	// It is the receipt: without one, "resolved" is only an assertion.
 	VerifiedReport string `json:"verified_report_id,omitempty"`

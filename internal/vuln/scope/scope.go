@@ -35,7 +35,7 @@ type File struct {
 
 // Load parses and validates a scope file.
 func Load(path string) (model.Scope, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- scope file path is supplied by the operator on the command line
 	if err != nil {
 		return model.Scope{}, fmt.Errorf("read scope: %w", err)
 	}

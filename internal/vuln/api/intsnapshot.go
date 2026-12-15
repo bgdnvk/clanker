@@ -95,7 +95,7 @@ func (s *Server) handleIntelSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "snapshot_building", "the snapshot is being built right now; retry in a minute: "+err.Error())
 		return
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- path is an internal snapshot file under the configured cache directory
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "snapshot_error", err.Error())
 		return
@@ -332,7 +332,7 @@ func (s *Server) runSnapshotBuildProcess(dst string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), snapshotBuildDeadline)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, os.Args[1:]...)
+	cmd := exec.CommandContext(ctx, exe, os.Args[1:]...) // #nosec G204,G702 -- re-executes this binary with its own argument vector; no shell and no untrusted path
 	cmd.Env = append(os.Environ(), buildSnapshotEnvVar+"="+dst)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -360,8 +360,8 @@ func BuildSnapshotCLI(srcPath, dstPath string) error {
 func (s *Server) adoptSnapshot() {
 	dir := filepath.Dir(s.opts.CachePath)
 	final := filepath.Join(dir, snapshotFileName)
-	sumBytes, err1 := os.ReadFile(final + ".sha256")
-	atBytes, err2 := os.ReadFile(final + ".builtat")
+	sumBytes, err1 := os.ReadFile(final + ".sha256") // #nosec G304 -- internal snapshot metadata file beside the cache database
+	atBytes, err2 := os.ReadFile(final + ".builtat") // #nosec G304 -- internal snapshot metadata file beside the cache database
 	if err1 != nil || err2 != nil || len(strings.TrimSpace(string(sumBytes))) != sha256.Size*2 {
 		return
 	}
@@ -474,7 +474,7 @@ func buildSnapshot(ctx context.Context, src *sql.DB, srcPath, dstPath string) er
 }
 
 func sha256File(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- path is the internal snapshot file passed by sha256File caller
 	if err != nil {
 		return "", err
 	}

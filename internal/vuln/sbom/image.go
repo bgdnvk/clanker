@@ -46,7 +46,7 @@ func (o *ImageOptions) normalize() {
 	}
 	if o.DockerSave == nil {
 		o.DockerSave = func(ctx context.Context, ref string) (io.ReadCloser, error) {
-			cmd := exec.CommandContext(ctx, o.DockerPath, "save", ref)
+			cmd := exec.CommandContext(ctx, o.DockerPath, "save", ref) // #nosec G204 -- docker CLI invoked directly with an argument array; no shell
 			// Keep docker's stderr out of the stream; surface it on failure.
 			var stderr strings.Builder
 			cmd.Stderr = &stderr
@@ -295,7 +295,7 @@ func ImageInspectSize(ctx context.Context, dockerPath, ref string) (int64, error
 	if dockerPath == "" {
 		dockerPath = "docker"
 	}
-	out, err := exec.CommandContext(ctx, dockerPath, "image", "inspect", "--format", "{{.Size}}", ref).Output()
+	out, err := exec.CommandContext(ctx, dockerPath, "image", "inspect", "--format", "{{.Size}}", ref).Output() // #nosec G204 -- docker CLI invoked directly with an argument array; no shell
 	if err != nil {
 		return 0, fmt.Errorf("docker image inspect %s: %w", ref, err)
 	}

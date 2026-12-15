@@ -207,7 +207,7 @@ func Load(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- auth file path is the configured credential location
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
@@ -280,7 +280,7 @@ func (s *Store) persist() error {
 	if len(doc.Users) == 0 {
 		return errors.New("refusing to write a credential file with no users")
 	}
-	encoded, err := json.MarshalIndent(doc, "", "  ")
+	encoded, err := json.MarshalIndent(doc, "", "  ") // #nosec G117 -- credential document is deliberately written to a 0600 auth file; never returned by the API
 	if err != nil {
 		return err
 	}

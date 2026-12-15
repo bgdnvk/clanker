@@ -204,7 +204,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time) {
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- HttpOnly and SameSite are set; Secure follows direct TLS or trusted proxy header
 		Name:     sessionCookieName,
 		Value:    value,
 		Path:     "/",
@@ -217,7 +217,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, value 
 }
 
 func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- HttpOnly and SameSite are set; Secure follows direct TLS or trusted proxy header
 		Name:     sessionCookieName,
 		Value:    "",
 		Path:     "/",

@@ -574,7 +574,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if st, err := os.Stat(full); err == nil && !st.IsDir() {
+	if st, err := os.Stat(full); err == nil && !st.IsDir() { // #nosec G703 -- full is cleaned and verified inside WebDir by the prefix guard above
 		// Hashed assets are immutable; the shell must be revalidated so a rebuilt
 		// interface is picked up without a hard refresh.
 		if strings.HasPrefix(r.URL.Path, "/assets/") {
@@ -582,7 +582,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
-		http.ServeFile(w, r, full)
+		http.ServeFile(w, r, full) // #nosec G703 -- full is cleaned and verified inside WebDir by the prefix guard above
 		return
 	}
 	index := filepath.Join(s.opts.WebDir, "index.html")

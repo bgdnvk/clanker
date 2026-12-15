@@ -13,7 +13,7 @@ import (
 // Windows install path compiled or tested on another platform still detaches rather than
 // leaving a child attached to the installer. There is no console window to suppress here.
 func startWatcherDetached(exePath, configPath string) error {
-	cmd := exec.Command(exePath, "watch", "--config", configPath)
+	cmd := exec.Command(exePath, "watch", "--config", configPath) // #nosec G204 -- exePath is the installed agent binary; arguments are fixed
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err

@@ -896,13 +896,13 @@ func (s *Server) handleAgentArtifactDownload(w http.ResponseWriter, r *http.Requ
 	upstream := fmt.Sprintf("%s/download/%s/%s", base, version, asset)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream, nil) // #nosec G704 -- upstream origin is the operator-configured ReleaseBase; path components are bounded by releaseArtifactName
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "mirror_error", err.Error())
 		return
 	}
 	req.Header.Set("User-Agent", "clanker-guard-server/artifact-mirror")
-	res, err := http.DefaultClient.Do(req)
+	res, err := http.DefaultClient.Do(req) // #nosec G704 -- request URL is fixed by the configured release origin and validated path components
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "mirror_error", "could not reach the release origin: "+err.Error())
 		return

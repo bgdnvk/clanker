@@ -49,7 +49,7 @@ func DefaultConfigPath() string {
 // configured", and the UI has to be able to say that.
 func Load(path string) (Settings, error) {
 	var s Settings
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- operator-configured GitLab credential file path
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return s, nil
@@ -76,7 +76,7 @@ func Save(path string, s Settings) error {
 	}
 	tmp := path + ".tmp"
 	// Create with the final mode directly, so the token is never briefly world-readable.
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- temp file beside the operator-configured GitLab credential path
 	if err != nil {
 		return err
 	}

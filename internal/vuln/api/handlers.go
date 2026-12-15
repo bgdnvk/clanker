@@ -479,7 +479,7 @@ func (s *Server) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
 		"coverage":           hv.Coverage,
 		"complete":           hv.Complete, "incomplete_reasons": hv.IncompleteReasons,
 		"evidence_completeness": hv.EvidenceCompleteness,
-		"skipped": skipped,
+		"skipped":               skipped,
 		// Findings deliberately not listed because the OS package manager owns the package.
 		"suppressed": suppressedList(hv.Suppressed),
 		"errors":     errorsList,
@@ -1036,7 +1036,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(payload)
+	_, _ = w.Write(payload) // #nosec G705 -- stored report JSON served with application/json content type, never rendered as HTML
 }
 
 func (s *Server) handleReportExport(w http.ResponseWriter, r *http.Request) {
@@ -1249,10 +1249,10 @@ func (s *Server) handleFeedUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.jobs.register(id, cancel)
-	go func() {
+	go func() { // #nosec G118 -- detached feed job must outlive the request; tracked and cancelled via the jobs registry
 		defer cancel()
 		defer s.jobs.forget(id)
-		bg := context.Background()
+		bg := context.Background() // #nosec G118 -- detached feed job outlives the request; it is tracked and cancelled through the jobs registry
 		// Each source runs through the registry (duplicate prevention,
 		// progress reporting, history). Sequential: the NVD rate limit is
 		// shared and a KEV failure must not block the rest.

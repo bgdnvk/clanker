@@ -352,18 +352,18 @@ type ScanMetadata struct {
 	// they fall back to Complete and stay conservative.
 	EvidenceCompleteness map[string]ScopeCompleteness `json:"evidence_completeness,omitempty"`
 	ToolVersion          string                       `json:"tool_version"`
-	StartedAt         time.Time      `json:"started_at"`
-	FinishedAt        *time.Time     `json:"finished_at,omitempty"`
-	Mode              string         `json:"mode"` // local | network | sbom
-	Host              string         `json:"host"`
-	Offline           bool           `json:"offline"`
-	FeedFreshness     []FeedState    `json:"feed_freshness,omitempty"`
-	Permissions       string         `json:"permissions,omitempty"`
-	Errors            []string       `json:"errors,omitempty"`
-	SkippedChecks     []SkippedCheck `json:"skipped_checks,omitempty"`
-	Coverage          Coverage       `json:"coverage"`
-	Scope             *Scope         `json:"scope,omitempty"`
-	Policy            Policy         `json:"policy"`
+	StartedAt            time.Time                    `json:"started_at"`
+	FinishedAt           *time.Time                   `json:"finished_at,omitempty"`
+	Mode                 string                       `json:"mode"` // local | network | sbom
+	Host                 string                       `json:"host"`
+	Offline              bool                         `json:"offline"`
+	FeedFreshness        []FeedState                  `json:"feed_freshness,omitempty"`
+	Permissions          string                       `json:"permissions,omitempty"`
+	Errors               []string                     `json:"errors,omitempty"`
+	SkippedChecks        []SkippedCheck               `json:"skipped_checks,omitempty"`
+	Coverage             Coverage                     `json:"coverage"`
+	Scope                *Scope                       `json:"scope,omitempty"`
+	Policy               Policy                       `json:"policy"`
 	// DetectionPolicy lists non-default detection decisions that shaped the
 	// findings, so a report explains itself without external context.
 	DetectionPolicy []string `json:"detection_policy,omitempty"`
@@ -492,8 +492,8 @@ type RunRecord struct {
 	// completeness was added have no map and stay conservative in deltas.
 	FindingScopes map[string]string `json:"finding_scopes,omitempty"`
 	FindingCount  int               `json:"finding_count"`
-	Actionable        int       `json:"actionable"`
-	KEVCount          int       `json:"kev_count"`
+	Actionable    int               `json:"actionable"`
+	KEVCount      int               `json:"kev_count"`
 }
 
 // ----------------------------------------------------------------- identity ---

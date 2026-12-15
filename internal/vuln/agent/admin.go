@@ -95,7 +95,7 @@ func AppendLog(format string, args ...any) {
 	if st, err := os.Stat(path); err == nil && st.Size() > 256<<10 {
 		_ = os.Rename(path, path+".1")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- path is the agent's own log file
 	if err != nil {
 		return
 	}

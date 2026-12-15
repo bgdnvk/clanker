@@ -126,7 +126,7 @@ func LoadConfig(path string) (Config, error) {
 	if path == "" {
 		path = ConfigPath()
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- path is the operator-configured agent enrollment file
 	if errors.Is(err, os.ErrNotExist) {
 		return Config{}, ErrNotEnrolled
 	}

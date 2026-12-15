@@ -482,7 +482,7 @@ func observeTLS(ctx context.Context, opts Options, addr string, port int) (*TLSO
 	conn, err := tls.DialWithDialer(d, "tcp", net.JoinHostPort(addr, strconv.Itoa(port)), &tls.Config{
 		// Verification is not the point here: we record the certificate the
 		// service presents, and report verification problems as findings.
-		InsecureSkipVerify: true, //nolint:gosec // observation only
+		InsecureSkipVerify: true, // #nosec G402 -- observation-only TLS probe records the presented certificate and reports validity as a finding
 		MinVersion:         tls.VersionTLS10,
 	})
 	if err != nil {
@@ -534,7 +534,7 @@ func observeHTTP(ctx context.Context, opts Options, scheme, addr string, port in
 	client := &http.Client{
 		Timeout: opts.HTTPTimeout,
 		Transport: &http.Transport{
-			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // observation only
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- observation-only HTTP probe records the presented certificate; validity is reported as a finding
 			DisableKeepAlives: true,
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {

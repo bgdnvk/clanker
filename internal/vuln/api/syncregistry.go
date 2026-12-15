@@ -149,7 +149,7 @@ func (s *Server) syncOneSource(ctx context.Context, source, trigger, actor strin
 	}
 
 	s.syncWG.Add(1)
-	go func() {
+	go func() { // #nosec G118 -- sync job must outlive the HTTP request; it is cancellable through the registry and its own job context
 		defer s.syncWG.Done()
 		defer cancel()
 		defer s.registry.finish(source)

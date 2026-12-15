@@ -180,7 +180,7 @@ func (s *Store) ListAudit(ctx context.Context, limit int, action, actor string) 
 		args = append(args, actor)
 	}
 	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
+		q += " WHERE " + strings.Join(where, " AND ") // #nosec G202 -- only fixed SQL fragments are concatenated; filter values are parameterized
 	}
 	q += " ORDER BY seq DESC LIMIT ?"
 	args = append(args, limit)
