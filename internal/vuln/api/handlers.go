@@ -1412,9 +1412,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"session_ttl": s.opts.SessionTTL.String(),
 			"auth_file":   s.authFilePath(),
 		},
-		"capabilities": map[string]bool{
-			"local_scan": true, "network_scan": false, "sbom_scan": false, "llm": false,
-		},
+		"capabilities": s.capabilities(),
 	})
 }
 

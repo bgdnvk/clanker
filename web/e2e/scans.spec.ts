@@ -9,11 +9,22 @@ async function jobs(page: Page): Promise<Job[]> {
 }
 
 test.describe("scan workflow", () => {
-  test("offers all four assessment types", async ({ page }) => {
+  test("offers the assessment types advertised by the API", async ({ page }) => {
+    const settings = await apiGet<{ capabilities: Record<string, boolean> }>(page, "/api/settings");
     await page.goto("/scans/new");
     await expect(page.getByRole("heading", { name: /New scan/i })).toBeVisible();
-    for (const label of [/Local System/i, /Network Assessment/i, /Software \/ Container/i, /Endpoint Scan/i]) {
-      await expect(page.getByRole("button", { name: label })).toBeVisible();
+    const types: Array<[RegExp, string]> = [
+      [/Local System/i, "local_scan"],
+      [/Network Assessment/i, "network_scan"],
+      [/Software \/ Container/i, "sbom_scan"],
+      [/Endpoint Scan/i, "agent_push"],
+    ];
+    for (const [label, capability] of types) {
+      if (settings.capabilities[capability]) {
+        await expect(page.getByRole("button", { name: label })).toBeVisible();
+      } else {
+        await expect(page.getByRole("button", { name: label })).toHaveCount(0);
+      }
     }
     await page.getByRole("button", { name: /Local System/i }).click();
     await expect(page.getByRole("button", { name: /^Continue$/ })).toBeEnabled();

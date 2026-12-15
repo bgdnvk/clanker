@@ -516,21 +516,38 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// buildCapabilities is the single authoritative list of what this build
+// implements. Values describe build capability, not per-request configuration:
+// whether a feature is configured or enabled (release base, token, AI provider)
+// is reported separately in /api/settings and the release block of /api/meta.
+// Every endpoint that advertises capabilities must read from here so the
+// Settings page and the New Scan interface cannot disagree.
+var buildCapabilities = map[string]bool{
+	"local_scan":   true,
+	"network_scan": true,
+	"sbom_scan":    true,
+	"llm":          false,
+	"agent_push":   true,
+}
+
+// capabilities returns a copy so callers cannot mutate the authoritative map.
+func (s *Server) capabilities() map[string]bool {
+	out := make(map[string]bool, len(buildCapabilities))
+	for name, available := range buildCapabilities {
+		out[name] = available
+	}
+	return out
+}
+
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	// Capabilities are advertised honestly so the UI can disable what this build
 	// does not implement instead of pretending it works.
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tool":    "clanker-guard",
-		"version": s.opts.ToolVersion,
-		"cache":   s.opts.CachePath,
-		"web_dir": s.opts.WebDir,
-		"capabilities": map[string]bool{
-			"local_scan":   true,
-			"network_scan": true,
-			"sbom_scan":    true,
-			"llm":          false,
-			"agent_push":   true,
-		},
+		"tool":         "clanker-guard",
+		"version":      s.opts.ToolVersion,
+		"cache":        s.opts.CachePath,
+		"web_dir":      s.opts.WebDir,
+		"capabilities": s.capabilities(),
 		"release": map[string]any{
 			"published": s.opts.ReleaseBase != "",
 			"base_url":  s.opts.ReleaseBase,

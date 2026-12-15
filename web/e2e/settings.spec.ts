@@ -1,7 +1,13 @@
 import { test, expect } from "@playwright/test";
 import { apiGet, trackIssues, expectNoIssues } from "./helpers";
 
-type Settings = { policy: { fail_on: string; fail_on_kev: boolean }; offline_default: boolean; cache_path: string; token_required: boolean };
+type Settings = {
+  policy: { fail_on: string; fail_on_kev: boolean };
+  offline_default: boolean;
+  cache_path: string;
+  token_required: boolean;
+  capabilities: Record<string, boolean>;
+};
 type Agents = {
   install: { published: boolean; commands?: Record<string, string>; build_steps?: string[] };
   endpoints: unknown[];
@@ -110,8 +116,15 @@ test.describe("settings", () => {
     await page.goto("/settings?tab=access");
     await expect(page.getByText(api.cache_path)).toBeVisible();
     await expect(page.getByText(api.token_required ? /token required/i : /loopback only/i)).toBeVisible();
-    await expect(page.getByText(/network_scan/)).toBeVisible();
-    await expect(page.getByText(/not in this build/).first()).toBeVisible();
+    // The displayed values must match the API, not merely show the capability names.
+    for (const [name, available] of Object.entries(api.capabilities)) {
+      const row = page.locator("li", { hasText: name });
+      await expect(row).toBeVisible();
+      await expect(row.getByText(available ? "available" : "not in this build", { exact: true })).toBeVisible();
+    }
+    await expect(page.locator("li", { hasText: "network_scan" }).getByText("available", { exact: true })).toBeVisible();
+    await expect(page.locator("li", { hasText: "agent_push" }).getByText("available", { exact: true })).toBeVisible();
+    await expect(page.locator("li", { hasText: "llm" }).getByText("not in this build", { exact: true })).toBeVisible();
   });
 
   test("unknown tab value falls back to general settings", async ({ page }) => {

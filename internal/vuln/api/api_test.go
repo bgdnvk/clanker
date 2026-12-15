@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,6 +151,56 @@ func TestMetaAdvertisesCapabilitiesHonestly(t *testing.T) {
 	}
 	if meta.Release.Published {
 		t.Fatal("no release base configured: published must be false so the UI never shows fake commands")
+	}
+}
+
+func TestCapabilitiesConsistentAcrossMetaAndSettings(t *testing.T) {
+	srv, _ := newTestServer(t)
+	read := func(path string) map[string]bool {
+		t.Helper()
+		var body struct {
+			Capabilities map[string]bool `json:"capabilities"`
+		}
+		if rec := doJSON(t, srv.Handler(), "GET", path, nil, &body); rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if len(body.Capabilities) == 0 {
+			t.Fatalf("GET %s returned no capabilities", path)
+		}
+		return body.Capabilities
+	}
+
+	want := map[string]bool{
+		"local_scan":   true,
+		"network_scan": true,
+		"sbom_scan":    true,
+		"llm":          false,
+		"agent_push":   true,
+	}
+	meta := read("/api/meta")
+	settings := read("/api/settings")
+	if !maps.Equal(meta, want) {
+		t.Fatalf("/api/meta capabilities = %v, want %v", meta, want)
+	}
+	if !maps.Equal(settings, want) {
+		t.Fatalf("/api/settings capabilities = %v, want %v", settings, want)
+	}
+	for _, key := range []string{"network_scan", "sbom_scan", "agent_push"} {
+		if !settings[key] {
+			t.Fatalf("/api/settings must report implemented capability %s as available: %v", key, settings)
+		}
+	}
+	if settings["llm"] {
+		t.Fatal("unimplemented capability llm must remain false in both endpoints")
+	}
+
+	// Configuration is reported separately and must not alter build capability
+	// claims: setting a release base makes artifacts visible, not scans available.
+	srv.opts.ReleaseBase = "https://example.invalid/releases/download/v1"
+	metaConfigured := read("/api/meta")
+	settingsConfigured := read("/api/settings")
+	if !maps.Equal(metaConfigured, want) || !maps.Equal(settingsConfigured, want) {
+		t.Fatalf("configuration changed capability claims: meta=%v settings=%v", metaConfigured, settingsConfigured)
 	}
 }
 
