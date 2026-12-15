@@ -76,17 +76,18 @@ type dataset struct {
 }
 
 type hostView struct {
-	Complete          *bool
-	IncompleteReasons []string
-	Host              string
-	Asset             assetInfo
-	ReportID          string
-	FinishedAt        time.Time
-	StartedAt         time.Time
-	Findings          []vulnRow
-	Packages          []packageRow
-	Coverage          coverageView
-	Skipped           []skippedRow
+	Complete             *bool
+	IncompleteReasons    []string
+	EvidenceCompleteness map[string]model.ScopeCompleteness
+	Host                 string
+	Asset                assetInfo
+	ReportID             string
+	FinishedAt           time.Time
+	StartedAt            time.Time
+	Findings             []vulnRow
+	Packages             []packageRow
+	Coverage             coverageView
+	Skipped              []skippedRow
 	// Suppressed explains findings deliberately not shown (OS-owned Python duplicates).
 	Suppressed  []string
 	Errors      []string
@@ -300,15 +301,16 @@ func (s *Server) buildDataset(ctx context.Context) (*dataset, error) {
 		}
 		hv := &hostView{
 			Complete: run.Complete, IncompleteReasons: run.IncompleteReasons,
-			Host:        rep.Metadata.Host,
-			ReportID:    rep.ReportID,
-			StartedAt:   rep.Metadata.StartedAt,
-			Offline:     rep.Metadata.Offline,
-			ToolVersion: rep.Metadata.ToolVersion,
-			Mode:        rep.Metadata.Mode,
-			Feeds:       feeds,
-			Policy:      policyView{FailOn: rep.Metadata.Policy.FailOnSeverity, FailOnKEV: rep.Metadata.Policy.FailOnKEV},
-			Errors:      rep.Metadata.Errors,
+			EvidenceCompleteness: rep.Metadata.EvidenceCompleteness,
+			Host:                 rep.Metadata.Host,
+			ReportID:             rep.ReportID,
+			StartedAt:            rep.Metadata.StartedAt,
+			Offline:              rep.Metadata.Offline,
+			ToolVersion:          rep.Metadata.ToolVersion,
+			Mode:                 rep.Metadata.Mode,
+			Feeds:                feeds,
+			Policy:               policyView{FailOn: rep.Metadata.Policy.FailOnSeverity, FailOnKEV: rep.Metadata.Policy.FailOnKEV},
+			Errors:               rep.Metadata.Errors,
 			Asset: assetInfo{
 				Hostname: rep.Inventory.Asset.Hostname, OS: rep.Inventory.Asset.OS,
 				OSVersion: rep.Inventory.Asset.OSVersion, OSCodename: rep.Inventory.Asset.OSCodename,
@@ -326,15 +328,28 @@ func (s *Server) buildDataset(ctx context.Context) (*dataset, error) {
 				Apps:              rep.Metadata.Coverage.Apps,
 			},
 		}
-		if rep.Metadata.Complete == nil || !*rep.Metadata.Complete || len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 {
+		declared := model.ScanMetadata{
+			Complete:             rep.Metadata.Complete,
+			IncompleteReasons:    rep.Metadata.IncompleteReasons,
+			Errors:               rep.Metadata.Errors,
+			EvidenceCompleteness: rep.Metadata.EvidenceCompleteness,
+		}
+		if rep.Metadata.Complete == nil || !*rep.Metadata.Complete || len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 || !declared.AllScopesComplete() {
 			hv.Complete = rep.Metadata.Complete
-			if len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 {
+			if len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 || !declared.AllScopesComplete() {
 				v := false
 				hv.Complete = &v
 			}
 		}
 		if len(hv.IncompleteReasons) == 0 {
 			hv.IncompleteReasons = rep.Metadata.IncompleteReasons
+			if len(hv.IncompleteReasons) == 0 {
+				for _, scope := range model.OrderedScopes() {
+					if rec, ok := rep.Metadata.EvidenceCompleteness[string(scope)]; ok && !rec.Complete {
+						hv.IncompleteReasons = append(hv.IncompleteReasons, rec.Reasons...)
+					}
+				}
+			}
 		}
 		if hv.ReportID == "" {
 			hv.ReportID = run.ID
@@ -468,16 +483,17 @@ type reportDoc struct {
 	SchemaVersion string `json:"schema_version"`
 	ReportID      string `json:"report_id"`
 	Metadata      struct {
-		Complete          *bool      `json:"complete"`
-		IncompleteReasons []string   `json:"incomplete_reasons"`
-		ToolVersion       string     `json:"tool_version"`
-		StartedAt         time.Time  `json:"started_at"`
-		FinishedAt        *time.Time `json:"finished_at"`
-		Mode              string     `json:"mode"`
-		Host              string     `json:"host"`
-		Offline           bool       `json:"offline"`
-		Errors            []string   `json:"errors"`
-		SkippedChecks     []struct {
+		Complete             *bool                              `json:"complete"`
+		IncompleteReasons    []string                           `json:"incomplete_reasons"`
+		EvidenceCompleteness map[string]model.ScopeCompleteness `json:"evidence_completeness"`
+		ToolVersion          string                             `json:"tool_version"`
+		StartedAt            time.Time                          `json:"started_at"`
+		FinishedAt           *time.Time                         `json:"finished_at"`
+		Mode                 string                             `json:"mode"`
+		Host                 string                             `json:"host"`
+		Offline              bool                               `json:"offline"`
+		Errors               []string                           `json:"errors"`
+		SkippedChecks        []struct {
 			Check  string `json:"check"`
 			Reason string `json:"reason"`
 		} `json:"skipped_checks"`

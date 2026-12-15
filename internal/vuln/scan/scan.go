@@ -232,28 +232,77 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 	// Windows coverage notes are not errors. An error marks the whole assessment as incomplete,
 	// which is wrong for a host whose update service answered and found nothing to install.
 	var winNotes, winLimitations []string
+	var windowsErrors []string
+	var windowsWUAReason string
 	if in.Inventory.Windows != nil {
-		ensureWindowsAdvisories(ctx, store, opts, &in)
+		windowsErrors = append(windowsErrors, ensureWindowsAdvisories(ctx, store, opts, &in)...)
 		win := &assess.WindowsAssessor{DB: store.DB(), Now: opts.Now}
 		winRes, winErr := win.Assess(ctx, in.Inventory, in.Inventory.Asset.Hostname)
 		if winErr != nil {
-			res.Stats.Errors = append(res.Stats.Errors, "windows assessment: "+winErr.Error())
+			windowsErrors = append(windowsErrors, "windows assessment: "+winErr.Error())
 		} else {
 			res.Findings = append(res.Findings, winRes.Findings...)
 			winNotes = append(winNotes, winRes.Notes...)
 			winLimitations = append(winLimitations, winRes.Limitations...)
+		}
+		if ws := in.Inventory.Windows; ws != nil && !strings.EqualFold(strings.TrimSpace(ws.WUAStatus), "ok") {
+			windowsWUAReason = "the Windows Update Agent did not run, so missing security updates were not assessed"
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, fmt.Errorf("assessment cancelled: %w", err)
 	}
 
+	// Completeness is tracked per evidence scope. A failed Windows update
+	// check must not block conclusions supported by complete application or
+	// package evidence, and vice versa. The overall verdict stays the
+	// conjunction so existing consumers remain conservative.
+	defaultScope := model.EvidenceScopePackages
+	if in.Mode == "network" {
+		defaultScope = model.EvidenceScopeNetwork
+	}
+	presentScopes := map[model.EvidenceScope]bool{defaultScope: true}
+	scopeReasons := map[model.EvidenceScope][]string{}
+	markedIncomplete := map[model.EvidenceScope]bool{}
+	addScopeError := func(scope model.EvidenceScope, msg string) {
+		if strings.TrimSpace(msg) == "" {
+			return
+		}
+		scopeReasons[scope] = append(scopeReasons[scope], "error: "+msg)
+	}
+	markIncomplete := func(scope model.EvidenceScope) {
+		if !markedIncomplete[scope] {
+			markedIncomplete[scope] = true
+			scopeReasons[scope] = append(scopeReasons[scope], "the assessment pipeline reported an incomplete run")
+		}
+	}
+
 	errors := append([]string{}, in.ExtraErrors...)
 	errors = append(errors, res.Stats.Errors...)
-	incomplete := in.Incomplete
+	errors = append(errors, windowsErrors...)
+	if in.Incomplete {
+		markIncomplete(defaultScope)
+	}
+	for _, e := range in.ExtraErrors {
+		addScopeError(defaultScope, e)
+	}
+	for _, e := range res.Stats.Errors {
+		addScopeError(defaultScope, e)
+	}
+	for _, e := range windowsErrors {
+		addScopeError(model.EvidenceScopeWindowsUpdates, e)
+	}
+	if windowsWUAReason != "" {
+		presentScopes[model.EvidenceScopeWindowsUpdates] = true
+		scopeReasons[model.EvidenceScopeWindowsUpdates] = append(scopeReasons[model.EvidenceScopeWindowsUpdates], windowsWUAReason)
+	}
+	if in.Inventory.Windows != nil {
+		presentScopes[model.EvidenceScopeWindowsUpdates] = true
+	}
 	if assessErr != nil {
 		errors = append(errors, "assessment failed: "+assessErr.Error())
-		incomplete = true
+		markIncomplete(defaultScope)
+		addScopeError(defaultScope, "assessment failed: "+assessErr.Error())
 	}
 	if opts.Offline && in.Mode != "network" {
 		// NVD application data cannot substitute for missing package advisories.
@@ -261,7 +310,8 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 			_ = nvd.EnsureSchema(store.DB())
 			if nvdCount, _ := nvd.NewStore(store.DB()).CVECount(ctx, true); nvdCount == 0 || res.Stats.PackagesConsidered > 0 {
 				errors = append(errors, "offline mode with an empty advisory cache: run `clanker vuln feeds update` while online")
-				incomplete = true
+				markIncomplete(defaultScope)
+				addScopeError(defaultScope, "offline mode with an empty advisory cache: run `clanker vuln feeds update` while online")
 			}
 		}
 	}
@@ -273,17 +323,31 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 	// an unevaluated application is never mistaken for a clean one.
 	var appCoverage *model.AppCoverage
 	if appsAssessor := (apps.Assessor{DB: store.DB(), Now: opts.Now}); appsAssessor.Applicable(in.Inventory) {
+		presentScopes[model.EvidenceScopeApplications] = true
 		appRes, appErr := appsAssessor.Assess(ctx, in.Inventory)
 		if appErr != nil {
 			errors = append(errors, "application assessment: "+appErr.Error())
-			incomplete = true
+			markIncomplete(model.EvidenceScopeApplications)
+			addScopeError(model.EvidenceScopeApplications, "application assessment: "+appErr.Error())
 		} else {
 			res.Findings = append(res.Findings, appRes.Findings...)
 			appCoverage = &appRes.Coverage
 			winLimitations = append(winLimitations, appRes.Limitations...)
 			winNotes = append(winNotes, appRes.Notes...)
 			errors = append(errors, appRes.Errors...)
+			for _, e := range appRes.Errors {
+				addScopeError(model.EvidenceScopeApplications, e)
+			}
 		}
+	}
+
+	scopes := make(map[string]model.ScopeCompleteness)
+	for _, scope := range model.OrderedScopes() {
+		if !presentScopes[scope] {
+			continue
+		}
+		reasons := append([]string(nil), scopeReasons[scope]...)
+		scopes[string(scope)] = model.ScopeCompleteness{Complete: len(reasons) == 0, Reasons: reasons}
 	}
 
 	findings := res.Findings
@@ -331,24 +395,26 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 	}
 
 	rep := report.Build(report.BuildOptions{
-		ToolVersion:     opts.ToolVersion,
-		Mode:            in.Mode,
-		Inventory:       in.Inventory,
-		Findings:        findings,
-		Started:         started,
-		Finished:        opts.Now(),
-		Offline:         opts.Offline,
-		FeedStates:      feedStates,
-		Errors:          errors,
-		Policy:          opts.Policy,
-		Coverage:        coverage,
-		Previous:        previous,
-		Scope:           in.Scope,
-		DetectionPolicy: policyNotesFor(engine.PolicyNotes(), ruleID),
+		ToolVersion:          opts.ToolVersion,
+		Mode:                 in.Mode,
+		Inventory:            in.Inventory,
+		Findings:             findings,
+		Started:              started,
+		Finished:             opts.Now(),
+		Offline:              opts.Offline,
+		FeedStates:           feedStates,
+		Errors:               errors,
+		Policy:               opts.Policy,
+		Coverage:             coverage,
+		Previous:             previous,
+		Scope:                in.Scope,
+		DetectionPolicy:      policyNotesFor(engine.PolicyNotes(), ruleID),
+		EvidenceCompleteness: scopes,
 	})
-	complete, reasons := completenessOf(incomplete, errors, in.Inventory.Windows)
-	applyCompleteness(&rep, complete, reasons)
-	incomplete = !complete
+	applyCompleteness(&rep, scopes)
+	complete := rep.Metadata.Complete != nil && *rep.Metadata.Complete
+	reasons := rep.Metadata.IncompleteReasons
+	incomplete := !complete
 
 	rec := model.RunRecord{
 		Complete:          rep.Metadata.Complete,
@@ -360,6 +426,7 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		StartedAt:         started,
 		FinishedAt:        opts.Now(),
 		FindingIDs:        report.FindingFingerprints(findings),
+		FindingScopes:     findingScopes(findings),
 		FindingCount:      rep.Summary.Total,
 		Actionable:        rep.Summary.Actionable,
 		KEVCount:          rep.Summary.KEVCount,
@@ -389,33 +456,60 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 	}, nil
 }
 
-// completenessOf decides whether a finished assessment covered everything it
-// was asked to. Any pipeline incompleteness or recorded error makes it
-// incomplete, and so does a Windows host whose Update Agent did not run:
-// that is a required check whose result is unknown, not an optional skip.
-// applyCompleteness records the verdict on a report. An incomplete report keeps
-// its new observations, but it cannot claim a finding is resolved: absence from
-// a partial assessment is not evidence of a fix.
-func applyCompleteness(rep *model.Report, complete bool, reasons []string) {
+// applyCompleteness records the per-scope and overall verdicts on a report.
+// The overall flag stays the conjunction of every required scope for backward
+// compatibility, while EvidenceCompleteness lets consumers decide which
+// conclusions a partially complete report supports. Positive findings are
+// always kept; delta resolution filtering already happened in report.Build.
+func applyCompleteness(rep *model.Report, scopes map[string]model.ScopeCompleteness) {
+	complete := true
+	var reasons []string
+	for _, scope := range model.OrderedScopes() {
+		rec, ok := scopes[string(scope)]
+		if !ok {
+			continue
+		}
+		if !rec.Complete {
+			complete = false
+			reasons = append(reasons, rec.Reasons...)
+		}
+	}
+	// Include any scope not in the fixed order (forward compatibility).
+	for name, rec := range scopes {
+		found := false
+		for _, scope := range model.OrderedScopes() {
+			if name == string(scope) {
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		if !rec.Complete {
+			complete = false
+			reasons = append(reasons, rec.Reasons...)
+		}
+	}
+	if complete {
+		reasons = nil
+	}
 	rep.Metadata.Complete = &complete
 	rep.Metadata.IncompleteReasons = reasons
-	if !complete && rep.Delta != nil {
-		rep.Delta.ResolvedFindings = nil
-	}
+	rep.Metadata.EvidenceCompleteness = scopes
 }
 
-func completenessOf(incomplete bool, errs []string, win *model.WindowsState) (bool, []string) {
-	var reasons []string
-	if incomplete {
-		reasons = append(reasons, "the assessment pipeline reported an incomplete run")
+// findingScopes records which evidence scope supported each finding so a later
+// report's delta can decide scope by scope whether an absence is meaningful.
+func findingScopes(findings []model.Finding) map[string]string {
+	out := make(map[string]string, len(findings))
+	for _, f := range findings {
+		if f.Affected == model.ApplicabilityNotAffected {
+			continue
+		}
+		out[model.FindingFingerprint(f)] = string(model.FindingEvidenceScope(f))
 	}
-	for _, e := range errs {
-		reasons = append(reasons, "error: "+e)
-	}
-	if win != nil && !strings.EqualFold(strings.TrimSpace(win.WUAStatus), "ok") {
-		reasons = append(reasons, "the Windows Update Agent did not run, so missing security updates were not assessed")
-	}
-	return len(reasons) == 0, reasons
+	return out
 }
 
 func appendUnique(base []string, extra ...string) []string {
@@ -1056,29 +1150,28 @@ const msrcMaxAge = 24 * time.Hour
 // reason a patched-looking endpoint reported zero findings: the update list was collected, the
 // advisories were absent, and nothing said the two facts were unrelated. A scan now imports them
 // when they are missing or a day old, bounded, and records what happened either way.
-func ensureWindowsAdvisories(ctx context.Context, store *intel.Store, opts Options, in *pipelineInput) {
+func ensureWindowsAdvisories(ctx context.Context, store *intel.Store, opts Options, in *pipelineInput) []string {
 	if opts.Offline {
 		// An offline refresh is an optional skip, not missing required work: the
 		// cached advisories are used and the limitation is stated. It is not an error.
 		in.ExtraLimitations = append(in.ExtraLimitations,
 			"Microsoft advisories were not refreshed because this scan is offline; Windows update findings "+
 				"use whatever advisory data was already cached")
-		return
+		return nil
 	}
 	if err := msrc.EnsureSchema(store.DB()); err != nil {
-		in.ExtraErrors = append(in.ExtraErrors, "Microsoft advisory store unavailable: "+err.Error())
-		return
+		return []string{"Microsoft advisory store unavailable: " + err.Error()}
 	}
 	if state, ok := msrc.LastSync(store.DB()); ok && opts.Now().Sub(state.SyncedAt) < msrcMaxAge {
-		return
+		return nil
 	}
 	opts.report(Stage{Name: "advisories", Percent: 30, Detail: "importing Microsoft security advisories"})
 	state, err := msrcSync(ctx, store.DB(), msrc.SyncOptions{Months: 3, Log: slog.Default()})
 	if err != nil {
-		in.ExtraErrors = append(in.ExtraErrors,
-			"Microsoft advisory import failed ("+err.Error()+"); Windows update findings may be missing")
-		return
+		return []string{
+			"Microsoft advisory import failed (" + err.Error() + "); Windows update findings may be missing"}
 	}
 	opts.report(Stage{Name: "advisories", Percent: 35,
 		Detail: fmt.Sprintf("%d Microsoft advisories, %d CVEs", state.Documents, state.CVE)})
+	return nil
 }

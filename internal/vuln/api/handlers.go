@@ -478,6 +478,7 @@ func (s *Server) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
 		"findings":           findings,
 		"coverage":           hv.Coverage,
 		"complete":           hv.Complete, "incomplete_reasons": hv.IncompleteReasons,
+		"evidence_completeness": hv.EvidenceCompleteness,
 		"skipped": skipped,
 		// Findings deliberately not listed because the OS package manager owns the package.
 		"suppressed": suppressedList(hv.Suppressed),

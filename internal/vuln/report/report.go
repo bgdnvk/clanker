@@ -38,6 +38,10 @@ type BuildOptions struct {
 	ReportID    string
 	// DetectionPolicy notes which non-default detection rules were in force.
 	DetectionPolicy []string
+	// EvidenceCompleteness is the per-scope verdict used to decide which
+	// resolutions the current report can support. Empty means the caller did
+	// not supply scoped evidence (legacy behaviour).
+	EvidenceCompleteness map[string]model.ScopeCompleteness
 }
 
 // Build assembles the report, computing the summary and run delta.
@@ -78,8 +82,9 @@ func Build(opts BuildOptions) model.Report {
 			SkippedChecks:   opts.Inventory.Skipped,
 			Coverage:        coverage,
 			Scope:           opts.Scope,
-			Policy:          opts.Policy,
-			DetectionPolicy: opts.DetectionPolicy,
+			Policy:               opts.Policy,
+			DetectionPolicy:      opts.DetectionPolicy,
+			EvidenceCompleteness: opts.EvidenceCompleteness,
 		},
 		Inventory: opts.Inventory,
 		Findings:  opts.Findings,
@@ -89,7 +94,7 @@ func Build(opts BuildOptions) model.Report {
 		rep.Findings = []model.Finding{}
 	}
 	if opts.Previous != nil {
-		rep.Delta = computeDelta(opts.Previous, opts.Findings)
+		rep.Delta = computeDelta(opts.Previous, opts.Findings, opts.EvidenceCompleteness)
 	}
 	return rep
 }
@@ -164,7 +169,7 @@ func normalizeSeverity(sev string) string {
 	}
 }
 
-func computeDelta(prev *model.RunRecord, findings []model.Finding) *model.Delta {
+func computeDelta(prev *model.RunRecord, findings []model.Finding, scopes map[string]model.ScopeCompleteness) *model.Delta {
 	current := make(map[string]struct{}, len(findings))
 	for _, f := range findings {
 		if f.Affected == model.ApplicabilityNotAffected {
@@ -183,13 +188,43 @@ func computeDelta(prev *model.RunRecord, findings []model.Finding) *model.Delta 
 		}
 	}
 	for fp := range previous {
-		if _, ok := current[fp]; !ok {
-			d.ResolvedFindings = append(d.ResolvedFindings, fp)
+		if _, ok := current[fp]; ok {
+			continue
 		}
+		// A resolution is only a supported conclusion when the evidence scope
+		// that previously observed the finding is complete in this report.
+		// Positive observations are always kept.
+		if !resolutionSupported(prev, fp, scopes) {
+			continue
+		}
+		d.ResolvedFindings = append(d.ResolvedFindings, fp)
 	}
 	sort.Strings(d.NewFindings)
 	sort.Strings(d.ResolvedFindings)
 	return d
+}
+
+// resolutionSupported decides whether a missing fingerprint may be reported as
+// resolved. With no scoped metadata supplied, the legacy caller keeps the old
+// behaviour. With scoped metadata, the previous run's scope for that finding
+// must be complete now; a legacy previous run without scope metadata is safe
+// only when every current scope is complete.
+func resolutionSupported(prev *model.RunRecord, fp string, scopes map[string]model.ScopeCompleteness) bool {
+	if len(scopes) == 0 {
+		return true
+	}
+	if prev != nil {
+		if scope, ok := prev.FindingScopes[fp]; ok {
+			rec, ok := scopes[scope]
+			return ok && rec.Complete
+		}
+	}
+	for _, rec := range scopes {
+		if !rec.Complete {
+			return false
+		}
+	}
+	return true
 }
 
 // FindingID returns the stable identity of a finding. It is used for history,

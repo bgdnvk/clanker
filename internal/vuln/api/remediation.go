@@ -52,20 +52,12 @@ func (s *Server) reconcileReport(rep model.Report) {
 	}
 	// A finding that disappeared from a complete assessment is "applied and
 	// awaiting independent verification" — the only evidence a rescan can
-	// provide. An INCOMPLETE assessment proves nothing: missing intelligence,
-	// failed inventory or a cancelled stage must never move findings toward
-	// resolution, so absences are only reconciled when the report has no
-	// errors.
-	// Only an explicit, complete coverage verdict may move findings toward
-	// resolution. A report without one (older producers) proves nothing about
-	// what is absent, so its absences are not reconciled either.
-	if len(rep.Metadata.Errors) > 0 || rep.Metadata.Complete == nil || !*rep.Metadata.Complete {
-		reason := "incomplete assessment"
-		if rep.Metadata.Complete == nil {
-			reason = "coverage not declared by the producer"
-		}
-		s.log.Info("remediation absences skipped", "report", rep.ReportID, "reason", reason)
-		return
+	// provide. Completeness is decided per evidence scope: a Windows Update
+	// gap must not block an application resolution, and an incomplete scope
+	// must never move its own findings toward resolution. Legacy reports
+	// without scoped metadata keep the whole-report verdict.
+	if !rep.Metadata.AllScopesComplete() {
+		s.log.Info("remediation absences limited to complete evidence scopes", "report", rep.ReportID)
 	}
 	assets := map[string]bool{rep.Metadata.Host: true}
 	for _, f := range rep.Findings {
@@ -82,7 +74,7 @@ func (s *Server) reconcileReport(rep model.Report) {
 	if len(list) == 0 {
 		return
 	}
-	moved, err := s.remediate.ReconcileAbsences(context.Background(), rep.ReportID, list, policy)
+	moved, err := s.remediate.ReconcileAbsencesScoped(context.Background(), rep, list, policy)
 	if err != nil {
 		s.log.Warn("reconcile remediation absences", "report", rep.ReportID, "err", err)
 		return
@@ -483,15 +475,26 @@ func (s *Server) handleRemediationVerify(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	// Verification needs an assessment that covered what it was asked to. A
-	// partial assessment cannot show that a fix worked: its absences are not evidence.
+	// Verification needs an assessment that covered the evidence this item
+	// depends on. A scoped report may be incomplete as a whole and still
+	// support this item's conclusion (or be complete overall and miss this
+	// scope); choose the item's scope and ask the report for its verdict.
 	if _, vrep, verr := s.store.AssessmentByID(r.Context(), rec.ID); verr != nil {
 		writeError(w, http.StatusConflict, "verification_report_unreadable", verr.Error())
 		return
-	} else if vrep.Metadata.Complete == nil || !*vrep.Metadata.Complete {
-		writeError(w, http.StatusConflict, "verification_report_incomplete",
-			"the assessment that would verify this fix does not declare complete coverage; run a complete scan")
-		return
+	} else {
+		scope := model.EvidenceScope(item.EvidenceScope)
+		if scope == "" || scope == model.EvidenceScopeUnknown {
+			scope = model.EvidenceScopeFromItem(item.Ecosystem, item.Category)
+		}
+		if ok, reasons := vrep.Metadata.ScopeVerdict(scope); !ok {
+			detail := "the assessment that would verify this fix does not declare complete " + string(scope) + " evidence; run a complete scan"
+			if len(reasons) > 0 {
+				detail += " (" + strings.Join(reasons, "; ") + ")"
+			}
+			writeError(w, http.StatusConflict, "verification_report_incomplete", detail)
+			return
+		}
 	}
 	updated, err := s.remediate.MarkVerified(r.Context(), item.ID, rec.ID)
 	if err != nil {

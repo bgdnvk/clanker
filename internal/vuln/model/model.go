@@ -344,8 +344,14 @@ type ScanMetadata struct {
 	// (older agents); an absent verdict is never treated as complete.
 	Complete *bool `json:"complete,omitempty"`
 	// IncompleteReasons explains a false or missing verdict in plain terms.
-	IncompleteReasons []string       `json:"incomplete_reasons,omitempty"`
-	ToolVersion       string         `json:"tool_version"`
+	IncompleteReasons []string `json:"incomplete_reasons,omitempty"`
+	// EvidenceCompleteness records the verdict per evidence scope (packages,
+	// applications, Windows updates, network). Consumers use it to decide which
+	// conclusions the report can support without treating one failed check as a
+	// failure of unrelated evidence. Reports from older producers have no map;
+	// they fall back to Complete and stay conservative.
+	EvidenceCompleteness map[string]ScopeCompleteness `json:"evidence_completeness,omitempty"`
+	ToolVersion          string                       `json:"tool_version"`
 	StartedAt         time.Time      `json:"started_at"`
 	FinishedAt        *time.Time     `json:"finished_at,omitempty"`
 	Mode              string         `json:"mode"` // local | network | sbom
@@ -481,7 +487,11 @@ type RunRecord struct {
 	StartedAt         time.Time `json:"started_at"`
 	FinishedAt        time.Time `json:"finished_at"`
 	FindingIDs        []string  `json:"finding_ids"`
-	FindingCount      int       `json:"finding_count"`
+	// FindingScopes maps a finding fingerprint to the evidence scope that
+	// supported its presence or absence. Optional: runs recorded before scoped
+	// completeness was added have no map and stay conservative in deltas.
+	FindingScopes map[string]string `json:"finding_scopes,omitempty"`
+	FindingCount  int               `json:"finding_count"`
 	Actionable        int       `json:"actionable"`
 	KEVCount          int       `json:"kev_count"`
 }

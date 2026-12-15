@@ -129,6 +129,11 @@ type Item struct {
 	Ecosystem        string     `json:"ecosystem"`
 	Severity         string     `json:"severity"`
 	Category         string     `json:"category"`
+	// EvidenceScope names the evidence category (packages, applications,
+	// windows_updates, network) that must be complete to verify this item.
+	// Empty on items created before scoped completeness; derive from
+	// Ecosystem and Category in that case.
+	EvidenceScope string `json:"evidence_scope,omitempty"`
 	Team             string     `json:"team,omitempty"`
 	Owner            string     `json:"owner,omitempty"`
 	State            State      `json:"state"`
@@ -446,7 +451,8 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 				ID: id, Asset: asset, FindingKey: key,
 				VulnerabilityID: f.VulnerabilityID, Product: f.Product,
 				InstalledVersion: f.InstalledVersion, Ecosystem: f.Ecosystem,
-				Severity: sev, Category: category, Team: team, Owner: owner,
+				Severity: sev, Category: category, EvidenceScope: string(model.FindingEvidenceScope(f)),
+				Team: team, Owner: owner,
 				State: state, Priority: priority, DueAt: due,
 				FixedVersion: f.FixedVersion, Remediation: f.Remediation,
 				Evidence: evidence, ReportID: report.ReportID,
@@ -469,6 +475,7 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 		item.FixedVersion = f.FixedVersion
 		item.Remediation = f.Remediation
 		item.Evidence = evidence
+		item.EvidenceScope = string(model.FindingEvidenceScope(f))
 		if item.Team == "" && team != "" {
 			item.Team = team
 			if item.State == StateAwaitingOwnership {

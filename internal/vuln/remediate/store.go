@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/bgdnvk/clanker/internal/vuln/version"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/version"
 )
 
 // ErrNotFound means no such remediation item (or ownership record).
@@ -49,6 +51,7 @@ CREATE TABLE IF NOT EXISTS remediation_items (
   ecosystem         TEXT NOT NULL DEFAULT '',
   severity          TEXT NOT NULL DEFAULT '',
   category          TEXT NOT NULL DEFAULT '',
+  evidence_scope    TEXT NOT NULL DEFAULT '',
   team              TEXT NOT NULL DEFAULT '',
   owner             TEXT NOT NULL DEFAULT '',
   state             TEXT NOT NULL,
@@ -98,6 +101,7 @@ func New(db *sql.DB) (*Store, error) {
 			{"accept_reason", "TEXT NOT NULL DEFAULT ''"},
 			{"accepted_by", "TEXT NOT NULL DEFAULT ''"},
 			{"accept_expires_at", "TEXT"},
+			{"evidence_scope", "TEXT NOT NULL DEFAULT ''"},
 		},
 		"asset_owners": {
 			{"ssh_user", "TEXT NOT NULL DEFAULT ''"},
@@ -289,7 +293,7 @@ func (s *Store) List(ctx context.Context, f Filter, policy Policy) ([]Item, erro
 	q := `SELECT id, asset, finding_key, vulnerability_id, product, installed_version, ecosystem,
 		severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
 		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		notes, first_seen, last_seen, updated_at
+		notes, first_seen, last_seen, updated_at, evidence_scope
 		FROM remediation_items WHERE 1=1`
 	args := []any{}
 	if f.Team != "" {
@@ -347,7 +351,7 @@ func (s *Store) Get(id string) (*Item, error) {
 	row := s.db.QueryRow(`SELECT id, asset, finding_key, vulnerability_id, product, installed_version,
 		ecosystem, severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
 		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		notes, first_seen, last_seen, updated_at
+		notes, first_seen, last_seen, updated_at, evidence_scope
 		FROM remediation_items WHERE id = ?`, id)
 	item, err := scanItem(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -517,8 +521,49 @@ func (s *Store) Summary(ctx context.Context) (Summary, error) {
 	return out, nil
 }
 
+// ReconcileAbsencesScoped is the scope-aware form used by report ingestion: an
+// absence only moves an item toward verification when the report's evidence for
+// that item's scope is complete. A Windows Update gap cannot block a finding
+// supported by complete application evidence, and an application gap cannot
+// resolve package findings.
+func (s *Store) ReconcileAbsencesScoped(ctx context.Context, report model.Report, assets []string, policy Policy) ([]Item, error) {
+	now := s.now()
+	moved := []Item{}
+	for _, asset := range assets {
+		items, err := s.List(ctx, Filter{Asset: asset}, policy)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.ReportID == report.ReportID || terminal(item.State) {
+				continue
+			}
+			if item.State == StatePendingVerification || item.State == StateApplied {
+				continue
+			}
+			scope := model.EvidenceScope(item.EvidenceScope)
+			if scope == "" || scope == model.EvidenceScopeUnknown {
+				scope = model.EvidenceScopeFromItem(item.Ecosystem, item.Category)
+			}
+			if ok, _ := report.Metadata.ScopeVerdict(scope); !ok {
+				continue
+			}
+			item.State = StatePendingVerification
+			item.UpdatedAt = now
+			if err := s.update(item); err != nil {
+				return nil, err
+			}
+			moved = append(moved, item)
+		}
+	}
+	return moved, nil
+}
+
 // Close idempotency for items that a later report no longer contains: this is what
 // makes "pending verification" mean something. Called after a reconcile.
+//
+// Deprecated for report ingestion: it has no completeness information and moves
+// every open item. Use ReconcileAbsencesScoped with the report metadata.
 func (s *Store) ReconcileAbsences(ctx context.Context, reportID string, assets []string, policy Policy) ([]Item, error) {
 	now := s.now()
 	moved := []Item{}
@@ -563,7 +608,7 @@ func scanItem(r rowScanner) (Item, error) {
 		&it.InstalledVersion, &it.Ecosystem, &it.Severity, &it.Category, &it.Team, &it.Owner,
 		&state, &it.Priority, &due, &it.FixedVersion, &it.Remediation, &it.Evidence,
 		&it.ReportID, &it.VerifiedReport, &it.AcceptReason, &it.AcceptedBy, &acceptExpires,
-		&it.Notes, &firstSeen, &lastSeen, &upd); err != nil {
+		&it.Notes, &firstSeen, &lastSeen, &upd, &it.EvidenceScope); err != nil {
 		return Item{}, err
 	}
 	it.State = State(state)
@@ -589,25 +634,25 @@ func (s *Store) insert(item Item) error {
 		(id, asset, finding_key, vulnerability_id, product, installed_version, ecosystem, severity,
 		 category, team, owner, state, priority, due_at, fixed_version, remediation, evidence,
 		 report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		 notes, first_seen, last_seen, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 notes, first_seen, last_seen, updated_at, evidence_scope)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		item.ID, item.Asset, item.FindingKey, item.VulnerabilityID, item.Product,
 		item.InstalledVersion, item.Ecosystem, item.Severity, item.Category, item.Team,
 		item.Owner, string(item.State), item.Priority, timePtr(item.DueAt),
 		item.FixedVersion, item.Remediation, item.Evidence, item.ReportID, item.VerifiedReport,
 		item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt), item.Notes,
 		item.FirstSeen.Format(time.RFC3339), item.LastSeen.Format(time.RFC3339),
-		item.UpdatedAt.Format(time.RFC3339))
+		item.UpdatedAt.Format(time.RFC3339), item.EvidenceScope)
 	return err
 }
 
 func (s *Store) update(item Item) error {
 	_, err := s.db.Exec(`UPDATE remediation_items SET
-		severity=?, category=?, team=?, owner=?, state=?, priority=?, due_at=?, fixed_version=?,
+		severity=?, category=?, evidence_scope=?, team=?, owner=?, state=?, priority=?, due_at=?, fixed_version=?,
 		remediation=?, evidence=?, report_id=?, verified_report_id=?, accept_reason=?,
 		accepted_by=?, accept_expires_at=?, notes=?, last_seen=?, updated_at=?
 		WHERE id=?`,
-		item.Severity, item.Category, item.Team, item.Owner, string(item.State), item.Priority,
+		item.Severity, item.Category, item.EvidenceScope, item.Team, item.Owner, string(item.State), item.Priority,
 		timePtr(item.DueAt), item.FixedVersion, item.Remediation, item.Evidence, item.ReportID,
 		item.VerifiedReport, item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt),
 		item.Notes, item.LastSeen.Format(time.RFC3339),
@@ -916,7 +961,7 @@ func (s *Store) AcceptancesDue(ctx context.Context, window time.Duration) ([]Ite
 	rows, err := s.db.QueryContext(ctx, `SELECT id, asset, finding_key, vulnerability_id, product, installed_version,
 		ecosystem, severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
 		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		notes, first_seen, last_seen, updated_at FROM remediation_items
+		notes, first_seen, last_seen, updated_at, evidence_scope FROM remediation_items
 		WHERE state = ? AND accept_expires_at IS NOT NULL AND accept_expires_at < ?
 		AND accept_expires_at >= ?`,
 		string(StateRiskAccepted), until, s.now().UTC().Format(time.RFC3339))

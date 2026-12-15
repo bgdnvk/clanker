@@ -335,6 +335,7 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		StartedAt:         started,
 		FinishedAt:        finished,
 		FindingIDs:        report.FindingFingerprints(rep.Findings),
+		FindingScopes:     findingScopeMap(rep.Findings),
 		FindingCount:      len(rep.Findings),
 		Actionable:        rep.Summary.Actionable,
 		KEVCount:          rep.Summary.KEVCount,
@@ -364,6 +365,19 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		"run_id": rec.ID, "findings": rec.FindingCount, "accepted": true,
 		"task_id": rec.TaskID, "attempt": rec.Attempt,
 	})
+}
+
+// findingScopeMap records the evidence scope for each reported finding so the
+// next report's delta can decide whether an absence is meaningful per scope.
+func findingScopeMap(findings []model.Finding) map[string]string {
+	out := make(map[string]string, len(findings))
+	for _, f := range findings {
+		if f.Affected == model.ApplicabilityNotAffected {
+			continue
+		}
+		out[model.FindingFingerprint(f)] = string(model.FindingEvidenceScope(f))
+	}
+	return out
 }
 
 // handleAgentRevoke is the operator action that invalidates one endpoint's token.
