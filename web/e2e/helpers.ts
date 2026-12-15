@@ -64,6 +64,11 @@ export type EndpointTask = {
  * browser tests never depend on leftover fleet state and never silently skip.
  */
 export async function enrollEndpoint(page: Page, host: string): Promise<TestEndpoint> {
+  // The local full suite runs all three browser projects against one server.
+  // Scope the hostname to the browser so a second project does not collide with
+  // the identity created by the first (CI uses a fresh server per project).
+  const browser = page.context().browser()?.browserType().name();
+  if (browser) host = `${host}-${browser}`;
   const dashToken = process.env.CLANKER_GUARD_TOKEN ?? "e2e-token";
   const mint = await page.request.post("/api/agents/enroll-token", {
     headers: { "X-Guard-Token": dashToken, "Content-Type": "application/json" },
