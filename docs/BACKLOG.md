@@ -11,7 +11,33 @@ Sections: [1. Remediation orchestration](#1-enterprise-remediation-orchestration
 
 ## 1. Enterprise remediation orchestration (new)
 
-**Status: not started.** Source: architecture brief, recorded 2026‑11‑15.
+**Status: partially implemented (2026-12-15).** Source: architecture brief,
+recorded 2026‑11‑15. Manual ownership, routing, remediation work items and the
+workspace, GitLab issue creation and issue automation, verification gates and
+SLAs are implemented; secure automated execution (Milestone 3) and vendor-neutral
+bidirectional ticketing (Milestone 2) are not.
+
+### Current status against this backlog (2026-12-15)
+
+| Capability | Status | Implementation / evidence |
+| --- | --- | --- |
+| Asset ownership (manual + bulk, routing, triage) | Complete and verified | `internal/vuln/remediate`, `/api/ownership`, `Ownership.tsx`; API and store tests |
+| CMDB / cloud-tag / repository ownership discovery | Incomplete | Only manual/bulk assignment and merge; no discovery importers |
+| Default responsibility mapping (configurable) | Complete and verified | `remediate.Policy` settings, routing tests |
+| Remediation intelligence (fix guidance) | Partially implemented | Findings carry fixed version/remediation; no separate curated minimum-fix database |
+| Finding detail: ownership, due date, actions | Complete and verified | `VulnerabilityDetail.tsx`, `/api/vulnerabilities/{id}` tests |
+| Internal remediation workflow and audit | Complete and verified | `remediate.Store`, state machine and lifecycle tests; scoped verification |
+| GitLab issue integration + grouping/idempotency | Complete and verified | `ticketing`, `/api/integrations/gitlab`, GitLab tests |
+| Vendor-neutral ticketing (ServiceNow/Jira/Azure DevOps/GitHub Issues) and bidirectional sync | Incomplete / deferred (P3) | GitLab is the only provider; no inbound webhook sync |
+| Issue creation automation (manual/assisted/auto) | Complete and verified | `internal/vuln/automation`, GitLab tests |
+| Secure remediation execution (playbooks, approvals, agent actions) | Incomplete / deferred (P3) | API explicitly reports `automation.enabled=false`; no agent remediation action |
+| Verification gate (complete evidence required, receipt stored) | Complete and verified | Scoped completeness + manual verification tests (`internal/vuln/api/scoped_completeness_test.go`) |
+| SLAs, escalation, risk acceptance | Complete and verified | `remediate.Policy`, acceptance/expiry tests; escalation notification remains basic |
+| Remediation workspace UI | Complete and verified | `Remediation.tsx` + API tests |
+| Agent self-update | Implemented but requiring validation | Signed manifest + SHA-256 in `internal/vuln/agent/selfupdate.go`; documented in `docs/VULN.md` |
+| Endpoint evidence + delivery + Windows installer/watcher/scan timeouts | Implemented but requiring final CI validation | T3/T4/T7/T11/T13 updates in `docs/quality/ENDPOINT-EVIDENCE-NEXT-STEPS.md`; Windows CI job added |
+| Dashboard improvements and bundled Inter font | Complete and verified | `web/src/pages`, `web/src/styles.css`, unit + responsive e2e tests |
+
 **Supersedes** the assumption in earlier roadmaps that security engineers patch
 every host themselves. Ownership of *governance, prioritisation and verification*
 stays with security engineering; ownership of *execution* moves to the team that
@@ -225,20 +251,24 @@ Unit + integration + Playwright, with **no real tickets in production systems**:
 
 ## 2. Existing known gaps
 
-Kept from the earlier roadmaps; still true as of `0.2.1`.
+Re-baselined 2026-12-15 against the current implementation.
 
-1. **mTLS for agents** — bearer tokens are the identity today; per-agent
-   certificates are designed but not issued.
-2. **OS keychain storage** — agent credential is a 0600 file; DPAPI/Keychain not used.
-3. **Self-update** (`agent update`) — deliberately absent until a user-pinned
-   signing key ships end to end (signed manifests exist now, so this is unblocked).
-4. **Network assessment**: no UDP, no asset persistence across scans beyond reports.
-5. **Integrations API** — the Settings tab is a labelled placeholder; there is no
-   `/integrations` endpoint. This backlog section replaces it with a real design.
-6. **Portfolio-scale storage** — SQLite suits a single dashboard; 10k+ endpoints
-   needs PostgreSQL + a durable queue (measure first: `scripts/` has no load test).
-7. **Coverage gaps in detection** — OSV-driven today; distribution OVAL/vendor
-   advisory feeds are not ingested.
+1. **mTLS for agents** — still open; bearer tokens are the identity today and no
+   per-agent certificate issuance/verification exists.
+2. **OS keychain storage** — still open; the agent credential is a 0600 file
+   (DPAPI/Keychain not used).
+3. **Self-update** — implemented (signed manifest + SHA-256, opt-in per endpoint)
+   and covered by agent tests; still requires release-key/rollout validation for
+   this cycle.
+4. **Network assessment** — still open: no UDP scanning and no persistent asset
+   inventory beyond reports.
+5. **Integrations API** — GitLab integration endpoints exist
+   (`/api/integrations/gitlab/*`); the vendor-neutral `/integrations` layer and
+   other providers are still open/deferred (P3).
+6. **Portfolio-scale storage** — still open; SQLite suits a single dashboard and
+   there is no PostgreSQL adapter or load test.
+7. **Coverage gaps in detection** — OSV distribution ecosystems (Ubuntu, Debian,
+   Alpine) are consumed; explicit vendor OVAL/advisory feed ingestion is still open.
 
 ## 3. Non-negotiable gates
 

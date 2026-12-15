@@ -167,10 +167,14 @@ jobs:
         run: npm audit --audit-level=high
 
   e2e:
-    name: Playwright browser suite
+    name: Playwright (${{ matrix.browser }})
     needs: [lint, web-test]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@v4
 
@@ -191,24 +195,24 @@ jobs:
         working-directory: web
         run: npm ci
 
-      - name: Install Playwright browsers
+      - name: Install Playwright browser
         working-directory: web
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: npx playwright install --with-deps ${{ matrix.browser }}
 
       - name: Build the deterministic e2e fixture
         run: |
           rm -f web/.e2e/fixture.db
           go run ./web/e2e/fixture -o web/.e2e/fixture.db
 
-      - name: Run the complete browser suite
+      - name: Run the complete browser suite for ${{ matrix.browser }}
         working-directory: web
-        run: npx playwright test
+        run: npx playwright test --project=${{ matrix.browser }}
 
       - name: Upload Playwright reports and failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-artifacts
+          name: playwright-artifacts-${{ matrix.browser }}
           path: |
             web/.e2e/report
             web/.e2e/artifacts
