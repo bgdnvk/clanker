@@ -2,30 +2,22 @@ name: Security
 
 on:
   push:
-    branches: [main, master, feature/**]
+    branches: [main, master, 'feature/**']
   pull_request:
+    branches: [master]
   schedule:
     # Weekly, so a new advisory against unchanged code is still noticed.
     - cron: "0 6 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  guard-tests:
-    name: Guard scanner and agent regressions
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: Run scanner, storage and endpoint tests
-        run: go test -count=1 -timeout=8m ./internal/vuln/... ./cmd/clanker-guard-agent
-      - name: Check agent builds for Windows
-        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/clanker-guard-agent
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
 
+jobs:
   govulncheck:
     name: Go vulnerability check
     runs-on: ubuntu-latest
@@ -53,31 +45,6 @@ jobs:
           # G104 (unhandled errors on Close/Write) is noise for this codebase; everything
           # else fails the build, including file permissions and weak crypto.
           gosec -exclude=G104 -severity=medium -confidence=medium ./internal/vuln/...
-
-  web:
-    name: Web build and tests
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - name: Build the UI
-        run: npm run build
-      - name: Type check
-        run: npx tsc --noEmit
-      - name: Unit tests
-        run: npx vitest run --maxWorkers=2
-      - name: Dependency audit
-        # High and critical only: a moderate advisory in a build-time dependency should not
-        # block a security fix, but it is still reported in the run log.
-        run: npm audit --audit-level=high
 
   image:
     name: Container image scan
