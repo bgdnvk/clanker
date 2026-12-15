@@ -40,15 +40,15 @@ export function MetricCard({
 
   const body = (
     <>
-      <div className="flex items-center gap-1">
-        <span className="text-[0.8125rem] font-medium leading-5 text-muted">{label}</span>
+      <div className="metric-heading flex items-center gap-1">
+        <span className="metric-label text-[0.84375rem] font-medium leading-5 text-muted">{label}</span>
         <span className="relative z-[1] inline-flex"><InfoTooltip label={`About ${label}`}>{help}</InfoTooltip></span>
       </div>
-      <div className="mt-2 flex items-center gap-3 sm:mt-2.5">
-        <span className={cn("grid size-9 shrink-0 place-items-center rounded-[10px] sm:size-10", iconTone)}>
-          <Icon className="size-5" strokeWidth={1.9} aria-hidden="true" />
+      <div className="metric-value mt-2 flex items-center gap-2">
+        <span className={cn("metric-icon grid shrink-0 place-items-center", iconTone)}>
+          <Icon className="size-5 sm:size-[22px]" strokeWidth={1.8} aria-hidden="true" />
         </span>
-        <span className="num text-[2rem] font-bold leading-none tracking-[-0.045em] sm:text-[2.125rem]">{value}</span>
+        <span className="num text-[2rem] font-semibold leading-none tracking-[-0.05em] sm:text-[2.25rem]">{value}</span>
       </div>
       {hint ? <p className="mt-2.5 text-xs leading-[1.125rem] text-subtle">{hint}</p> : null}
       {trend ? (
@@ -60,9 +60,9 @@ export function MetricCard({
     </>
   );
 
-  const className = "card relative flex min-w-0 flex-col p-3.5 sm:px-5 sm:py-4";
+  const className = "card metric-card relative flex min-w-0 flex-col p-3 sm:p-4 md:px-3.5 lg:px-4 xl:px-5";
   return (
-    <div className={cn(className, to && "metric-link")}>
+    <div className={cn(className, `metric-${tone}`, to && "metric-link")}>
       {body}
       {to ? (
         <Link to={to} aria-label={label} className="absolute inset-0 rounded-card focus-visible:outline-accent" />

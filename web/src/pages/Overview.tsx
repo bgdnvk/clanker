@@ -183,13 +183,13 @@ export default function Overview() {
               <span className="inline-flex items-center gap-1.5">
                 <Clock3 className="size-3.5" aria-hidden="true" />Last scan {relativeTime(data.coverage.last_scan_at)}
               </span>
-              <span className="text-subtle">{formatDate(data.coverage.last_scan_at)}</span>
+              <span className="text-muted">{formatDate(data.coverage.last_scan_at)}</span>
             </span>
           </>
         }
         help={`This page answers four questions: how exposed you are right now, what needs attention, what to do next, and whether things are improving. The numbers come from the most recent completed assessment of each system, so a system scanned a week ago still counts with its old results until it is scanned again.`}
         actions={
-          <Button className="hidden sm:inline-flex" variant="primary" onClick={() => navigate("/scans/new")}>
+          <Button className="hidden lg:inline-flex" variant="primary" onClick={() => navigate("/scans/new")}>
             <Plus className="size-[18px]" aria-hidden="true" /> New scan
           </Button>
         }
@@ -234,17 +234,17 @@ export default function Overview() {
       </div>
 
       <div className="overview-summary grid gap-4 xl:gap-5">
-        <Card className="flex flex-col overflow-hidden">
-          <div className="posture-summary brand-gradient relative flex flex-1 flex-col justify-center overflow-hidden px-5 py-5 text-white sm:px-6">
-            <RadarArt className="posture-art" />
-            <h2 className="relative flex items-center gap-1 text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-[#a9d9ff]">
+        <Card className="posture-card brand-gradient relative isolate flex flex-col overflow-hidden text-white">
+          <RadarArt className="posture-art" />
+          <div className="posture-summary relative flex flex-1 flex-col justify-center px-5 py-5 sm:px-6">
+            <h2 className="relative flex items-center gap-1 text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-cyan-200">
               Current posture
               <InfoTooltip label="About current posture">
                 A partial scan can add findings. Only a complete scan can establish that
                 an earlier finding is absent. Check the report for skipped checks.
               </InfoTooltip>
             </h2>
-            <p className={`relative mt-1.5 max-w-[32rem] text-balance leading-snug tracking-tight ${posture.kind === "unknown" ? "text-sm" : "text-lg sm:text-xl"}`}>
+            <p className={`relative mt-1.5 max-w-[32rem] text-balance leading-snug tracking-tight ${posture.kind === "unknown" ? "text-sm" : "text-lg sm:text-[1.375rem]"}`}>
               {posture.kind === "unknown" ? (
                 <>
                   {!coverageComplete ? "Scan coverage is incomplete, stale or unknown" : "Remediation status is unavailable or inconsistent"}
@@ -272,18 +272,18 @@ export default function Overview() {
               )}
             </p>
           </div>
-          <div className="next-action flex flex-wrap items-center justify-between gap-3 px-5 py-4 sm:px-6">
+          <div className="next-action relative flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-[min(100%,14rem)] flex-1">
-              <p className="mb-1 text-[0.6875rem] font-semibold uppercase tracking-[0.1em] text-accent">Next action</p>
+              <p className="mb-1 text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-cyan-200">Next action</p>
               <p className="text-sm font-semibold">{nextAction.title}</p>
-              <p className="mt-1 text-xs leading-[1.125rem] text-muted">{nextAction.why}</p>
+              <p className="mt-1 text-xs leading-[1.125rem] text-blue-100">{nextAction.why}</p>
             </div>
-            <Button variant="secondary" size="sm" className="border-accent/20 bg-accent-soft text-accent hover:bg-accent/15" onClick={() => navigate(nextAction.to)}>
+            <Button variant="secondary" size="sm" className="posture-action" onClick={() => navigate(nextAction.to)}>
               {nextAction.label} <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           </div>
         </Card>
-        <Card className="flex flex-col p-4 sm:p-5">
+        <Card className="severity-panel flex flex-col p-4 sm:p-5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2">
             <h2 className="flex items-center gap-1 text-base font-semibold tracking-[-0.025em]">
               Severity mix

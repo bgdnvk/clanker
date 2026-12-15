@@ -47,7 +47,7 @@ export function SeverityDonut({
 
   return (
     <div className="severity-distribution flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
-      <div className="relative size-[10.5rem] shrink-0">
+      <div className="severity-ring relative size-[10.5rem] shrink-0">
         <svg viewBox="0 0 140 140" className="h-full w-full -rotate-90" role="img" aria-label={`${label}: ${total} total`}>
           <circle cx="70" cy="70" r={radius} fill="none" stroke="var(--surface-3)" strokeWidth="16" />
           {arcs.map((arc) => (
@@ -72,14 +72,14 @@ export function SeverityDonut({
         </div>
       </div>
 
-      <ul className="min-w-[10rem] flex-1 space-y-0.5">
+      <ul className="min-w-[11rem] flex-1 space-y-0.5">
         {rows.map((r) => {
           const pct = total === 0 ? 0 : Math.round((r.count / total) * 100);
           const inner = (
             <>
               <span className="flex items-center gap-2 truncate">
                 <span
-                  className="size-2.5 shrink-0 rounded-[3px]"
+                  className="size-2.5 shrink-0 rounded-full"
                   style={{ background: COLOURS[r.key] ?? "var(--ring-unknown)" }}
                   aria-hidden="true"
                 />

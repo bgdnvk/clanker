@@ -21,6 +21,16 @@ async function pageOverflow(page: import("@playwright/test").Page): Promise<numb
   return page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 }
 
+test("the dashboard loads the bundled Inter font", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  const statuses = await page.evaluate(async () => {
+    const faces = await document.fonts.load("500 16px Inter");
+    return faces.map((face) => face.status);
+  });
+  expect(statuses).toContain("loaded");
+});
+
 for (const viewport of VIEWPORTS) {
   test.describe(`${viewport.name} ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } });

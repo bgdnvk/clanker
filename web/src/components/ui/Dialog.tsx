@@ -31,7 +31,7 @@ export function Drawer({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[2px]" />
+        <DialogPrimitive.Overlay className="panel-scrim fixed inset-0 z-40" />
         <DialogPrimitive.Content
           onCloseAutoFocus={(event) => {
             event.preventDefault();
@@ -39,7 +39,7 @@ export function Drawer({
             if (target && document.contains(target)) target.focus();
           }}
           className={cn(
-            "fixed right-0 top-0 z-50 flex h-full w-full flex-col border-l border-border bg-surface shadow-xl",
+            "panel-drawer fixed right-0 top-0 z-50 flex h-full w-full flex-col border-l border-border bg-surface shadow-xl",
             width === "lg" ? "sm:max-w-3xl" : "sm:max-w-xl",
           )}
         >
@@ -92,14 +92,14 @@ export function Modal({
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[2px]" />
+        <DialogPrimitive.Overlay className="panel-scrim fixed inset-0 z-40" />
         <DialogPrimitive.Content
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const target = opener.current;
             if (target && document.contains(target)) target.focus();
           }}
-          className="fixed left-1/2 top-1/2 z-50 w-[min(34rem,92vw)] -translate-x-1/2 -translate-y-1/2 max-h-[90dvh] overflow-y-auto rounded-card border border-border bg-surface p-6 shadow-xl"
+          className="panel-dialog fixed left-1/2 top-1/2 z-50 w-[min(34rem,92vw)] -translate-x-1/2 -translate-y-1/2 max-h-[90dvh] overflow-y-auto rounded-card border border-border bg-surface p-6 shadow-xl"
         >
           <div className="flex items-start justify-between gap-4">
             <div>

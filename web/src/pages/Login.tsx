@@ -110,8 +110,8 @@ export default function Login() {
     : "You will stay signed in on this browser.";
 
   return (
-    <div className="grid min-h-screen bg-bg lg:grid-cols-[1.05fr_1fr]">
-      <aside className="brand-gradient relative isolate hidden overflow-hidden text-white lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-16" aria-hidden="true">
+    <div className="login-layout grid min-h-screen bg-bg lg:grid-cols-[1.05fr_1fr]">
+      <aside className="login-intro brand-gradient relative isolate hidden overflow-hidden text-white lg:flex lg:flex-col lg:justify-between lg:p-12 xl:p-16" aria-hidden="true">
         <RadarArt className="login-art" />
         <Brand />
         <div className="my-14 max-w-[27rem]">
@@ -144,7 +144,7 @@ export default function Login() {
           <Brand />
         </div>
 
-        <div className="rounded-card border border-border bg-surface p-6 shadow-[var(--shadow-raised)] sm:p-8">
+        <div className="login-form rounded-card border border-border bg-surface p-6 sm:p-8">
           {loadError ? (
             <div className="space-y-3">
               <h1 className="text-base font-semibold">Cannot reach the API</h1>
@@ -282,10 +282,10 @@ export default function Login() {
           )}
         </div>
 
-        <p className="mt-4 text-center text-xs text-subtle">
+        <p className="mt-4 text-center text-xs text-muted">
           Clanker Guard keeps vulnerability data on this machine only.
         </p>
-        <p className="mt-1 text-center text-xs text-subtle lg:hidden">v{version}</p>
+        <p className="mt-1 text-center text-xs text-muted lg:hidden">v{version}</p>
       </div>
       </main>
     </div>

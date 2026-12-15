@@ -1,7 +1,7 @@
 /** Shared inline mark for the sidebar, compact header and sign-in panel. */
 export function Brand() {
   return (
-    <span className="inline-flex shrink-0 items-center gap-2.5">
+    <span className="brand-mark inline-flex shrink-0 items-center gap-2.5">
       <svg viewBox="0 0 40 40" className="size-9" aria-hidden="true">
         <path fill="#58dbec" d="M20 1.8 36 8v12.3C36 28.5 28.6 35 20 39c-8.6-4-16-10.5-16-18.7V8L20 1.8Z"/>
         <path fill="#4483ff" d="M20 1.8 36 8v12.3C36 28.5 28.6 35 20 39Z"/>

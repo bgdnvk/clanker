@@ -202,7 +202,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="mt-6 border-t border-white/10 pb-5 pt-5">
         <Button
           variant="ghost"
-          className="w-full border-white/20 bg-white/[0.06] text-white hover:bg-white/15"
+          className="rail-action w-full text-white"
           onClick={() => navigate("/scans/new")}
         >
           <Plus className="size-4" aria-hidden="true" /> New Scan
@@ -215,7 +215,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen bg-bg">
+    <div className="workspace min-h-screen bg-bg">
       <a href="#main" className="skip-link">
         Skip to content
       </a>
@@ -230,7 +230,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {mobileNav ? (
         <div className="fixed inset-0 z-40 lg:hidden">
-          <div className="absolute inset-0 bg-slate-950/45" onClick={() => setMobileNav(false)} aria-hidden="true" />
+          <div className="panel-scrim absolute inset-0" onClick={() => setMobileNav(false)} aria-hidden="true" />
           <div className="workspace-rail absolute inset-y-0 left-0 flex w-[min(18rem,92vw)] flex-col overflow-y-auto px-4">
             <div className="flex min-h-16 items-center justify-between border-b border-white/10 text-white">
               <Brand />
@@ -281,7 +281,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </form>
 
-            <Button variant="secondary" size="sm" onClick={() => setAskOpen(true)} className="hidden border-border sm:inline-flex">
+            <Button variant="secondary" size="sm" onClick={() => setAskOpen(true)} className="ask-guard hidden border-border sm:inline-flex">
               <Sparkles className="size-4 text-accent" aria-hidden="true" />
               Ask Guard
             </Button>
