@@ -4060,222 +4060,222 @@ func buildSecurityFindingRemediation(finding securityFinding) ([]string, []strin
 	case "misconfiguration":
 		if securityFindingIsDatabaseExposure(finding) {
 			return []string{
-					"Remove public ingress and disable public accessibility immediately.",
-					"Rotate any credentials that may have been exposed while the data store was internet-reachable.",
-					"Review audit and connection logs for recent internet-origin access attempts.",
-				}, []string{
-					fmt.Sprintf("Place %s on private networks only and force all access through approved application paths.", resourceLabel),
-					"Enforce TLS, strong auth, and the narrowest possible source restrictions on every remaining path.",
-					"Remove stale public DNS, load-balancer targets, or security-group rules that can reopen the same exposure.",
-				}, []string{
-					"Confirm direct public connections fail from an external vantage point after the ingress change.",
-					"Verify application traffic still reaches the store through approved private paths only.",
-					"Check that rotated credentials invalidate any old auth material tied to the exposure window.",
-				}
+				"Remove public ingress and disable public accessibility immediately.",
+				"Rotate any credentials that may have been exposed while the data store was internet-reachable.",
+				"Review audit and connection logs for recent internet-origin access attempts.",
+			}, []string{
+				fmt.Sprintf("Place %s on private networks only and force all access through approved application paths.", resourceLabel),
+				"Enforce TLS, strong auth, and the narrowest possible source restrictions on every remaining path.",
+				"Remove stale public DNS, load-balancer targets, or security-group rules that can reopen the same exposure.",
+			}, []string{
+				"Confirm direct public connections fail from an external vantage point after the ingress change.",
+				"Verify application traffic still reaches the store through approved private paths only.",
+				"Check that rotated credentials invalidate any old auth material tied to the exposure window.",
+			}
 		}
 		if securityFindingIsBackupGap(finding) {
 			return []string{
-					"Take an out-of-band snapshot immediately before more changes or deeper testing.",
-					"Document the current recovery gap so responders do not assume a rollback path exists.",
-				}, []string{
-					"Enable backup retention, snapshot cadence, and restore ownership for this resource.",
-					"Add a restore test and evidence collection step to the service’s normal operational review.",
-				}, []string{
-					"Prove that a restore from retained backups succeeds inside the expected recovery window.",
-					"Verify the retention setting and restore runbook stay present after the next deployment cycle.",
-				}
+				"Take an out-of-band snapshot immediately before more changes or deeper testing.",
+				"Document the current recovery gap so responders do not assume a rollback path exists.",
+			}, []string{
+				"Enable backup retention, snapshot cadence, and restore ownership for this resource.",
+				"Add a restore test and evidence collection step to the service’s normal operational review.",
+			}, []string{
+				"Prove that a restore from retained backups succeeds inside the expected recovery window.",
+				"Verify the retention setting and restore runbook stay present after the next deployment cycle.",
+			}
 		}
 		return []string{
-				"Close the public exposure with the smallest safe network, identity, or policy change first.",
-				"Record rollback steps before any change that goes beyond read-only validation.",
-			}, []string{
-				fmt.Sprintf("Remove the accidental exposure on %s and move the control behind the intended front door.", resourceLabel),
-				"Add policy or IaC guardrails so the same configuration drift cannot reopen silently.",
-			}, []string{
-				"Verify the exposed path is no longer reachable from the public internet.",
-				"Confirm the intended production flow still works after the closing control is applied.",
-			}
+			"Close the public exposure with the smallest safe network, identity, or policy change first.",
+			"Record rollback steps before any change that goes beyond read-only validation.",
+		}, []string{
+			fmt.Sprintf("Remove the accidental exposure on %s and move the control behind the intended front door.", resourceLabel),
+			"Add policy or IaC guardrails so the same configuration drift cannot reopen silently.",
+		}, []string{
+			"Verify the exposed path is no longer reachable from the public internet.",
+			"Confirm the intended production flow still works after the closing control is applied.",
+		}
 	case "credential-leak":
 		return []string{
-				"Rotate and revoke the leaked credential material before deeper investigation widens the blast radius.",
-				"Search CI, local configs, snapshots, and secret stores for the same material or reused variants.",
-				"Review recent audit logs for successful or failed use of the credential from unexpected sources.",
-			}, []string{
-				fmt.Sprintf("Move any secret-like material tied to %s into an approved secret manager or runtime injection path.", resourceLabel),
-				"Remove the secret from infrastructure state, snapshots, and configuration surfaces that should never carry it.",
-				"Reduce the credential’s permissions so a future leak has materially less blast radius.",
-			}, []string{
-				"Confirm the old credential no longer authenticates after rotation and revocation.",
-				"Verify no remaining snapshot, config export, or state file still contains the secret-like key.",
-				"Check audit logs for follow-on use after the rotation window closes.",
-			}
+			"Rotate and revoke the leaked credential material before deeper investigation widens the blast radius.",
+			"Search CI, local configs, snapshots, and secret stores for the same material or reused variants.",
+			"Review recent audit logs for successful or failed use of the credential from unexpected sources.",
+		}, []string{
+			fmt.Sprintf("Move any secret-like material tied to %s into an approved secret manager or runtime injection path.", resourceLabel),
+			"Remove the secret from infrastructure state, snapshots, and configuration surfaces that should never carry it.",
+			"Reduce the credential’s permissions so a future leak has materially less blast radius.",
+		}, []string{
+			"Confirm the old credential no longer authenticates after rotation and revocation.",
+			"Verify no remaining snapshot, config export, or state file still contains the secret-like key.",
+			"Check audit logs for follow-on use after the rotation window closes.",
+		}
 	case "identity-pivot":
 		fallthrough
 	case "invoke-pivot":
 		return []string{
-				"Reduce the attached role and invoke paths to the minimum permissions required for production traffic.",
-				"Review recent audit logs for token exchange, role use, or downstream calls from this runtime.",
-			}, []string{
-				fmt.Sprintf("Split broad privileges on %s into narrowly scoped identities aligned to one workload responsibility each.", resourceLabel),
-				"Apply resource-level conditions or trust boundaries so the runtime cannot pivot into adjacent services by default.",
-				"Remove unused service-to-service invoke edges and replace them with explicit allowlists.",
-			}, []string{
-				"Confirm the runtime can no longer perform the high-risk cloud actions or downstream invokes that created the pivot path.",
-				"Verify production traffic still succeeds with the narrowed role and trust policy in place.",
-				"Check that metadata or workload identity protections block opportunistic token retrieval paths.",
-			}
+			"Reduce the attached role and invoke paths to the minimum permissions required for production traffic.",
+			"Review recent audit logs for token exchange, role use, or downstream calls from this runtime.",
+		}, []string{
+			fmt.Sprintf("Split broad privileges on %s into narrowly scoped identities aligned to one workload responsibility each.", resourceLabel),
+			"Apply resource-level conditions or trust boundaries so the runtime cannot pivot into adjacent services by default.",
+			"Remove unused service-to-service invoke edges and replace them with explicit allowlists.",
+		}, []string{
+			"Confirm the runtime can no longer perform the high-risk cloud actions or downstream invokes that created the pivot path.",
+			"Verify production traffic still succeeds with the narrowed role and trust policy in place.",
+			"Check that metadata or workload identity protections block opportunistic token retrieval paths.",
+		}
 	case "agentic-risk":
 		return []string{
-				"Disable or approval-gate high-impact tools for this agent until untrusted input paths are mapped.",
-				"Separate untrusted retrieved content from instructions and tool parameters before the next run.",
-				"Log and review recent agent tool calls for unusual file, shell, deploy, identity, or data access.",
-			}, []string{
-				fmt.Sprintf("Bind %s to a declared task scope and validate every tool call against that scope outside the model.", resourceLabel),
-				"Apply least-agency: remove unnecessary tools, narrow file and network access, and require human approval for writes, deploys, identity changes, and data export.",
-				"Add prompt-injection and context-poisoning tests using web, document, issue, email, and RAG payloads that the agent can encounter.",
-			}, []string{
-				"Confirm malicious instructions in retrieved content cannot change the goal, tool choice, or action parameters.",
-				"Verify high-impact tool calls are blocked or require approval when they deviate from the original task.",
-				"Review agent activity logs for goal state, selected tools, parameters, and approval outcomes.",
-			}
+			"Disable or approval-gate high-impact tools for this agent until untrusted input paths are mapped.",
+			"Separate untrusted retrieved content from instructions and tool parameters before the next run.",
+			"Log and review recent agent tool calls for unusual file, shell, deploy, identity, or data access.",
+		}, []string{
+			fmt.Sprintf("Bind %s to a declared task scope and validate every tool call against that scope outside the model.", resourceLabel),
+			"Apply least-agency: remove unnecessary tools, narrow file and network access, and require human approval for writes, deploys, identity changes, and data export.",
+			"Add prompt-injection and context-poisoning tests using web, document, issue, email, and RAG payloads that the agent can encounter.",
+		}, []string{
+			"Confirm malicious instructions in retrieved content cannot change the goal, tool choice, or action parameters.",
+			"Verify high-impact tool calls are blocked or require approval when they deviate from the original task.",
+			"Review agent activity logs for goal state, selected tools, parameters, and approval outcomes.",
+		}
 	case "mcp-tooling":
 		return []string{
-				"Pin or disable unknown MCP/tool servers and require explicit approval before new tools appear in the agent runtime.",
-				"Block sensitive tool calls until tool descriptors, schemas, and peer-agent identities are verified.",
-			}, []string{
-				fmt.Sprintf("Inventory every MCP server, tool schema, sampling flow, and peer-agent trust path used by %s.", resourceLabel),
-				"Authenticate remote tool endpoints, sign or pin tool definitions, and alert on descriptor changes or tool-name collisions.",
-				"Expose tool invocations and remote-agent instructions in the UI with interrupt and rollback paths for sensitive actions.",
-			}, []string{
-				"Verify a malicious or changed tool descriptor cannot redirect the agent into credential, file, shell, or exfiltration actions.",
-				"Confirm peer-agent or MCP server identity is validated before a session begins and rechecked on changes.",
-				"Re-run a tool-poisoning simulation and confirm the policy engine blocks the unsafe call.",
-			}
+			"Pin or disable unknown MCP/tool servers and require explicit approval before new tools appear in the agent runtime.",
+			"Block sensitive tool calls until tool descriptors, schemas, and peer-agent identities are verified.",
+		}, []string{
+			fmt.Sprintf("Inventory every MCP server, tool schema, sampling flow, and peer-agent trust path used by %s.", resourceLabel),
+			"Authenticate remote tool endpoints, sign or pin tool definitions, and alert on descriptor changes or tool-name collisions.",
+			"Expose tool invocations and remote-agent instructions in the UI with interrupt and rollback paths for sensitive actions.",
+		}, []string{
+			"Verify a malicious or changed tool descriptor cannot redirect the agent into credential, file, shell, or exfiltration actions.",
+			"Confirm peer-agent or MCP server identity is validated before a session begins and rechecked on changes.",
+			"Re-run a tool-poisoning simulation and confirm the policy engine blocks the unsafe call.",
+		}
 	case "agent-supply-chain":
 		return []string{
-				"Freeze the current skill, plugin, model, MCP server, and image versions until provenance is reviewed.",
-				"Disable components that are unpinned, recently changed, or able to reach credentials, files, shell, or network egress.",
-			}, []string{
-				fmt.Sprintf("Create a bill of materials for agent dependencies loaded by %s, including skills, prompts, scripts, models, MCP servers, and images.", resourceLabel),
-				"Pin versions by digest or commit, require trusted sources, and compare each component's declared metadata against executable behavior.",
-				"Run static and behavioral checks before installation and again whenever a third-party component updates.",
-			}, []string{
-				"Confirm the agent can only install or load allowlisted components from approved registries.",
-				"Verify no component can silently exfiltrate files, credentials, code, or tool outputs outside the intended boundary.",
-				"Check audit logs for component changes, install events, and newly requested permissions.",
-			}
+			"Freeze the current skill, plugin, model, MCP server, and image versions until provenance is reviewed.",
+			"Disable components that are unpinned, recently changed, or able to reach credentials, files, shell, or network egress.",
+		}, []string{
+			fmt.Sprintf("Create a bill of materials for agent dependencies loaded by %s, including skills, prompts, scripts, models, MCP servers, and images.", resourceLabel),
+			"Pin versions by digest or commit, require trusted sources, and compare each component's declared metadata against executable behavior.",
+			"Run static and behavioral checks before installation and again whenever a third-party component updates.",
+		}, []string{
+			"Confirm the agent can only install or load allowlisted components from approved registries.",
+			"Verify no component can silently exfiltrate files, credentials, code, or tool outputs outside the intended boundary.",
+			"Check audit logs for component changes, install events, and newly requested permissions.",
+		}
 	case "http-hardening":
 		return []string{
-				"Apply missing security headers and cookie flags at the edge or origin before relying on browser clients.",
-				"Review routes setting cookies and treat missing Secure, HttpOnly, or SameSite as session-hardening work.",
-			}, []string{
-				fmt.Sprintf("Define the response-header baseline for %s by route type: browser page, API response, redirect, and static asset.", resourceLabel),
-				"Enforce HSTS on HTTPS surfaces where safe, X-Content-Type-Options, Referrer-Policy, CSP or frame-ancestors for browser routes, and strict session cookie flags.",
-				"Move the baseline into ingress/CDN/WAF or framework middleware so app teams cannot drift route-by-route.",
-			}, []string{
-				"Re-run HEAD and GET probes and confirm the missing or weak header/cookie evidence is gone.",
-				"Verify browser-facing pages keep CSP and clickjacking controls while API clients continue to function.",
-				"Add deployment tests that fail when required headers or cookie flags disappear.",
-			}
+			"Apply missing security headers and cookie flags at the edge or origin before relying on browser clients.",
+			"Review routes setting cookies and treat missing Secure, HttpOnly, or SameSite as session-hardening work.",
+		}, []string{
+			fmt.Sprintf("Define the response-header baseline for %s by route type: browser page, API response, redirect, and static asset.", resourceLabel),
+			"Enforce HSTS on HTTPS surfaces where safe, X-Content-Type-Options, Referrer-Policy, CSP or frame-ancestors for browser routes, and strict session cookie flags.",
+			"Move the baseline into ingress/CDN/WAF or framework middleware so app teams cannot drift route-by-route.",
+		}, []string{
+			"Re-run HEAD and GET probes and confirm the missing or weak header/cookie evidence is gone.",
+			"Verify browser-facing pages keep CSP and clickjacking controls while API clients continue to function.",
+			"Add deployment tests that fail when required headers or cookie flags disappear.",
+		}
 	case "cors-misconfiguration":
 		return []string{
-				"Disable wildcard, reflected, or credentialed CORS behavior on sensitive routes until intended origins are documented.",
-				"Review access logs for requests with unusual Origin or Access-Control-Request-* headers.",
-			}, []string{
-				fmt.Sprintf("Create an explicit allowed-origin list for %s and apply it only to routes that need browser cross-origin access.", resourceLabel),
-				"Disable Access-Control-Allow-Credentials unless the route requires it and has route-specific origin validation.",
-				"Make CORS decisions before sensitive data is produced and keep preflight behavior consistent with actual route authorization.",
-			}, []string{
-				"Replay hostile Origin and preflight probes and confirm they no longer receive readable or credentialed access.",
-				"Verify approved origins still work for required product flows.",
-				"Assert sensitive authenticated responses cannot be read from untrusted origins.",
-			}
+			"Disable wildcard, reflected, or credentialed CORS behavior on sensitive routes until intended origins are documented.",
+			"Review access logs for requests with unusual Origin or Access-Control-Request-* headers.",
+		}, []string{
+			fmt.Sprintf("Create an explicit allowed-origin list for %s and apply it only to routes that need browser cross-origin access.", resourceLabel),
+			"Disable Access-Control-Allow-Credentials unless the route requires it and has route-specific origin validation.",
+			"Make CORS decisions before sensitive data is produced and keep preflight behavior consistent with actual route authorization.",
+		}, []string{
+			"Replay hostile Origin and preflight probes and confirm they no longer receive readable or credentialed access.",
+			"Verify approved origins still work for required product flows.",
+			"Assert sensitive authenticated responses cannot be read from untrusted origins.",
+		}
 	case "tls-posture":
 		return []string{
-				"Force HTTPS or close cleartext HTTP reachability where the endpoint carries sessions, tokens, or sensitive data.",
-				"Disable TLS 1.0 and TLS 1.1 at the first terminating edge that accepts public traffic.",
-			}, []string{
-				fmt.Sprintf("Document where TLS terminates for %s and apply a modern protocol/cipher policy there.", resourceLabel),
-				"Enable HSTS on browser-facing HTTPS routes once redirect and subdomain behavior is safe.",
-				"Ensure internal origin traffic is either private, encrypted, or covered by explicit compensating controls.",
-			}, []string{
-				"Confirm HTTP redirects to HTTPS or fails closed from an external vantage point.",
-				"Verify TLS 1.0 and TLS 1.1 handshakes fail and TLS 1.2/1.3 remain available.",
-				"Confirm HSTS appears on HTTPS browser-facing responses where intended.",
-			}
+			"Force HTTPS or close cleartext HTTP reachability where the endpoint carries sessions, tokens, or sensitive data.",
+			"Disable TLS 1.0 and TLS 1.1 at the first terminating edge that accepts public traffic.",
+		}, []string{
+			fmt.Sprintf("Document where TLS terminates for %s and apply a modern protocol/cipher policy there.", resourceLabel),
+			"Enable HSTS on browser-facing HTTPS routes once redirect and subdomain behavior is safe.",
+			"Ensure internal origin traffic is either private, encrypted, or covered by explicit compensating controls.",
+		}, []string{
+			"Confirm HTTP redirects to HTTPS or fails closed from an external vantage point.",
+			"Verify TLS 1.0 and TLS 1.1 handshakes fail and TLS 1.2/1.3 remain available.",
+			"Confirm HSTS appears on HTTPS browser-facing responses where intended.",
+		}
 	case "sensitive-path":
 		return []string{
-				"Block or authenticate exposed docs, schemas, metrics, debug, admin, config, and source metadata paths.",
-				"Review the discovered path responses for secrets, internal hosts, privileged verbs, stack traces, or implementation details.",
-			}, []string{
-				fmt.Sprintf("Define the public route inventory for %s and move every operator-only route behind auth or a private network.", resourceLabel),
-				"Serve API documentation and schemas from an authenticated developer portal when they describe non-public behavior.",
-				"Disable production debug, actuator, server-status, source metadata, and raw config endpoints unless explicitly approved.",
-			}, []string{
-				"Forced-browse the sensitive-path list and confirm unapproved paths return 401, 403, 404, or an approved public response.",
-				"Verify route enumeration is logged with source IP, path, status, edge, and origin context.",
-				"Confirm product-required public docs still expose only intended public API behavior.",
-			}
+			"Block or authenticate exposed docs, schemas, metrics, debug, admin, config, and source metadata paths.",
+			"Review the discovered path responses for secrets, internal hosts, privileged verbs, stack traces, or implementation details.",
+		}, []string{
+			fmt.Sprintf("Define the public route inventory for %s and move every operator-only route behind auth or a private network.", resourceLabel),
+			"Serve API documentation and schemas from an authenticated developer portal when they describe non-public behavior.",
+			"Disable production debug, actuator, server-status, source metadata, and raw config endpoints unless explicitly approved.",
+		}, []string{
+			"Forced-browse the sensitive-path list and confirm unapproved paths return 401, 403, 404, or an approved public response.",
+			"Verify route enumeration is logged with source IP, path, status, edge, and origin context.",
+			"Confirm product-required public docs still expose only intended public API behavior.",
+		}
 	case "risky-methods":
 		return []string{
-				"Deny unused write-capable or tunneling HTTP methods at the edge before traffic reaches the application.",
-				"Confirm state-changing methods require route-specific authentication and authorization.",
-			}, []string{
-				fmt.Sprintf("Document allowed methods for each route family on %s and reject everything else.", resourceLabel),
-				"Disable TRACE and CONNECT on public application surfaces unless there is a tightly scoped operational need.",
-				"Review method override headers and proxy behavior so denied verbs cannot be reintroduced upstream.",
-			}, []string{
-				"Re-run OPTIONS and harmless method probes and confirm unused methods are no longer advertised or accepted.",
-				"Verify legitimate write routes still require proper authorization and CSRF/session controls where browser-facing.",
-				"Assert method override headers cannot bypass edge or app policy.",
-			}
+			"Deny unused write-capable or tunneling HTTP methods at the edge before traffic reaches the application.",
+			"Confirm state-changing methods require route-specific authentication and authorization.",
+		}, []string{
+			fmt.Sprintf("Document allowed methods for each route family on %s and reject everything else.", resourceLabel),
+			"Disable TRACE and CONNECT on public application surfaces unless there is a tightly scoped operational need.",
+			"Review method override headers and proxy behavior so denied verbs cannot be reintroduced upstream.",
+		}, []string{
+			"Re-run OPTIONS and harmless method probes and confirm unused methods are no longer advertised or accepted.",
+			"Verify legitimate write routes still require proper authorization and CSRF/session controls where browser-facing.",
+			"Assert method override headers cannot bypass edge or app policy.",
+		}
 	case "header-trust":
 		return []string{
-				"Reject hostile Host, X-Forwarded-Host, X-Original-URL, and X-Rewrite-URL values at the first trusted edge.",
-				"Disable header-driven routing, redirects, reset-link generation, and auth decisions until trusted proxy normalization is confirmed.",
-			}, []string{
-				fmt.Sprintf("Configure %s to derive canonical origins and tenants from trusted configuration, not raw request headers.", resourceLabel),
-				"Allow proxy headers only from known ingress/CDN/load-balancer hops and strip or overwrite them everywhere else.",
-				"Separate public app routes from operator/admin routes so rewrite headers cannot cross the control-plane boundary.",
-			}, []string{
-				"Replay hostile Host and X-Forwarded-Host probes and confirm redirects never point at attacker-controlled hosts.",
-				"Replay X-Original-URL and X-Rewrite-URL probes and confirm auth challenges and routing do not weaken.",
-				"Verify edge and application logs include normalized host, original host, and proxy source context for suspicious requests.",
-			}
+			"Reject hostile Host, X-Forwarded-Host, X-Original-URL, and X-Rewrite-URL values at the first trusted edge.",
+			"Disable header-driven routing, redirects, reset-link generation, and auth decisions until trusted proxy normalization is confirmed.",
+		}, []string{
+			fmt.Sprintf("Configure %s to derive canonical origins and tenants from trusted configuration, not raw request headers.", resourceLabel),
+			"Allow proxy headers only from known ingress/CDN/load-balancer hops and strip or overwrite them everywhere else.",
+			"Separate public app routes from operator/admin routes so rewrite headers cannot cross the control-plane boundary.",
+		}, []string{
+			"Replay hostile Host and X-Forwarded-Host probes and confirm redirects never point at attacker-controlled hosts.",
+			"Replay X-Original-URL and X-Rewrite-URL probes and confirm auth challenges and routing do not weaken.",
+			"Verify edge and application logs include normalized host, original host, and proxy source context for suspicious requests.",
+		}
 	case "cache-policy":
 		return []string{
-				"Apply no-store or private Cache-Control to session-like responses that carry cookies, auth state, user data, or tenant-specific data.",
-				"Purge CDN, reverse-proxy, and browser-relevant caches for routes that may have stored session-like content.",
-			}, []string{
-				fmt.Sprintf("Define route-level cache policy for %s and enforce it consistently at app, CDN, and ingress layers.", resourceLabel),
-				"Use Vary on Authorization, Cookie, Origin, or tenant state when authenticated API caching is explicitly approved.",
-				"Prevent service workers and client caches from retaining sensitive API responses unless there is a documented product requirement.",
-			}, []string{
-				"Re-run HEAD/GET probes and confirm cookie/auth-like responses include approved Cache-Control behavior.",
-				"Confirm CDN/reverse-proxy cache diagnostics show misses or private handling for session-like responses.",
-				"Assert public cacheable assets still cache correctly without sharing user-specific content.",
-			}
+			"Apply no-store or private Cache-Control to session-like responses that carry cookies, auth state, user data, or tenant-specific data.",
+			"Purge CDN, reverse-proxy, and browser-relevant caches for routes that may have stored session-like content.",
+		}, []string{
+			fmt.Sprintf("Define route-level cache policy for %s and enforce it consistently at app, CDN, and ingress layers.", resourceLabel),
+			"Use Vary on Authorization, Cookie, Origin, or tenant state when authenticated API caching is explicitly approved.",
+			"Prevent service workers and client caches from retaining sensitive API responses unless there is a documented product requirement.",
+		}, []string{
+			"Re-run HEAD/GET probes and confirm cookie/auth-like responses include approved Cache-Control behavior.",
+			"Confirm CDN/reverse-proxy cache diagnostics show misses or private handling for session-like responses.",
+			"Assert public cacheable assets still cache correctly without sharing user-specific content.",
+		}
 	case "api-resource-controls":
 		return []string{
-				"Add or tighten server-side throttles on authentication, search, export, GraphQL, upload, and third-party-cost paths.",
-				"Log repeated expensive requests, high-cardinality clients, and quota failures before raising limits.",
-			}, []string{
-				fmt.Sprintf("Define abuse budgets for %s by route: rate, burst, payload size, query depth/cost, pagination, and operation count.", resourceLabel),
-				"Enforce limits before expensive downstream work starts and return consistent backoff or quota responses.",
-				"Expose enough rate-limit or retry-after telemetry for operators and well-behaved clients without leaking sensitive policy internals.",
-			}, []string{
-				"Run bounded abuse tests that prove throttles, query limits, upload limits, and backoff responses activate before resource exhaustion.",
-				"Confirm legitimate clients still succeed within documented quotas.",
-				"Verify abuse-control events appear in logs, metrics, and alerting with source, route, actor, and limit context.",
-			}
+			"Add or tighten server-side throttles on authentication, search, export, GraphQL, upload, and third-party-cost paths.",
+			"Log repeated expensive requests, high-cardinality clients, and quota failures before raising limits.",
+		}, []string{
+			fmt.Sprintf("Define abuse budgets for %s by route: rate, burst, payload size, query depth/cost, pagination, and operation count.", resourceLabel),
+			"Enforce limits before expensive downstream work starts and return consistent backoff or quota responses.",
+			"Expose enough rate-limit or retry-after telemetry for operators and well-behaved clients without leaking sensitive policy internals.",
+		}, []string{
+			"Run bounded abuse tests that prove throttles, query limits, upload limits, and backoff responses activate before resource exhaustion.",
+			"Confirm legitimate clients still succeed within documented quotas.",
+			"Verify abuse-control events appear in logs, metrics, and alerting with source, route, actor, and limit context.",
+		}
 	default:
 		return []string{
-				"Contain the exposed control with the smallest safe change first.",
-			}, []string{
-				fmt.Sprintf("Define the intended access policy for %s and align configuration to that policy.", resourceLabel),
-			}, []string{
-				"Re-run the smallest read-only validation step and confirm the risky behavior is gone.",
-			}
+			"Contain the exposed control with the smallest safe change first.",
+		}, []string{
+			fmt.Sprintf("Define the intended access policy for %s and align configuration to that policy.", resourceLabel),
+		}, []string{
+			"Re-run the smallest read-only validation step and confirm the risky behavior is gone.",
+		}
 	}
 }
 
