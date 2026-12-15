@@ -99,11 +99,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: macos-latest
+          - os: ubuntu-latest
             goos: darwin
             goarch: amd64
             binary: clanker
-          - os: macos-latest
+          - os: ubuntu-latest
             goos: darwin
             goarch: arm64
             binary: clanker

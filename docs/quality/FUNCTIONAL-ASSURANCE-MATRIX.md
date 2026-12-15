@@ -124,10 +124,10 @@ history. Current candidate changes and verification:
 - [x] TypeScript check + production build — passed (local)
 - [x] gosec — 0 issues (local + CI)
 - [x] govulncheck — CI pass
-- [x] Trivy container scan — local re-verification pending/last CI fix applied (go-jose 4.1.9)
-- [ ] Playwright full suite — per-browser CI runs pending
-- [ ] Native Windows CI tests — run pending
-- [ ] Playwright full suite green (legacy baseline 112/124 superseded by per-browser CI)
+- [x] Trivy container scan — CI pass with Go 1.27.5 and go-jose 4.1.9
+- [x] Playwright full suite — Chromium, Firefox and WebKit all pass in CI (run 49654646361); legacy 112/124 baseline superseded
+- [x] Native Windows CI tests — PowerShell installer and Windows agent/watcher/service tests pass in CI
+- [x] govulncheck / gosec / npm audit — all pass in CI/Security run 49654646419
 - [ ] Windows app detection / vulnerable Windows state on real VM — BLOCKED (no disposable VM)
 - [ ] Linux vulnerable-state VM validation — BLOCKED (no disposable VM)
 - [ ] Agent release signing/publication — BLOCKED (signing key not available)
