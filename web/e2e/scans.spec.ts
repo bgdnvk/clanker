@@ -8,7 +8,23 @@ async function jobs(page: Page): Promise<Job[]> {
   return data.jobs ?? [];
 }
 
+// Scans run asynchronously in the server. Wait for any prior test's job to reach
+// a terminal state before snapshotting counts, otherwise a report can appear
+// between the "before" and "after" reads of a later test.
+async function waitForScansIdle(page: Page) {
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    const active = (await jobs(page)).filter((j) => j.status === "running" || j.status === "queued");
+    if (active.length === 0) return;
+    await page.waitForTimeout(150);
+  }
+  throw new Error("scan jobs did not become idle");
+}
+
 test.describe("scan workflow", () => {
+  test.beforeEach(async ({ page }) => {
+    await waitForScansIdle(page);
+  });
   test("offers the assessment types advertised by the API", async ({ page }) => {
     const settings = await apiGet<{ capabilities: Record<string, boolean> }>(page, "/api/settings");
     await page.goto("/scans/new");
@@ -98,6 +114,7 @@ test.describe("scan workflow", () => {
     await expect(start).toHaveCount(0);
     const after = (await jobs(page)).length;
     expect(after).toBe(before + 1);
+    await waitForScansIdle(page);
   });
 
   test("a cancelled scan stops, stays cancelled and records no report", async ({ page }) => {
@@ -113,15 +130,18 @@ test.describe("scan workflow", () => {
     const job = (await created.json()) as Job;
 
     const cancel = page.getByRole("button", { name: /Cancel scan/i });
-    if (!(await cancel.isVisible().catch(() => false))) {
-      test.skip(true, "scan completed before it could be cancelled");
-    }
+    await expect(cancel).toBeVisible({ timeout: 10_000 });
     await cancel.click();
     await expect(page.getByText(/Scan canceled/i)).toBeVisible();
 
-    // The backend must agree, and must not have stored a report for this run.
-    const status = await apiGet<{ job: Job | null; report_available: boolean }>(page, `/api/scans/${job.id}`);
-    expect(["canceled", "failed", "completed"]).toContain(status.job?.status);
+    // The backend must agree and reach a terminal state, and must not store a
+    // report for the cancelled run.
+    await expect
+      .poll(async () => {
+        const detail = await apiGet<{ job: Job | null }>(page, `/api/scans/${job.id}`);
+        return detail.job?.status ?? "";
+      }, { timeout: 20_000 })
+      .toMatch(/^(canceled|failed|completed)$/);
     const after = await apiGet<{ items: { id: string }[] }>(page, "/api/reports");
     expect(after.items.length).toBe(before.items.length);
   });

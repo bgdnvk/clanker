@@ -125,6 +125,9 @@ func build(path string) error {
 }
 
 func report(host, id string, inv model.Inventory, findings []model.Finding, now time.Time) model.Report {
+	if findings == nil {
+		findings = []model.Finding{}
+	}
 	summary := model.Summary{
 		Total:      len(findings),
 		BySeverity: map[string]int{},

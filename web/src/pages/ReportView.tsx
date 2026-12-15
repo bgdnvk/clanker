@@ -53,7 +53,7 @@ export default function ReportView({ id }: { id: string }) {
   if (error) return <ErrorState message={error.message} onRetry={reload} />;
   if (!data) return null;
 
-  const findings = (data.findings as unknown as ReportFinding[]).filter((f) => f.affected !== "not_affected");
+  const findings = ((data.findings ?? []) as unknown as ReportFinding[]).filter((f) => f.affected !== "not_affected");
   const summary = data.summary;
 
   return (

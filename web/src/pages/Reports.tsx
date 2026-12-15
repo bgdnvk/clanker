@@ -15,37 +15,37 @@ const FORMATS = ["json", "markdown", "sarif", "html"] as const;
 export default function Reports({ embedded = false }: { embedded?: boolean }) {
   const { data, error, loading, reload } = useAsync(() => api.reports());
   const { push } = useToast();
+  const softwareInventoryButton = (
+    <Button
+      onClick={async () => {
+        try {
+          const name = await downloadSoftwareInventory({ format: "csv" });
+          push(`Downloaded ${name}`);
+        } catch (err) {
+          push(err instanceof Error ? err.message : String(err), "error");
+        }
+      }}
+    >
+      <Download className="h-4 w-4" aria-hidden="true" />
+      Software inventory (all hosts)
+    </Button>
+  );
 
   return (
     <div className={embedded ? "space-y-3" : undefined}>
       {embedded ? (
-        <p className="text-sm text-muted">
-          Stored assessments, newest first. Every export preserves evidence, confidence, sources and stated
-          limitations.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-muted">
+            Stored assessments, newest first. Every export preserves evidence, confidence, sources and stated
+            limitations.
+          </p>
+          {softwareInventoryButton}
+        </div>
       ) : (
       <PageHeader
         title="Reports"
         description="Stored assessments. Every export preserves evidence, confidence, sources and stated limitations."
-        actions={
-          <>
-            {/* The asset register, not the findings report: one row per installed
-                package per host, newest assessment each. */}
-            <Button
-              onClick={async () => {
-                try {
-                  const name = await downloadSoftwareInventory({ format: "csv" });
-                  push(`Downloaded ${name}`);
-                } catch (err) {
-                  push(err instanceof Error ? err.message : String(err), "error");
-                }
-              }}
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Software inventory (all hosts)
-            </Button>
-          </>
-        }
+        actions={softwareInventoryButton}
       />
       )}
 

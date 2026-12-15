@@ -252,7 +252,7 @@ type sarifLogicalLocation struct {
 
 func renderSARIF(w io.Writer, rep model.Report) error {
 	rules := map[string]sarifRule{}
-	var results []sarifResult
+	results := make([]sarifResult, 0, len(rep.Findings))
 	for _, f := range rep.Findings {
 		if f.Affected == model.ApplicabilityNotAffected {
 			continue

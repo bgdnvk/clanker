@@ -32,7 +32,9 @@ test.describe("reports", () => {
   test("exports are valid in every advertised format", async ({ page }) => {
     const api = await apiGet<{ items: Run[] }>(page, "/api/reports");
     test.skip(api.items.length === 0, "no stored reports");
-    const id = api.items[0].id;
+    // Pick a report with findings so SARIF result assertions are meaningful even
+    // when this spec runs standalone without other specs creating reports.
+    const id = (api.items.find((r) => r.findings > 0) ?? api.items[0]).id;
     const token = process.env.CLANKER_GUARD_TOKEN ?? "e2e-token";
 
     const json = await page.request.get(`/api/reports/${id}/export?format=json`, { headers: { "X-Guard-Token": token } });
@@ -155,9 +157,11 @@ test.describe("reports", () => {
     }
 
     await page.goto("/reports");
+    const exportButton = page.getByRole("button", { name: /Software inventory \(all hosts\)/ });
+    await expect(exportButton).toBeVisible({ timeout: 20_000 });
     const [download] = await Promise.all([
-      page.waitForEvent("download"),
-      page.getByRole("button", { name: /Software inventory \(all hosts\)/ }).click(),
+      page.waitForEvent("download", { timeout: 30_000 }),
+      exportButton.click(),
     ]);
     expect(download.suggestedFilename()).toBe("clanker-guard-software-inventory.csv");
     await expect(page).toHaveURL(/\/reports$/);
@@ -173,6 +177,6 @@ test.describe("reports", () => {
     const api = await apiGet<{ items: Run[] }>(page, "/api/reports");
     test.skip(api.items.length === 0, "no stored reports");
     await page.goto(`/reports/${api.items[0].id}`);
-    await expect(page.getByText(/not a statement that the environment is secure/i)).toBeVisible();
+    await expect(page.getByText(/not a statement that the environment is secure/i).first()).toBeVisible();
   });
 });

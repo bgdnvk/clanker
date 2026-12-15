@@ -210,3 +210,33 @@ func TestDelta(t *testing.T) {
 		t.Fatalf("expected 1 resolved finding, got %d", len(rep2.Delta.ResolvedFindings))
 	}
 }
+
+// TestSARIFEmptyFindingsUsesEmptyResultsArray pins the compatibility fix for
+// historical reports whose findings array was serialized as null: exports must
+// still produce valid SARIF with an empty results array rather than null.
+func TestSARIFEmptyFindingsUsesEmptyResultsArray(t *testing.T) {
+	rep := model.Report{
+		SchemaVersion: SchemaVersion,
+		ReportID:      "SCAN-EMPTY",
+		Metadata:      model.ScanMetadata{Host: "host1", ToolVersion: "test"},
+		Findings:      nil,
+	}
+	var buf strings.Builder
+	if err := Render(&buf, rep, "sarif"); err != nil {
+		t.Fatalf("render sarif: %v", err)
+	}
+	var doc struct {
+		Runs []struct {
+			Results []any `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal([]byte(buf.String()), &doc); err != nil {
+		t.Fatalf("decode sarif: %v", err)
+	}
+	if len(doc.Runs) != 1 || doc.Runs[0].Results == nil || len(doc.Runs[0].Results) != 0 {
+		t.Fatalf("empty report SARIF results = %+v, want []", doc.Runs)
+	}
+	if strings.Contains(buf.String(), `"results": null`) {
+		t.Fatalf("SARIF results must be an empty array, got null:\n%s", buf.String())
+	}
+}
