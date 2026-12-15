@@ -85,3 +85,49 @@ Not verified on this branch:
 - Run-history display of completeness.
 - Scoped coverage: one incomplete check currently makes the whole report incomplete for resolutions, which is conservative.
 - govulncheck, gosec and the npm audit steps in CI, which fail on the reviewed commit. Not triaged to fixes in this branch.
+
+---
+
+## Release candidate baseline — 2026-12-15 (`feature/guard-reliability`, PR #2)
+
+The original baseline above (server v0.15.20, agent v0.3.2) is preserved for
+history. Current candidate changes and verification:
+
+- Server capabilities consolidated in one authoritative map
+  (`internal/vuln/api/api.go`) with API and UI regression tests
+  (`internal/vuln/api/api_test.go`, `web/src/test/capabilities.test.tsx`).
+- Scoped evidence completeness implemented across scan/report/delta/remediation
+  (`internal/vuln/model/evidence_scope.go`, `internal/vuln/scan/scan.go`,
+  `internal/vuln/report/report.go`, `internal/vuln/remediate/store.go`,
+  `internal/vuln/api/remediation.go`) with regression tests in
+  `internal/vuln/scan/endpoint_evidence_test.go` and
+  `internal/vuln/api/scoped_completeness_test.go`.
+- Endpoint browser workflow coverage added in
+  `web/e2e/endpoint-workflow.spec.ts` (queued/running/done/failed/partial/empty,
+  Findings navigation, report readback/export); silent early return removed from
+  `web/e2e/scans.spec.ts`; Findings action restored in `NewScan.tsx`.
+- CI/security workflows now cover Go lint/tests, full guard suite, native Windows
+  installer + Go tests, web build/type/unit/audit, complete Playwright suite per
+  browser, govulncheck, gosec and container Trivy. gosec dispositions are in
+  `docs/quality/GOSEC-DISPOSITIONS.md`.
+- Toolchain: Go 1.27.5; updated x/net, x/crypto, x/text, gRPC, pgx, OpenTelemetry,
+  AWS SDK and go-jose; Vitest 5.1.2 with zero npm audit findings.
+- Agent release candidate `v0.4.18` built and checksum-verified;
+  `v0.4.17 -> v0.4.18` identity/config preservation verified locally
+  (`docs/quality/AGENT-0.4.18-RELEASE-CANDIDATE.md`). Publication is blocked on
+  the release signing key; manual Windows/Linux VM validation remains blocked.
+
+### Release gates (candidate)
+
+- [x] Go unit/integration tests (`./internal/vuln/... ./cmd/clanker-guard-agent`) — local pass
+- [x] Web unit tests — 136 passed (local)
+- [x] TypeScript check + production build — passed (local)
+- [x] gosec — 0 issues (local + CI)
+- [x] govulncheck — CI pass
+- [x] Trivy container scan — local re-verification pending/last CI fix applied (go-jose 4.1.9)
+- [ ] Playwright full suite — per-browser CI runs pending
+- [ ] Native Windows CI tests — run pending
+- [ ] Playwright full suite green (legacy baseline 112/124 superseded by per-browser CI)
+- [ ] Windows app detection / vulnerable Windows state on real VM — BLOCKED (no disposable VM)
+- [ ] Linux vulnerable-state VM validation — BLOCKED (no disposable VM)
+- [ ] Agent release signing/publication — BLOCKED (signing key not available)

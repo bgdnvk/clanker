@@ -54,12 +54,9 @@ jobs:
         run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/clanker-guard-agent
 
   test:
-    name: Go tests (${{ matrix.os }})
+    name: Go tests
     needs: lint
-    strategy:
-      matrix:
-        os: [macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -195,12 +192,17 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Build the UI the harness serves
+        working-directory: web
+        run: npm run build
+
       - name: Install Playwright browser
         working-directory: web
         run: npx playwright install --with-deps ${{ matrix.browser }}
 
       - name: Build the deterministic e2e fixture
         run: |
+          mkdir -p web/.e2e
           rm -f web/.e2e/fixture.db
           go run ./web/e2e/fixture -o web/.e2e/fixture.db
 

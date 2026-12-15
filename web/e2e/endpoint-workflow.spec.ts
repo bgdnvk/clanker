@@ -27,7 +27,7 @@ test.describe("endpoint scan workflow", () => {
   test("queues, runs, completes, reads back and exports an endpoint report", async ({ page }) => {
     const issues = trackIssues(page);
     const endpoint = await enrollEndpoint(page, "e2e-endpoint-done");
-    const reportId = "SCAN-E2E-DONE";
+    const reportId = `SCAN-E2E-DONE-${endpoint.id}`;
     await startEndpointScan(page, endpoint.host);
 
     // Queued: the request names the endpoint and says it is waiting.
@@ -78,7 +78,7 @@ test.describe("endpoint scan workflow", () => {
 
   test("shows failed status and keeps the partial finding with its incomplete evidence", async ({ page }) => {
     const endpoint = await enrollEndpoint(page, "e2e-endpoint-partial");
-    const reportId = "SCAN-E2E-PARTIAL";
+    const reportId = `SCAN-E2E-PARTIAL-${endpoint.id}`;
     await startEndpointScan(page, endpoint.host);
     const task = await claimEndpointTask(page, endpoint);
     const report = endpointReport(endpoint.host, reportId, {
@@ -115,7 +115,7 @@ test.describe("endpoint scan workflow", () => {
 
   test("handles an empty complete result and a missing report honestly", async ({ page }) => {
     const endpoint = await enrollEndpoint(page, "e2e-endpoint-empty");
-    const reportId = "SCAN-E2E-EMPTY";
+    const reportId = `SCAN-E2E-EMPTY-${endpoint.id}`;
     await startEndpointScan(page, endpoint.host);
     const task = await claimEndpointTask(page, endpoint);
     const report = endpointReport(endpoint.host, reportId, { complete: true, findings: [] });
