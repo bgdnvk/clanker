@@ -174,7 +174,18 @@ export function endpointReport(
         limitations: [],
       },
     },
-    inventory: { asset: { hostname: host, os: "Ubuntu", os_version: "24.04", arch: "amd64" }, packages: [] },
+    inventory: {
+      asset: { hostname: host, os: "Ubuntu", os_version: "24.04", arch: "amd64" },
+      packages: [
+        {
+          name: "openssl",
+          version: "3.0.11-0ubuntu3.1",
+          ecosystem: "Ubuntu:24.04",
+          source: "dpkg",
+          manager: "dpkg",
+        },
+      ],
+    },
     findings,
     summary: {
       total: findings.length,
