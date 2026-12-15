@@ -134,6 +134,33 @@ Exit codes (administrative commands): 0 ok, 1 general, 2 degraded,
 }
 
 func cmdScan(args []string) int {
+	return boundedScan(args, maxTaskDuration, 5*time.Second)
+}
+
+// Only the standalone CLI uses this guard. Returning to main ends the process
+// even if a collector cannot be interrupted by context cancellation.
+func boundedScan(args []string, limit, grace time.Duration) int {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- foregroundScan(ctx, args) }()
+	select {
+	case code := <-done:
+		if ctx.Err() == nil {
+			return code
+		}
+	case <-ctx.Done():
+		// Allow normal cleanup (transactions, subprocesses, report files).
+		select {
+		case <-done:
+		case <-time.After(grace):
+		}
+	}
+	fmt.Fprintf(os.Stderr, "error: local scan exceeded %s; results may be incomplete\n", limit)
+	return 4
+}
+
+func foregroundScan(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	var (
@@ -170,10 +197,13 @@ func cmdScan(args []string) int {
 	if rep != nil {
 		progress = rep.progress
 		// Deliver anything left over from a previous outage before starting work.
-		rep.flushQueue(context.Background(), os.Stderr)
+		rep.flushQueue(ctx, os.Stderr)
 	}
 
-	res, err := scan.Run(context.Background(), scan.Options{
+	if ctx.Err() != nil {
+		return 4
+	}
+	res, err := scanRun(ctx, scan.Options{
 		CachePath:          *cachePath,
 		Offline:            *offline,
 		Format:             *format,
@@ -193,13 +223,16 @@ func cmdScan(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: "+err.Error())
 		return 4
 	}
+	if ctx.Err() != nil {
+		return 4
+	}
 	if !*quiet {
 		printSummary(res)
 	}
 	// A failed report must not change the assessment result: the findings are the
 	// product, the upload is telemetry.
 	if rep != nil {
-		_ = rep.upload(context.Background(), res, os.Stderr)
+		_ = rep.upload(ctx, res, os.Stderr)
 	}
 	return res.ExitCode
 }

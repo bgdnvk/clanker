@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/bgdnvk/clanker/internal/vuln/agent"
 )
 
 // Name is the unit/label/task name used everywhere.
@@ -482,11 +484,10 @@ func shortErr(err error) string {
 
 func (m *Manager) taskStatus(ctx context.Context) Status {
 	st := Status{Platform: m.goos}
-	out, err := m.Run(ctx, "schtasks", "/Query", "/TN", Name)
+	_, err := m.Run(ctx, "schtasks", "/Query", "/TN", Name)
 	if err == nil {
 		st.Installed = true
 		st.Enabled = true
-		st.Running = strings.Contains(strings.ToLower(out), "running")
 	}
 	// The scheduled task is refused on some managed machines and the
 	// installer falls back to a Startup shortcut. Status must reflect the
@@ -501,14 +502,12 @@ func (m *Manager) taskStatus(ctx context.Context) Status {
 			}
 		}
 	}
-	// Whether the watcher process is alive, however it was started.
-	if !st.Running {
-		if proc, perr := m.Run(ctx, "tasklist", "/FI", "IMAGENAME eq "+binaryName()+".exe", "/NH"); perr == nil &&
-			strings.Contains(strings.ToLower(proc), binaryName()) {
-			st.Running = true
-		}
+	// Task registration says nothing about liveness. An agent named by
+	// tasklist could be a scan or the status command itself.
+	running, probeErr := agent.WatcherRunning(ctx, m.ConfigPath)
+	st.Running = running
+	if probeErr != nil {
+		st.Detail = strings.TrimSpace(st.Detail + " watcher state unavailable: " + probeErr.Error())
 	}
 	return st
 }
-
-func binaryName() string { return Name }

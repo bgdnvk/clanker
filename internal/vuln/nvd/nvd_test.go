@@ -108,7 +108,7 @@ func TestParseRejectedRecord(t *testing.T) {
 	}
 }
 
-func openTestDB(t *testing.T) *sql.DB {
+func openTestDB(t testing.TB) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+t.TempDir()+"/nvd.db?_pragma=journal_mode(WAL)")
 	if err != nil {
@@ -520,5 +520,48 @@ func TestSyncDictionary(t *testing.T) {
 	total, deprecated, err := NewStore(db).DictionaryStats(ctx)
 	if err != nil || total != 2 || deprecated != 0 {
 		t.Fatalf("dictionary stats: %d/%d %v", total, deprecated, err)
+	}
+}
+
+// A missing product used to traverse the whole dictionary for every lookup.
+func BenchmarkDictionaryMiss(b *testing.B) {
+	db := openTestDB(b)
+	_, err := db.Exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i < 100000)
+		INSERT INTO nvd_cpes(cpe23,vendor,product)
+		SELECT 'key'||i,'vendor'||(i%500),'product'||i FROM seq`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	s := NewStore(db)
+	ctx := context.Background()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got, err := s.VendorsForProduct(ctx, "missing"); err != nil || len(got) != 0 {
+			b.Fatalf("lookup: %v %v", got, err)
+		}
+	}
+}
+
+func TestProductOnlyLookupUsesIndex(t *testing.T) {
+	db := openTestDB(t)
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+vendorsForProductSQL, "missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "SEARCH nvd_cpes") {
+		t.Fatalf("lookup needs a product index seek, got %v", plan)
 	}
 }

@@ -56,6 +56,9 @@ func EnsureSchema(db *sql.DB) error {
 		  last_modified TEXT
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_nvd_cpes_vp ON nvd_cpes(vendor, product)`,
+		// The vendor-first index cannot seek by product alone. A miss would
+		// otherwise walk the entire dictionary for each unknown application.
+		`CREATE INDEX IF NOT EXISTS idx_nvd_cpes_pv ON nvd_cpes(product, vendor)`,
 		`CREATE TABLE IF NOT EXISTS nvd_sync_history (
 		  seq         INTEGER PRIMARY KEY AUTOINCREMENT,
 		  source      TEXT NOT NULL,
@@ -517,12 +520,14 @@ func (s *Store) InvalidateEvalCache(ctx context.Context, cveID string) error {
 	return err
 }
 
+const vendorsForProductSQL = `SELECT DISTINCT vendor FROM nvd_cpes WHERE product = ?
+		ORDER BY vendor LIMIT 10`
+
 // VendorsForProduct returns the distinct vendors that publish a dictionary
 // product with this exact product name. Used for conservative identity
 // resolution: multiple vendors means the name is ambiguous.
 func (s *Store) VendorsForProduct(ctx context.Context, product string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT vendor FROM nvd_cpes WHERE product = ?
-		ORDER BY vendor LIMIT 10`, strings.ToLower(product))
+	rows, err := s.db.QueryContext(ctx, vendorsForProductSQL, strings.ToLower(product))
 	if err != nil {
 		return nil, err
 	}

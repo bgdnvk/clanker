@@ -8,6 +8,8 @@
 #   * The artifact is verified against its published SHA-256 before it is used.
 #   * With -Server the agent enrolls, reports only to that server, and installs a
 #     background task so the dashboard can ask it for scans (-NoService opts out).
+#   * Installation does not wait for an assessment by default. -Scan explicitly
+#     requests a foreground assessment after service setup. -NoScan wins if both are set.
 #   * With -AutoUpdate the agent checks the signed release origin about once a
 #     day and replaces itself when a newer verified version exists.
 #   * With -PullIntel the agent replaces its intelligence cache with the
@@ -47,15 +49,86 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
 $artifact = "clanker-guard-agent_windows_${arch}.exe"
 
 # --- progress helpers -------------------------------------------------------
-# Every stage prints [n/6] so an admin always knows what is happening and what
-# comes next; the download shows real byte progress. PowerShell 5.1-safe.
+# Count only the operations selected for this install. PowerShell 5.1-safe.
 $script:Stage = 0
-# download, verify, install + enroll? + service? + done
-$script:StageTotal = 4 + $(if ($Server) { 1 } else { 0 }) + $(if ($Server -and -not $NoService) { 1 } else { 0 })
+$runScan = $Scan -and -not $NoScan
+$installService = $Server -and -not $Watch -and -not $NoService
+$script:StageTotal = 4  # download, verify, install, done
+if ($Server) { $script:StageTotal++ }
+if ($runScan) { $script:StageTotal++ }
+if ($installService) { $script:StageTotal++ }
 function Write-Stage {
     param([string]$Text)
     $script:Stage++
     Write-Host ("[{0}/{1}] {2}" -f $script:Stage, $script:StageTotal, $Text) -ForegroundColor Cyan
+}
+
+function Write-NextSteps {
+    Write-Host ""
+    Write-Host "Next steps:"
+    Write-Host "  cgagent scan --local --format json --output findings.json"
+    Write-Host "  cgagent feeds update --with-osv"
+    Write-Host "  cgagent status"
+    Write-Host "  cgagent uninstall --yes"
+}
+
+function Complete-AgentInstall {
+    $report = $false
+    if ($Server) {
+        if (-not $EnrollToken) {
+            throw "-Server needs -EnrollToken (Settings -> Agents shows both)"
+        }
+        Write-Host ""
+        Write-Stage "enrolling with $Server"
+        Write-Host "  findings and status will be sent to that server only; nothing to a third party"
+        $enrollArgs = @("--server", $Server, "--enroll-token", $EnrollToken)
+        if ($AutoUpdate) { $enrollArgs += "--auto-update" }
+        if ($PullIntel) { $enrollArgs += "--pull-intel" }
+        & $dest enroll @enrollArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "enrollment failed; the agent is installed but not reporting"
+        }
+        $report = $true
+    }
+
+    if ($Watch -and -not $report) {
+        throw "-Watch needs -Server and -EnrollToken (the agent must be enrolled to receive scans)"
+    }
+
+    if ($installService) {
+        Write-Host ""
+        Write-Stage "installing the background service"
+        & $dest service install
+        if ($LASTEXITCODE -ne 0) {
+            throw "the agent is enrolled but the background service could not be installed"
+        }
+    } elseif ($report -and -not $Watch) {
+        Write-Host ""
+        Write-Warning "no service installed (-NoService); this endpoint is reachable only while you run: $dest watch"
+    }
+
+    if ($runScan) {
+        Write-Host ""
+        Write-Stage "running the requested local scan"
+        Write-Host "  Keep this window open. The scan may take several minutes without console output."
+        & $dest scan --local
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "The requested scan exited with code $LASTEXITCODE."
+        }
+    }
+
+    Write-Host ""
+    Write-Stage "installation complete"
+    if ($installService -or $Watch) {
+        Write-Host "  Check the first heartbeat with: cgagent health"
+    }
+    Write-NextSteps
+
+    if ($Watch) {
+        Write-Host ""
+        Write-Host "staying available: clanker-guard-agent watch (foreground)"
+        & $dest watch
+    }
 }
 
 function Download-File {
@@ -170,60 +243,7 @@ try {
         Write-Host "note: $BinDir is not on your PATH (-NoPath); use the full path or add it yourself"
     }
 
-    $report = $false
-    if ($Server) {
-        if (-not $EnrollToken) {
-            throw "-Server needs -EnrollToken (Settings -> Agents shows both)"
-        }
-        Write-Host ""
-        Write-Stage "enrolling with $Server"
-        Write-Host "  findings and status will be sent to that server only; nothing to a third party"
-        $enrollArgs = @("--server", $Server, "--enroll-token", $EnrollToken)
-        if ($AutoUpdate) { $enrollArgs += "--auto-update" }
-        if ($PullIntel) { $enrollArgs += "--pull-intel" }
-        & $dest enroll @enrollArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "enrollment failed; the agent is installed but not reporting"
-        }
-        $report = $true
-    }
-
-    Write-Host ""
-    Write-Host "Next steps:"
-    Write-Host "  cgagent scan --local --format json --output findings.json"
-    Write-Host "  cgagent feeds update --with-osv"
-    Write-Host "  cgagent status"
-    Write-Host "  cgagent uninstall --yes"
-
-    if (($Scan -or ($report -and -not $NoScan))) {
-        Write-Host ""
-        & $dest scan --local
-    }
-
-    if ($Watch) {
-        if (-not $report) {
-            throw "-Watch needs -Server and -EnrollToken (the agent must be enrolled to receive scans)"
-        }
-        Write-Host ""
-        Write-Host "staying available: clanker-guard-agent watch (foreground)"
-        & $dest watch
-    } elseif ($report -and -not $NoService) {
-        Write-Host ""
-        Write-Stage "installing the background service (scheduled task at logon)"
-        & $dest service install
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warning "could not install a service; this endpoint stays offline until you run: $dest watch"
-        }
-    } elseif ($report) {
-        Write-Host ""
-        Write-Warning "no service installed (-NoService); this endpoint is reachable only while you run: $dest watch"
-    }
-
-    Write-Host ""
-    Write-Stage "installation complete"
-    Write-Host "  The dashboard shows this endpoint after its first check-in, usually"
-    Write-Host "  within a minute. Watch progress any time with:"
-    Write-Host "    clanker-guard-agent logs"
+    Complete-AgentInstall
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

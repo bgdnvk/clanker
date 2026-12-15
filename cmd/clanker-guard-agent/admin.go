@@ -107,11 +107,9 @@ func statusForConfig(cfg agent.Config, config string) (adminStatus, error) {
 		st.Service.Detail = svc.Detail
 	}
 
-	// Overall: a fresh heartbeat is the strongest "running" signal there
-	// is — stronger than service-state detection, which the platform can
-	// get wrong (the Windows Startup-shortcut fallback is invisible to
-	// schtasks queries).
-	alive := st.Service.Running || (st.Heartbeat != nil && st.HeartbeatAgeS >= 0 && st.HeartbeatAgeS < 90)
+	// On Windows the per-config watcher lock is authoritative. A recent
+	// heartbeat can outlive a stopped watcher, especially during upgrades.
+	alive := st.Service.Running || (runtime.GOOS != "windows" && st.Heartbeat != nil && st.HeartbeatAgeS >= 0 && st.HeartbeatAgeS < 90)
 	switch {
 	case !st.Registered:
 		st.Overall, st.ExitCode = "not registered", agent.ExitAuth
@@ -119,7 +117,7 @@ func statusForConfig(cfg agent.Config, config string) (adminStatus, error) {
 		st.Overall, st.ExitCode = "installed but stopped", agent.ExitStopped
 	case !alive && !st.Service.Installed:
 		st.Overall, st.ExitCode = "service not installed", agent.ExitStopped
-	case st.Heartbeat == nil || st.HeartbeatAgeS < 0 || st.HeartbeatAgeS > 600:
+	case st.Heartbeat == nil || st.HeartbeatAgeS < 0 || st.HeartbeatAgeS >= 600:
 		st.Overall, st.ExitCode = "running but disconnected", agent.ExitConnectivity
 	default:
 		st.Overall, st.ExitCode = "healthy", agent.ExitOK
@@ -432,7 +430,9 @@ func proposeRepairs(mgr *service.Manager, path string) []repair {
 			},
 		})
 	}
-	if st, err := os.Stat(filepath.Dir(path)); err == nil && st.Mode().Perm()&0o077 != 0 {
+	// Windows directory access is governed by ACLs. Its synthetic Unix
+	// mode bits cannot establish that a repair is needed.
+	if st, err := os.Stat(filepath.Dir(path)); runtime.GOOS != "windows" && err == nil && st.Mode().Perm()&0o077 != 0 {
 		repairs = append(repairs, repair{
 			name:   "configuration directory permissions",
 			detail: fmt.Sprintf("%s is readable by other accounts", filepath.Dir(path)),
@@ -489,10 +489,14 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 	exe, _ := os.Executable()
 	mgr := service.New(exe, configPath)
 	svc := mgr.Current(context.Background())
+	startAdvice := "Start the service: clanker-guard-agent service start"
+	if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(svc.Path), ".cmd") {
+		startAdvice = "The Startup shortcut runs at sign-in. Sign out and back in to start the watcher."
+	}
 	if svc.Running {
 		record("Agent service", "pass", "running ("+svc.Platform+")", agent.ExitOK)
 	} else if svc.Installed {
-		record("Agent service", "fail", "installed but not running; start it with: clanker-guard-agent service start", agent.ExitStopped)
+		record("Agent service", "fail", "installed but not running. "+startAdvice, agent.ExitStopped)
 	} else {
 		record("Agent service", "warn", "no service registration; the endpoint is reachable only while the watcher runs", agent.ExitDegraded)
 	}
@@ -558,11 +562,14 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 		record("Heartbeat", "warn", "no heartbeat recorded; the watcher has not run since this build", agent.ExitDegraded)
 	}
 
-	// Duplicate processes: two watchers would double-claim tasks.
-	if n := duplicateProcesses(); n > 1 {
-		record("Duplicate processes", "fail", fmt.Sprintf("%d agent processes are running; stop the extras", n), agent.ExitGeneral)
-	} else {
-		record("Duplicate processes", "pass", "one agent process", agent.ExitOK)
+	// /proc cannot count Windows watchers. The exclusive lock checked
+	// above already identifies the sole watcher for this configuration.
+	if runtime.GOOS != "windows" {
+		if n := duplicateProcesses(); n > 1 {
+			record("Duplicate processes", "fail", fmt.Sprintf("%d agent processes are running; stop the extras", n), agent.ExitGeneral)
+		} else {
+			record("Duplicate processes", "pass", "one agent process", agent.ExitOK)
+		}
 	}
 
 	out.ExitCode = code
@@ -580,7 +587,7 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 	case agent.ExitConnectivity:
 		out.Action = "Check network access to the server and DNS resolution; the agent needs to reach " + cfg.Server + " over HTTPS."
 	case agent.ExitStopped:
-		out.Action = "Start the service: clanker-guard-agent service start"
+		out.Action = startAdvice
 	case agent.ExitPermissions:
 		out.Action = "Tighten permissions: chmod 600 " + configPath
 	case agent.ExitDegraded:
@@ -639,7 +646,7 @@ func serviceState(st adminStatus) string {
 }
 
 func serverState(st adminStatus) string {
-	if st.HeartbeatAgeS > 0 && st.HeartbeatAgeS < 600 {
+	if st.Heartbeat != nil && st.HeartbeatAgeS >= 0 && st.HeartbeatAgeS < 600 {
 		return "Connected"
 	}
 	if st.Heartbeat != nil {

@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -140,6 +142,7 @@ func TestRepairProposalsAndApply(t *testing.T) {
 	}
 	mgr := service.NewWithOS("/usr/bin/clanker-guard-agent", cfgPath, "windows")
 	mgr.Home = dir
+	mgr.StartupDir = dir
 	mgr.Run = func(ctx context.Context, name string, args ...string) (string, error) {
 		if name == "schtasks" && len(args) > 0 && args[0] == "/Query" {
 			return "", errors.New("task not found")
@@ -148,17 +151,24 @@ func TestRepairProposalsAndApply(t *testing.T) {
 	}
 
 	proposals := proposeRepairs(mgr, cfgPath)
-	if len(proposals) != 2 {
-		t.Fatalf("expected 2 proposals (registration + permissions), got %d", len(proposals))
-	}
-	// Applying the permission repair must restore privacy without touching
-	// anything else.
-	if err := proposals[1].apply(); err != nil {
-		t.Fatal(err)
-	}
-	st, _ := os.Stat(dir)
-	if st.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("permission repair did not take: %o", st.Mode().Perm())
+	if runtime.GOOS == "windows" {
+		if len(proposals) != 1 || proposals[0].name != "service registration" {
+			t.Fatalf("Windows must not propose chmod based on synthetic mode bits: %+v", proposals)
+		}
+	} else {
+		if len(proposals) != 2 {
+			t.Fatalf("expected 2 proposals (registration + permissions), got %d", len(proposals))
+		}
+		if err := proposals[1].apply(); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("permission repair did not take: %o", st.Mode().Perm())
+		}
 	}
 	// The credential file must be untouched by repair.
 	cfg, err := agent.LoadConfig(cfgPath)
@@ -177,7 +187,7 @@ func TestWindowsServiceStateFallback(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// The Startup shortcut exists, the task query is refused, a watcher runs.
+	// Task creation was refused. A scan shares the executable name with watch.
 	if err := os.WriteFile(filepath.Join(dir, service.Name+".cmd"), []byte("@echo off"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -194,13 +204,26 @@ func TestWindowsServiceStateFallback(t *testing.T) {
 	if !st.Installed || !st.Enabled {
 		t.Fatalf("the Startup shortcut fallback must count as installed: %+v", st)
 	}
-	if !st.Running {
-		t.Fatalf("a running watcher process must count as running: %+v", st)
+	if st.Running {
+		t.Fatalf("a scan or status process is not a watcher: %+v", st)
+	}
+	ctx := context.Background()
+	unlock, err := agent.LockConfig(ctx, mgr.ConfigPath, "watch", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := mgr.Current(ctx)
+	unlock()
+	if !running.Running {
+		t.Fatalf("live watcher missed: %+v", running)
+	}
+	if st := mgr.Current(ctx); st.Running {
+		t.Fatalf("orphaned lock file counted as live: %+v", st)
 	}
 }
 
-// TestHealthUsesHeartbeatAsLiveness: a fresh heartbeat means the agent is
-// alive even when service detection is unavailable.
+// On Windows a stopped watcher can leave a recent heartbeat behind.
+// Elsewhere, preserve the heartbeat fallback when service detection is unavailable.
 func TestHealthUsesHeartbeatAsLiveness(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir := t.TempDir()
@@ -208,14 +231,80 @@ func TestHealthUsesHeartbeatAsLiveness(t *testing.T) {
 	if err := agent.SaveConfig(cfgPath, agent.Config{Server: "https://s", AgentID: "a", Token: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := agent.RecordHeartbeat(agent.Heartbeat{At: time.Now().UTC(), Host: "h", AgentID: "a", Server: "https://s"}); err != nil {
+	if err := agent.RecordHeartbeatAt(cfgPath, agent.Heartbeat{At: time.Now().UTC(), Host: "h", AgentID: "a", Server: "https://s"}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := buildAdminStatus(agent.Config{Server: "https://s", AgentID: "a", Token: "t"})
+	st, err := statusForConfig(agent.Config{Server: "https://s", AgentID: "a", Token: "t"}, cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if runtime.GOOS == "windows" {
+		if st.Service.Running || st.ExitCode != agent.ExitStopped {
+			t.Fatalf("a cached heartbeat must not stand in for the watcher: %+v", st)
+		}
+		return
+	}
 	if st.Overall != "healthy" {
 		t.Fatalf("a fresh heartbeat must read healthy even without service detection, got %q", st.Overall)
+	}
+}
+
+func TestWindowsWatcherIsScopedToEnrollment(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	config := filepath.Join(dir, "agent.json")
+	mgr := service.NewWithOS("clanker-guard-agent.exe", config, "windows")
+	mgr.StartupDir = dir
+	mgr.Run = func(_ context.Context, name string, args ...string) (string, error) {
+		if name != "schtasks" {
+			t.Fatalf("unexpected process enumeration: %s", name)
+		}
+		return "clanker-guard-agent Running", nil
+	}
+	for _, spec := range []struct{ config, purpose string }{
+		{config, "delivery"}, {filepath.Join(dir, "other.json"), "watch"},
+	} {
+		unlock, err := agent.LockConfig(ctx, spec.config, spec.purpose, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+	}
+	if st := mgr.Current(ctx); !st.Installed || st.Running {
+		t.Fatalf("wrong watcher identified: %+v", st)
+	}
+	if _, err := os.Stat(config + ".watch.lock"); !os.IsNotExist(err) {
+		t.Fatalf("status should not create a lock file: %v", err)
+	}
+	if err := os.WriteFile(config+".watch.lock", []byte("invalid lock database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if st := mgr.Current(ctx); st.Running || !strings.Contains(st.Detail, "unavailable") {
+		t.Fatalf("failed probe reported as live: %+v", st)
+	}
+}
+
+// A real status command reads the lock from a process other than the watcher.
+func TestWatcherProbeAcrossProcesses(t *testing.T) {
+	const key = "CLANKER_TEST_WATCH_LOCK"
+	if config := os.Getenv(key); config != "" {
+		running, err := agent.WatcherRunning(context.Background(), config)
+		if err != nil || !running {
+			t.Fatalf("watcher in parent process missed: running=%v err=%v", running, err)
+		}
+		return
+	}
+	config := filepath.Join(t.TempDir(), "agent #1.json")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	unlock, err := agent.LockConfig(ctx, config, "watch", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWatcherProbeAcrossProcesses$")
+	cmd.Env = append(os.Environ(), key+"="+config)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("watcher probe: %v\n%s", err, out)
 	}
 }

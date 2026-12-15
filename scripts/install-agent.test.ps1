@@ -1,0 +1,57 @@
+# Offline PowerShell regression test. Run with pwsh -File scripts/install-agent.test.ps1
+# Load just the setup functions, never the download or executable replacement.
+$ErrorActionPreference = 'Stop'
+$source = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'install-agent.ps1'))
+$start = $source.IndexOf('$script:Stage = 0')
+$end = $source.IndexOf('function Download-File')
+if ($start -lt 0 -or $end -le $start) { throw 'Installer helper block missing' }
+$helpers = [scriptblock]::Create($source.Substring($start, $end - $start))
+
+function Write-Host {
+    param($Object, $ForegroundColor)
+    if ($Object -match '^\[(\d+)/(\d+)\]') {
+        if ([int]$Matches[1] -ne $script:Stage -or [int]$Matches[2] -ne $script:StageTotal) {
+            throw "Unexpected stage label $Object"
+        }
+    }
+}
+function Write-Warning { param($Text) $script:warning = $Text }
+function Invoke-TestAgent {
+    $script:calls += $args[0]
+    $script:LASTEXITCODE = 0
+    if ($args[0] -eq 'service' -and $args[1] -ne 'install') { throw 'Unexpected service command' }
+    if ($args[0] -eq 'scan' -and $args[1] -ne '--local') { throw 'Unexpected scan command' }
+    if ($args[0] -eq $failAt) { $script:LASTEXITCODE = 4 }
+}
+
+function Test-Setup {
+    param([string]$Expected, [string]$Server, [switch]$Scan, [switch]$NoScan,
+          [switch]$NoService, [switch]$Watch, [string]$FailAt)
+    $dest = 'Invoke-TestAgent'
+    $EnrollToken = 'test'
+    $script:calls = @()
+    $script:warning = ''
+    . $helpers
+    $script:Stage = 3
+    $failed = $false
+    try { Complete-AgentInstall } catch {
+        if ($FailAt -ne 'service' -or "$_" -notmatch 'could not be installed') { throw }
+        $failed = $true
+    }
+    if ($failed -ne ($FailAt -eq 'service')) { throw 'Incorrect service failure status' }
+    if (($script:calls -join ' ') -ne $Expected) { throw "Expected [$Expected], got [$script:calls]" }
+    if (-not $failed -and $script:Stage -ne $script:StageTotal) { throw 'Incorrect stage count' }
+    if ($FailAt -eq 'scan' -and $script:warning -notmatch 'code 4') { throw 'Missing scan warning' }
+}
+
+Test-Setup 'enroll service' -Server fixture
+Test-Setup 'enroll service' -Server fixture -NoScan
+Test-Setup 'enroll service scan' -Server fixture -Scan
+Test-Setup 'enroll service' -Server fixture -Scan -NoScan
+Test-Setup 'enroll' -Server fixture -NoService
+Test-Setup 'enroll watch' -Server fixture -Watch
+Test-Setup 'enroll service' -Server fixture -Scan -FailAt service
+Test-Setup 'enroll service scan' -Server fixture -Scan -FailAt scan
+Test-Setup 'scan' -Scan
+Test-Setup ''
+'10 Windows installer checks passed'
