@@ -20,6 +20,169 @@ Repo: [bgdnvk/clanker](https://github.com/bgdnvk/clanker)
 
 Homebrew tap: [clankercloud/homebrew-tap](https://github.com/clankercloud/homebrew-tap)
 
+### Testing
+
+```bash
+cd web && npm run test          # jsdom component tests
+cd web && npm run test:e2e      # Playwright: real browser, real API, isolated cache
+```
+
+The Playwright suite covers every route, the scan workflow, authenticated
+downloads, accessibility (axe + keyboard) and five viewports across Chromium,
+Firefox and WebKit. See [docs/TESTING.md](docs/TESTING.md) for the harness and the
+defect log it produced.
+
+### Continuous improvement
+
+Analyst reviews feed a controlled improvement loop: reviews are verified against
+advisory evidence, recurring limitations become proposals backed by test
+fixtures, and a proposal is deployed only after a human approves it and its tests
+pass. Changes are versioned detection rules with a one-command rollback — the
+scanner never rewrites its own code.
+
+```bash
+clanker vuln feedback <finding-id> --verdict false_positive --reason vendor_patch_installed
+clanker vuln improve list
+clanker vuln improve approve IMP-0001 --actor you
+clanker vuln improve deploy  IMP-0001 --actor you
+```
+
+See [docs/IMPROVEMENT.md](docs/IMPROVEMENT.md).
+
+### Web interface
+
+```bash
+./bin/clanker vuln serve --listen 127.0.0.1:8787 --web-dir web/dist
+```
+
+A React/TypeScript UI over the same local data: security overview, asset
+inventory, vulnerability triage with evidence and confidence, guided scanning
+with real progress, reports with JSON/Markdown/SARIF/HTML export, a software asset
+inventory export (CSV for an asset register, CycloneDX SBOM for tooling), endpoint agent
+installers, and a deterministic "Ask Guard" panel. See
+[docs/UI.md](docs/UI.md) for the design system, accessibility notes and the API
+contract. Build the assets once with `cd web && npm ci && npm run build`.
+
+#### GitLab ticketing
+
+Findings can be turned into GitLab issues from the finding panel: Settings →
+Integrations → GitLab takes a server URL, an access token and a destination project, then
+**Create GitLab Ticket** previews the issue body, creates it through the GitLab API and
+stores the link and state. Off by default; the token is write-only and never returned to the
+browser. See [docs/GITLAB.md](docs/GITLAB.md) for configuration, the security rules (SSRF,
+plain-HTTP, redirects, duplicate prevention) and what the generated issue contains.
+
+#### Agent transport and identity
+
+The agent only talks to the dashboard over **HTTPS**. `enroll`, `watch` and every
+report refuse a plain-HTTP URL unless it is loopback (tests, a co-located server)
+or the operator passed `--allow-insecure-http` for an isolated lab network; the
+decision is recorded in the agent config and re-checked on every run.
+
+Enrollment tokens are single use and expire after 24 hours; the dashboard mints one
+per endpoint (Settings → Agents → New enrollment token) and the installer consumes
+it. Reported results are replay-protected (monotonic sequence + payload digest) and
+spooled locally if the dashboard is unreachable.
+
+A hostname is **not** an identity. Once a host is enrolled, a second machine
+claiming the same name cannot take the identity over: enrollment answers `409
+identity_conflict` unless the request presents the existing agent credential
+(which a reinstall does automatically from `~/.config/clanker-guard/agent.json`).
+If an endpoint has genuinely lost its credential, the operator revokes it in
+Settings → Agents and enrolls again — revocation is immediate and issues a new
+agent id.
+
+### Signing in
+
+Binding beyond localhost needs a credential. Create a dashboard password once and
+sign in from the browser instead of pasting a token into every tab:
+
+```bash
+clanker vuln auth set-password --generate   # prints the password once
+clanker vuln auth status                    # user, file, last change
+CLANKER_GUARD_TOKEN=... clanker vuln serve --listen 0.0.0.0:8787 --web-dir web/dist
+```
+
+The password is bcrypt-hashed in a 0600 file under the user config directory
+(`~/.config/clanker-guard/auth.json`, override with `--auth-file` or
+`CLANKER_GUARD_AUTH_FILE`), deliberately outside the scan cache so clearing the
+cache never locks you out. Signing in sets an HttpOnly, `SameSite=Strict` session
+cookie that lasts `--session-ttl` (default 30 days) and survives a server restart.
+Changing the password rotates the signing key, so every existing session ends.
+
+The `X-Guard-Token` header keeps working for scripts, exports and the endpoint
+agent, and a deployment with only `CLANKER_GUARD_TOKEN` still shows the token form
+on `/login`. State-changing cookie requests must come from the dashboard itself
+(`Origin`/`Sec-Fetch-Site`), and password guessing is rate limited per source
+address (10 failures / 15 minutes).
+
+Over plain HTTP on a trusted LAN the cookie is `HttpOnly` + `SameSite=Strict` but
+not `Secure` (there is no TLS to demand). Serve the dashboard behind TLS — or
+through a proxy that sets `X-Forwarded-Proto: https` — and the `Secure` flag is
+added automatically.
+
+## Vulnerability assessment (Clanker Guard)
+
+`clanker vuln` is a separate, evidence-based vulnerability assessment subsystem:
+endpoint software inventory, OSV/KEV/EPSS correlation with ecosystem-aware
+version semantics, vendor-backport handling, and JSON/Markdown/SARIF/HTML
+reports. It does not replace `clanker scan` (cost) or `clanker security`
+(posture), and it never scans a network without an authorisation scope file.
+
+```bash
+clanker vuln scan --local
+clanker vuln feeds update --with-osv
+clanker vuln ask "what should I patch first?"
+```
+
+A standalone endpoint agent (`clanker-guard-agent`) runs the same assessment with
+no cloud dependency and no privileges; enrolling it in a dashboard installs a
+background service so the endpoint stays reachable. Release builds and the verified
+installers are published at
+[github.com/derekzacharias/clanker-guard-agent](https://github.com/derekzacharias/clanker-guard-agent/releases):
+
+```bash
+# Linux / macOS — verifies the published SHA-256, enrolls, scans and reports back
+# (paste the command from Settings → Agents: it carries --server and the
+# enrollment token for your dashboard)
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.1.4/install-agent.sh \
+  | bash -s -- --version 0.1.4 --server http://<dashboard>:8787 --enroll-token <token> --watch
+
+# Windows (PowerShell)
+iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.1.0/install-agent.ps1 `
+  -OutFile "$env:TEMP\install-agent.ps1" -UseBasicParsing
+& "$env:TEMP\install-agent.ps1" -Version 0.1.0 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
+```
+
+An installed endpoint enrolls once (exchanging the enrollment token for its own
+credential), runs one assessment, and uploads the findings plus its progress. The
+dashboard then shows the endpoint under Settings → Agents with what it is doing,
+how many findings it reported, and a revoke action. Nothing is sent anywhere
+else, and the server cannot send it commands beyond "run a scan now".
+
+The installer adds a background service (systemd user unit, LaunchAgent or a logon
+task) so nothing has to be scheduled by hand; `--no-service` skips that, and
+`clanker-guard-agent uninstall --yes` stops and removes the service too. `--watch` (or running `clanker-guard-agent watch` later) leaves the
+endpoint available for dashboard-requested scans (New scan → **Endpoint Scan**): the
+agent holds a request open, so a scan starts the moment it is requested and the
+dashboard can tell online (reachable) from offline (unreachable) — while the server
+still never connects to the endpoint. A request for an endpoint with no watcher is
+queued and can be withdrawn from the dashboard.
+Point the dashboard at the same host to show these commands in Settings → Agents:
+
+```bash
+# the dashboard advertises cmd.Version as the agent version, so stamp it to match
+# the published tag when building (a default build reports "dev")
+go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.1.0" -o bin/clanker .
+
+CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.1.0 \
+  clanker vuln serve --listen 127.0.0.1:8787 --web-dir web/dist
+```
+
+See [docs/VULN.md](docs/VULN.md) for architecture, accuracy rules, coverage limits,
+the confidence model and the roadmap. Planned work lives in
+[docs/BACKLOG.md](docs/BACKLOG.md); deployment in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ## Install
 
 ### Homebrew (can be outdated, the best is to build from master)

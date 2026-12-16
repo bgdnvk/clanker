@@ -2,21 +2,30 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, 'feature/**']
   pull_request:
     branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
 
       - name: Run go fmt
         run: |
@@ -29,39 +38,72 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
-  test:
-    name: Test
+  guard-tests:
+    name: Guard scanner and agent regressions
     needs: lint
-    strategy:
-      matrix:
-        os: [macos-latest]
-        go-version: ['1.23', '1.24']
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run scanner, storage and endpoint tests
+        run: go test -count=1 -timeout=8m ./internal/vuln/... ./cmd/clanker-guard-agent
+      - name: Check agent builds for Windows
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/clanker-guard-agent
+
+  test:
+    name: Go tests
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go-version }}
+          go-version-file: go.mod
 
       - name: Download dependencies
         run: go mod download
 
       - name: Run tests
-        run: go test -short -v ./...
+        run: go test -short -timeout=25m -v ./...
+
+  windows:
+    name: Native Windows tests and installer
+    needs: lint
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run PowerShell installer regressions
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/install-agent.test.ps1
+
+      - name: Run Windows agent, watcher and service tests
+        shell: pwsh
+        run: go test -count=1 -timeout=8m ./cmd/clanker-guard-agent ./internal/vuln/service ./internal/vuln/agent
 
   build:
-    name: Build
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: test
     strategy:
       matrix:
         include:
-          - os: macos-latest
+          - os: ubuntu-latest
             goos: darwin
             goarch: amd64
             binary: clanker
-          - os: macos-latest
+          - os: ubuntu-latest
             goos: darwin
             goarch: arm64
             binary: clanker
@@ -72,7 +114,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
 
       - name: Build
         env:
@@ -85,4 +127,97 @@ jobs:
         with:
           name: clanker-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ matrix.binary }}
+          retention-days: 7
+
+  web-test:
+    name: Web build and unit tests
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the UI
+        run: npm run build
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Unit tests
+        run: npx vitest run --maxWorkers=2
+
+      - name: Dependency audit
+        # High and critical only: a moderate advisory in a build-time dependency should not
+        # block a security fix, but it is still reported in the run log.
+        run: npm audit --audit-level=high
+
+  e2e:
+    name: Playwright (${{ matrix.browser }})
+    needs: [lint, web-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the server binary the harness serves
+        run: go build -o bin/clanker .
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build the UI the harness serves
+        working-directory: web
+        run: npm run build
+
+      - name: Install Playwright browser
+        working-directory: web
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Build the deterministic e2e fixture
+        run: |
+          mkdir -p web/.e2e
+          rm -f web/.e2e/fixture.db
+          go run ./web/e2e/fixture -o web/.e2e/fixture.db
+
+      - name: Run the complete browser suite for ${{ matrix.browser }}
+        working-directory: web
+        run: npx playwright test --project=${{ matrix.browser }}
+
+      - name: Upload Playwright reports and failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts-${{ matrix.browser }}
+          path: |
+            web/.e2e/report
+            web/.e2e/artifacts
+            web/.e2e/screenshots
+          if-no-files-found: ignore
           retention-days: 7

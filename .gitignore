@@ -46,6 +46,9 @@ clanker.exe
 # Logs
 *.log
 
+# Local runtime state (serve log, CLANKER_GUARD_TOKEN used by the local server)
+/run/
+
 # Temporary files
 tmp/
 temp/
@@ -77,3 +80,12 @@ go.work.sum
 CLAUDE.md
 TODO.md
 PLANNING.md
+dist/
+clanker-guard-report.*
+web/node_modules/
+web/dist/
+web/.e2e/
+test-results/
+/clanker-guard-agent
+/clanker-guard-agent.exe
+backups/
