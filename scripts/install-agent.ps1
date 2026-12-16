@@ -168,9 +168,11 @@ function Test-ManifestSignature {
         $errText = $proc.StandardError.ReadToEnd()
         $proc.WaitForExit()
         if ($proc.ExitCode -ne 0) {
-            Write-Verbose ("signature verification output: " + $out + " " + $errText)
+            $script:SignatureVerifyDetail = "keygen=$keygen exit=$($proc.ExitCode) " + (($out + " " + $errText).Trim())
+            Write-Verbose ("signature verification output: " + $script:SignatureVerifyDetail)
             return $false
         }
+        $script:SignatureVerifyDetail = ""
         return $true
     } finally {
         Remove-Item -Path $allowed -Force -ErrorAction SilentlyContinue
@@ -233,7 +235,7 @@ try {
         throw "Release signature files are missing for $urlBase; refusing to install an unverified release."
     }
     if (-not (Test-ManifestSignature -ManifestPath $sumsPath -SignaturePath $sshSigPath)) {
-        throw "Release manifest signature verification failed for $urlBase/SHA256SUMS.sshsig (pinned key mismatch or tampered manifest); refusing to install."
+        throw "Release manifest signature verification failed for $urlBase/SHA256SUMS.sshsig (pinned key mismatch or tampered manifest): $script:SignatureVerifyDetail; refusing to install."
     }
     Write-Host "  verified release signature (Ed25519 SSHSIG)"
     $shaPath = $sumsPath

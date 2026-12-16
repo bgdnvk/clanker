@@ -605,6 +605,38 @@ func TestEnsureSchemaMigratesLegacyKeyTables(t *testing.T) {
 	if _, _, err := st.SaveDictionary(ctx, []DictEntry{{CPE23: "cpe:2.3:a:vendor:product:1:*:*:*:*:*:*:*", Vendor: "vendor", Product: "product", Version: "1"}}); err != nil {
 		t.Fatalf("SaveDictionary after migration: %v", err)
 	}
+	// Lookup columns must have indexes immediately after schema preparation.
+	for table, col := range map[string]string{"nvd_cves": "id", "nvd_cpes": "cpe23"} {
+		rows, err := db.Query("PRAGMA index_list(" + table + ")")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for rows.Next() {
+			var seq int
+			var name, unique, origin, partial string
+			if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+				t.Fatal(err)
+			}
+			if unique != "0" {
+				cols, _ := db.Query("PRAGMA index_info(" + name + ")")
+				for cols.Next() {
+					var s2 int
+					var cseq int
+					var cname string
+					_ = cols.Scan(&s2, &cseq, &cname)
+					if cname == col {
+						found = true
+					}
+				}
+				cols.Close()
+			}
+		}
+		rows.Close()
+		if !found {
+			t.Fatalf("%s has no unique index on lookup column %s", table, col)
+		}
+	}
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM nvd_cves`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("legacy nvd_cves = %d, err %v (want 1)", n, err)

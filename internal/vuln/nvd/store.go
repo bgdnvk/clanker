@@ -97,6 +97,10 @@ func EnsureSchema(db *sql.DB) error {
 	// block on rebuilding multi-million-row indexes.
 	if err := migrateUniqueKeys(db, []keyMigration{
 		{"nvd_eval_cache", "idx_nvd_eval_pk", []string{"vendor", "product", "version", "cve_id"}},
+		{"nvd_cves", "idx_nvd_cves_pk", []string{"id"}},
+		// ResolveDeprecated looks up cpe23 for each evaluated application; without
+		// this key on a legacy cache every lookup scans the whole 1.8M-row table.
+		{"nvd_cpes", "idx_nvd_cpes_pk", []string{"cpe23"}},
 	}); err != nil {
 		return err
 	}
@@ -116,7 +120,6 @@ func (s *Store) SaveCVEs(ctx context.Context, records []Record, fetchedAt time.T
 		return 0, 0, nil
 	}
 	if err := migrateUniqueKeys(s.db, []keyMigration{
-		{"nvd_cves", "idx_nvd_cves_pk", []string{"id"}},
 		{"nvd_cpe_matches", "idx_nvd_cpm_pk", []string{"cve_id", "match_criteria_id", "criteria"}},
 	}); err != nil {
 		return 0, 0, err
@@ -273,11 +276,6 @@ func indexMatches(cveID string, nodes []cpe.Node) ([]matchRow, error) {
 func (s *Store) SaveDictionary(ctx context.Context, entries []DictEntry) (imported, updated int, err error) {
 	if len(entries) == 0 {
 		return 0, 0, nil
-	}
-	if err := migrateUniqueKeys(s.db, []keyMigration{
-		{"nvd_cpes", "idx_nvd_cpes_pk", []string{"cpe23"}},
-	}); err != nil {
-		return 0, 0, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

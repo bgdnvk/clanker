@@ -60,7 +60,7 @@ Test-Setup ''
 $manifest = Join-Path $PSScriptRoot 'testdata/manifest.txt'
 $signature = Join-Path $PSScriptRoot 'testdata/manifest.txt.sshsig'
 if (-not (Test-ManifestSignature -ManifestPath $manifest -SignaturePath $signature)) {
-    throw 'Valid release manifest signature was rejected'
+    throw ('Valid release manifest signature was rejected: ' + $script:SignatureVerifyDetail)
 }
 $tampered = Join-Path ([System.IO.Path]::GetTempPath()) ('clanker-tampered-' + [guid]::NewGuid().ToString('N'))
 try {
