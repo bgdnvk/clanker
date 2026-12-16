@@ -38,9 +38,9 @@ exist but the final release gate has not been observed green yet;
 
 | ID | Item | Status |
 | --- | --- | --- |
-| D1 | Roll out agents before the server. | **Partially resolved.** Scoped completeness prevents incomplete evidence from producing false resolutions; endpoint tasks still fail closed on incomplete coverage. Agent `v0.4.18` candidate built; rollout pending validation and authorization. |
-| D2 | Publishing an agent release and deploying the server to docker4. | **Server deployed historically (0.15.51).** New agent release candidate `v0.4.18` built; publish/rollout gated on final validation. |
-| D3 | Disposable Windows and Linux VMs for end-to-end checks. | **Blocked.** No vulnerable Windows snapshot or Linux vulnerable VM available for manual VM validation; native Windows CI job covers installer/watcher/agent tests, not a live vulnerable host. |
+| D1 | Roll out agents before the server. | **Resolved for lab endpoints.** Both Windows VMs and the Ubuntu VM are on `v0.4.22` (identity preserved, services running, scans complete); server release base update follows the server deploy. |
+| D2 | Publishing an agent release and deploying the server to docker4. | **Agent v0.4.22 published, signed and live-validated** (`docs/quality/AGENT-0.4.22-RELEASE.md`); server deploy/advertised release base is the final release step. |
+| D3 | Disposable Windows and Linux VMs for end-to-end checks. | **Resolved.** Used `ubuntu2204clankertest` via SSH and both Windows 11 test VMs via WinRM/VMware guest operations; live upgrades, scans, watcher liveness and clean installs were exercised. |
 | D4 | Absent completeness shows "unknown" (current behaviour). Confirm, or choose a warning-only mode for old agents. | **Decided:** retain conservative unknown/blocked behaviour; never infer completeness from absence. |
 
 ## Suggested order

@@ -666,6 +666,9 @@ func migrateLegacyKeys(db *sql.DB) error {
 	}{
 		{"advisories", "idx_advisories_source_id", []string{"source", "advisory_id"}},
 		{"advisory_packages", "idx_advisory_packages_pk", []string{"ecosystem", "package", "source", "advisory_id"}},
+		{"kev", "idx_kev_pk", []string{"cve"}},
+		{"epss", "idx_epss_pk", []string{"cve"}},
+		{"sync_state", "idx_sync_state_pk", []string{"source"}},
 	}
 	for _, m := range migrations {
 		cols := strings.Join(m.cols, ", ")

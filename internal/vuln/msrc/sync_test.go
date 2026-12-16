@@ -139,3 +139,37 @@ func TestNormalizeKB(t *testing.T) {
 }
 
 func sv_URL(r *http.Request) string { return "http://" + r.Host }
+
+// Legacy caches created before the MSRC tables declared primary keys must be
+// migrated in place so document sync upserts do not fail on old installations.
+func TestEnsureSchemaMigratesLegacyKeyTables(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "intel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE msrc_products(product_id TEXT, name TEXT, family TEXT);
+		CREATE TABLE msrc_cves(cve TEXT, title TEXT, severity TEXT, cvss REAL, document TEXT, updated TEXT);
+		CREATE TABLE msrc_fixes(cve TEXT, kb TEXT, product_id TEXT, supersedes TEXT, url TEXT, document TEXT);
+		CREATE TABLE msrc_sync(id INTEGER, synced_at TEXT, state TEXT);
+		INSERT INTO msrc_products VALUES ('p1','Product','');
+		INSERT INTO msrc_products VALUES ('p1','Product','');
+		INSERT INTO msrc_cves VALUES ('CVE-1','Title','high',8.0,'doc','2026-01-01');
+		INSERT INTO msrc_cves VALUES ('CVE-1','Title','high',8.0,'doc','2026-01-01');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(db); err != nil {
+		t.Fatalf("EnsureSchema legacy MSRC: %v", err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM msrc_products`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("legacy msrc_products = %d, err %v (want 1)", n, err)
+	}
+	doc := Document{ID: "doc1", CVEs: []CVE{{ID: "CVE-1", Title: "Title", Severity: "high", CVSS: 8.0,
+		Fixes: []Fix{{KB: "KB1", ProductID: "p1"}}}}}
+	if err := StoreDocumentForTest(db, doc); err != nil {
+		t.Fatalf("store document after migration: %v", err)
+	}
+}

@@ -132,10 +132,19 @@ func TestOpenStoreMigratesLegacyAdvisoryKeys(t *testing.T) {
 	if _, err := db.Exec(`
 		CREATE TABLE advisories(source TEXT, advisory_id TEXT, modified TEXT, published TEXT, payload TEXT, fetched_at TEXT);
 		CREATE TABLE advisory_packages(ecosystem TEXT, package TEXT, source TEXT, advisory_id TEXT);
+		CREATE TABLE kev(cve TEXT, date_added TEXT, vendor TEXT, product TEXT, name TEXT, ransomware TEXT, url TEXT, fetched_at TEXT);
+		CREATE TABLE epss(cve TEXT, score REAL, percentile REAL, model TEXT, score_date TEXT);
+		CREATE TABLE sync_state(source TEXT, last_sync TEXT, records INTEGER, detail TEXT);
 		INSERT INTO advisories VALUES ('Ubuntu','UBUNTU-CVE-1','', '', '{"old":1}', '2026-01-01T00:00:00Z');
 		INSERT INTO advisories VALUES ('Ubuntu','UBUNTU-CVE-1','', '', '{"new":2}', '2026-01-02T00:00:00Z');
 		INSERT INTO advisory_packages VALUES ('Ubuntu:24.04','openssl','Ubuntu','UBUNTU-CVE-1');
 		INSERT INTO advisory_packages VALUES ('Ubuntu:24.04','openssl','Ubuntu','UBUNTU-CVE-1');
+		INSERT INTO kev VALUES ('CVE-1','2026-01-01','','','','','','2026-01-01T00:00:00Z');
+		INSERT INTO kev VALUES ('CVE-1','2026-01-02','','','','','','2026-01-02T00:00:00Z');
+		INSERT INTO epss VALUES ('CVE-1',0.5,0.9,'','');
+		INSERT INTO epss VALUES ('CVE-1',0.6,0.9,'','');
+		INSERT INTO sync_state VALUES ('KEV','2026-01-01T00:00:00Z',1,'');
+		INSERT INTO sync_state VALUES ('KEV','2026-01-02T00:00:00Z',1,'');
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -163,5 +172,14 @@ func TestOpenStoreMigratesLegacyAdvisoryKeys(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("advisory package index duplicated: %d", count)
+	}
+	if err := st.SaveKEV(ctx, []KEVEntry{{CVEID: "CVE-1", DateAdded: "2026-01-02"}}); err != nil {
+		t.Fatalf("SaveKEV after migration: %v", err)
+	}
+	if err := st.SaveEPSS(ctx, []EPSSEntry{{CVE: "CVE-1", Score: 0.7, Percentile: 0.9}}, 10); err != nil {
+		t.Fatalf("SaveEPSS after migration: %v", err)
+	}
+	if err := st.RecordSync(ctx, "KEV", 1, "migrated"); err != nil {
+		t.Fatalf("RecordSync after migration: %v", err)
 	}
 }

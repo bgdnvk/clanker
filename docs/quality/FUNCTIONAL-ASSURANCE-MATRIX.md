@@ -112,10 +112,14 @@ history. Current candidate changes and verification:
   `docs/quality/GOSEC-DISPOSITIONS.md`.
 - Toolchain: Go 1.27.5; updated x/net, x/crypto, x/text, gRPC, pgx, OpenTelemetry,
   AWS SDK and go-jose; Vitest 5.1.2 with zero npm audit findings.
-- Agent release candidate `v0.4.18` built and checksum-verified;
-  `v0.4.17 -> v0.4.18` identity/config preservation verified locally
-  (`docs/quality/AGENT-0.4.18-RELEASE-CANDIDATE.md`). Publication is blocked on
-  the release signing key; manual Windows/Linux VM validation remains blocked.
+- Agent release `v0.4.22` built, signed with the pinned Ed25519 key and
+  published. Live validation completed on `ubuntu2204clankertest` (SSH),
+  `windows11clankertest` and `windows11clankertestvuln` (WinRM): v0.4.17 ->
+  v0.4.22 upgrades verified signature/checksum, preserved agent identities
+  (`AGT-71b17943236d`, `AGT-f976db340194`, `AGT-15b2ce8c58e1`), running services
+  and connected heartbeats. Linux and patched Windows scans exit 0 with complete
+  evidence. Windows watcher liveness verified by stopping/restarting the
+  scheduled task. Details in `docs/quality/AGENT-0.4.22-RELEASE.md`.
 
 ### Release gates (candidate)
 
@@ -128,6 +132,6 @@ history. Current candidate changes and verification:
 - [x] Playwright full suite — Chromium, Firefox and WebKit all pass in CI (run 49654646361); legacy 112/124 baseline superseded
 - [x] Native Windows CI tests — PowerShell installer and Windows agent/watcher/service tests pass in CI
 - [x] govulncheck / gosec / npm audit — all pass in CI/Security run 49654646419
-- [ ] Windows app detection / vulnerable Windows state on real VM — BLOCKED (no disposable VM)
-- [ ] Linux vulnerable-state VM validation — BLOCKED (no disposable VM)
-- [ ] Agent release signing/publication — BLOCKED (signing key not available)
+- [x] Windows live validation — Windows 11 Pro 23H2 test VMs upgraded to v0.4.22 over WinRM; watcher liveness and patched scan verified
+- [x] Linux live validation — Ubuntu 22.04.5 test VM upgraded to v0.4.22 over SSH; complete scan and clean install verified
+- [x] Agent release signing/publication — v0.4.22 signed (raw + SSHSIG), checksums verified and published

@@ -91,6 +91,35 @@ func EnsureSchema(db *sql.DB) error {
 			return fmt.Errorf("prepare MSRC tables: %w", err)
 		}
 	}
+	// Legacy caches predate these primary keys; CREATE TABLE IF NOT EXISTS
+	// leaves the old shape alone, so the sync upserts need equivalent unique
+	// conflict targets.
+	migrations := []struct {
+		table, index string
+		cols         []string
+	}{
+		{"msrc_products", "idx_msrc_products_pk", []string{"product_id"}},
+		{"msrc_cves", "idx_msrc_cves_pk", []string{"cve"}},
+		{"msrc_fixes", "idx_msrc_fixes_pk", []string{"cve", "kb", "product_id"}},
+		{"msrc_sync", "idx_msrc_sync_pk", []string{"id"}},
+	}
+	for _, m := range migrations {
+		cols := strings.Join(m.cols, ", ")
+		create := fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s(%s)`, m.index, m.table, cols)
+		if _, err := db.Exec(create); err == nil {
+			continue
+		} else if !strings.Contains(strings.ToLower(err.Error()), "unique constraint") {
+			return fmt.Errorf("msrc %s unique index: %w", m.table, err)
+		}
+		if _, err := db.Exec(fmt.Sprintf(
+			`DELETE FROM %s WHERE rowid NOT IN (SELECT MAX(rowid) FROM %s GROUP BY %s)`,
+			m.table, m.table, cols)); err != nil {
+			return fmt.Errorf("msrc %s dedupe: %w", m.table, err)
+		}
+		if _, err := db.Exec(create); err != nil {
+			return fmt.Errorf("msrc %s unique index: %w", m.table, err)
+		}
+	}
 	return nil
 }
 
