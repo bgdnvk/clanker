@@ -135,3 +135,4 @@ history. Current candidate changes and verification:
 - [x] Windows live validation — Windows 11 Pro 23H2 test VMs upgraded to v0.4.22 over WinRM; watcher liveness and patched scan verified
 - [x] Linux live validation — Ubuntu 22.04.5 test VM upgraded to v0.4.22 over SSH; complete scan and clean install verified
 - [x] Agent release signing/publication — v0.4.22 signed (raw + SSHSIG), checksums verified and published
+- [x] Server deployment — docker4 clanker-guard:0.15.52 with release base v0.4.22; public + local health verified; all three agents reconnected

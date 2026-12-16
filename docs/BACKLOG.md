@@ -35,7 +35,7 @@ bidirectional ticketing (Milestone 2) are not.
 | SLAs, escalation, risk acceptance | Complete and verified | `remediate.Policy`, acceptance/expiry tests; escalation notification remains basic |
 | Remediation workspace UI | Complete and verified | `Remediation.tsx` + API tests |
 | Agent self-update | Implemented but requiring validation | Signed manifest + SHA-256 in `internal/vuln/agent/selfupdate.go`; documented in `docs/VULN.md` |
-| Endpoint evidence + delivery + Windows installer/watcher/scan timeouts | Implemented but requiring final CI validation | T3/T4/T7/T11/T13 updates in `docs/quality/ENDPOINT-EVIDENCE-NEXT-STEPS.md`; Windows CI job added |
+| Endpoint evidence + delivery + Windows installer/watcher/scan timeouts | Complete and verified | T3/T4/T7/T11/T13 updates in `docs/quality/ENDPOINT-EVIDENCE-NEXT-STEPS.md`; Windows native CI + live Linux/Windows VM validation (`docs/quality/AGENT-0.4.22-RELEASE.md`) |
 | Dashboard improvements and bundled Inter font | Complete and verified | `web/src/pages`, `web/src/styles.css`, unit + responsive e2e tests |
 
 **Supersedes** the assumption in earlier roadmaps that security engineers patch

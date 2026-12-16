@@ -98,6 +98,16 @@ Hosts used (disposable lab VMs, all powered on in vCenter):
 - Final v0.4.22 scans on the other two VMs also exited 0 with complete
   evidence (Ubuntu: 227 findings; patched Windows: 18 findings, 2 KEV).
 
+## Server deployment and agent reconnect
+
+- Server `clanker-guard:0.15.52` deployed to docker4 with
+  `CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.22`.
+  Health verified inside the container and at
+  `https://clanker.securenetworks.cloud/api/health` (`version: 0.15.52`).
+- All three lab agents reconnected within 30 seconds of the restart:
+  `Windows11ClankerTestVuln`, `windows11clankertest`, `ubuntu2204clankertest`
+  all reporting version `0.4.22`, state `idle`, with fresh `last_seen`.
+
 ## Rollback
 
 - Keep the previous release (`v0.4.17`) published. Point
