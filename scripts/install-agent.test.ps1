@@ -54,4 +54,23 @@ Test-Setup 'enroll service' -Server fixture -Scan -FailAt service
 Test-Setup 'enroll service scan' -Server fixture -Scan -FailAt scan
 Test-Setup 'scan' -Scan
 Test-Setup ''
-'10 Windows installer checks passed'
+
+# Signed release manifest verification (SSHSIG with the pinned Ed25519 key).
+. $helpers
+$manifest = Join-Path $PSScriptRoot 'testdata/manifest.txt'
+$signature = Join-Path $PSScriptRoot 'testdata/manifest.txt.sshsig'
+if (-not (Test-ManifestSignature -ManifestPath $manifest -SignaturePath $signature)) {
+    throw 'Valid release manifest signature was rejected'
+}
+$tampered = Join-Path ([System.IO.Path]::GetTempPath()) ('clanker-tampered-' + [guid]::NewGuid().ToString('N'))
+try {
+    $bytes = [System.IO.File]::ReadAllBytes($manifest)
+    $bytes[0] = $bytes[0] -bxor 1
+    [System.IO.File]::WriteAllBytes($tampered, $bytes)
+    if (Test-ManifestSignature -ManifestPath $tampered -SignaturePath $signature) {
+        throw 'Tampered manifest was accepted'
+    }
+} finally {
+    Remove-Item -Path $tampered -Force -ErrorAction SilentlyContinue
+}
+'12 Windows installer checks passed'

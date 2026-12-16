@@ -2,6 +2,7 @@ package intel
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -116,5 +117,51 @@ func TestOpenStoreRepairsLoosePermissions(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("mode = %#o after reopen, want 0600", perm)
+	}
+}
+
+// A cache created by an older agent lacks the advisory primary keys, so an
+// upsert fails with "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE
+// constraint". Opening it must migrate the keys without dropping data.
+func TestOpenStoreMigratesLegacyAdvisoryKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "intel.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE advisories(source TEXT, advisory_id TEXT, modified TEXT, published TEXT, payload TEXT, fetched_at TEXT);
+		CREATE TABLE advisory_packages(ecosystem TEXT, package TEXT, source TEXT, advisory_id TEXT);
+		INSERT INTO advisories VALUES ('Ubuntu','UBUNTU-CVE-1','', '', '{"old":1}', '2026-01-01T00:00:00Z');
+		INSERT INTO advisories VALUES ('Ubuntu','UBUNTU-CVE-1','', '', '{"new":2}', '2026-01-02T00:00:00Z');
+		INSERT INTO advisory_packages VALUES ('Ubuntu:24.04','openssl','Ubuntu','UBUNTU-CVE-1');
+		INSERT INTO advisory_packages VALUES ('Ubuntu:24.04','openssl','Ubuntu','UBUNTU-CVE-1');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	st, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("OpenStore legacy cache: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	var count int
+	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM advisories`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("legacy advisories not deduplicated: %d", count)
+	}
+	adv := Advisory{ID: "UBUNTU-CVE-1", Source: "Ubuntu", FetchedAt: time.Now().UTC(),
+		Affected: []Affected{{Ecosystem: "Ubuntu:24.04", Name: "openssl"}}}
+	if err := st.SaveAdvisories(ctx, []Advisory{adv}); err != nil {
+		t.Fatalf("SaveAdvisories after migration: %v", err)
+	}
+	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM advisory_packages`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("advisory package index duplicated: %d", count)
 	}
 }

@@ -68,6 +68,37 @@ if [ -n "${CLANKER_GUARD_SIGNING_KEY:-}" ]; then
   ( cd "$OUT" && openssl pkeyutl -sign -inkey "$CLANKER_GUARD_SIGNING_KEY" -rawin \
       -in SHA256SUMS -out SHA256SUMS.sig )
   echo "signed SHA256SUMS -> SHA256SUMS.sig"
+  # Windows PowerShell 5.1 cannot verify raw Ed25519 signatures, but Windows 10/11
+  # ships ssh-keygen. Emit a standard SSHSIG over the same manifest with the same
+  # pinned Ed25519 key so the PowerShell installer can verify it before trusting
+  # the checksum manifest.
+  if ! command -v ssh-keygen >/dev/null 2>&1; then
+    echo "error: ssh-keygen is required to emit the Windows SSHSIG manifest" >&2
+    exit 3
+  fi
+  if ! python3 -c 'import cryptography' >/dev/null 2>&1; then
+    echo "error: python3 with cryptography is required to export the signing key for SSHSIG" >&2
+    exit 3
+  fi
+  ssh_sig_dir="$(mktemp -d)"
+  python3 - "$CLANKER_GUARD_SIGNING_KEY" "$ssh_sig_dir/key" <<'PY'
+import sys
+from cryptography.hazmat.primitives import serialization
+key = serialization.load_pem_private_key(open(sys.argv[1], "rb").read(), password=None)
+pem = key.private_bytes(
+    serialization.Encoding.PEM,
+    serialization.PrivateFormat.OpenSSH,
+    serialization.NoEncryption(),
+)
+with open(sys.argv[2], "wb") as f:
+    f.write(pem)
+PY
+  chmod 600 "$ssh_sig_dir/key"
+  cp "$OUT/SHA256SUMS" "$ssh_sig_dir/SHA256SUMS"
+  ( cd "$ssh_sig_dir" && ssh-keygen -Y sign -f key -n clanker-guard SHA256SUMS >/dev/null )
+  cp "$ssh_sig_dir/SHA256SUMS.sig" "$OUT/SHA256SUMS.sshsig"
+  rm -rf "$ssh_sig_dir"
+  echo "signed SHA256SUMS -> SHA256SUMS.sshsig"
 else
   echo "warning: CLANKER_GUARD_SIGNING_KEY not set; artifacts are unsigned (SHA-256 only)" >&2
 fi

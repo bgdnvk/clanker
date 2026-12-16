@@ -1,0 +1,1 @@
+clanker-guard signed manifest fixture

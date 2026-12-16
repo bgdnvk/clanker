@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/bgdnvk/clanker/internal/vuln/agent"
 )
 
 // fakeRunner records service-manager calls instead of touching the host.
@@ -308,5 +311,48 @@ func TestLinuxInstallRestartsAnExistingUnit(t *testing.T) {
 	}
 	if !strings.Contains(joined, "systemctl --user restart "+Name+".service") {
 		t.Fatalf("install does not restart an existing unit:\n%s", joined)
+	}
+}
+
+// After schtasks /Run returns, the watcher needs a moment to acquire its lock.
+// Install must wait for that liveness signal instead of reporting a freshly
+// started endpoint as "installed but stopped".
+func TestWindowsScheduledTaskInstallWaitsForWatcherLock(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "agent.json")
+	m := &Manager{
+		ExePath:             `C:\\agent\\clanker-guard-agent.exe`,
+		ConfigPath:          cfg,
+		goos:                "windows",
+		WatcherStartTimeout: 3 * time.Second,
+		Run: func(context.Context, string, ...string) (string, error) {
+			return "", nil
+		},
+	}
+	unlocked := make(chan func(), 1)
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		unlock, err := agent.LockConfig(context.Background(), cfg, "watch", 0)
+		if err != nil {
+			unlocked <- nil
+			return
+		}
+		unlocked <- unlock
+	}()
+	start := time.Now()
+	st, err := m.installScheduledTask(context.Background())
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	unlock := <-unlocked
+	if unlock == nil {
+		t.Fatal("test watcher could not acquire its lock")
+	}
+	defer unlock()
+	if !st.Running {
+		t.Fatalf("install returned before watcher liveness: %+v", st)
+	}
+	if time.Since(start) < 100*time.Millisecond {
+		t.Fatalf("install did not wait for the watcher lock (returned in %s)", time.Since(start))
 	}
 }

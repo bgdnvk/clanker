@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 )
@@ -48,6 +49,10 @@ type Manager struct {
 	StartWatcher func(exePath, configPath string) error
 	// Run executes service-manager commands (tests).
 	Run Runner
+	// WatcherStartTimeout bounds how long Install waits for a freshly started
+	// Windows scheduled task to acquire the watcher lock before reporting
+	// status. Zero disables the wait (tests using fake runners).
+	WatcherStartTimeout time.Duration
 
 	goos string
 }
@@ -63,11 +68,12 @@ func NewWithOS(exePath, configPath, goos string) *Manager {
 // New returns a manager for this platform.
 func New(exePath, configPath string) *Manager {
 	return &Manager{
-		ExePath:      exePath,
-		ConfigPath:   configPath,
-		Run:          execRunner,
-		StartWatcher: startWatcherDetached,
-		goos:         runtime.GOOS,
+		ExePath:             exePath,
+		ConfigPath:          configPath,
+		Run:                 execRunner,
+		StartWatcher:        startWatcherDetached,
+		WatcherStartTimeout: 2 * time.Second,
+		goos:                runtime.GOOS,
 	}
 }
 
@@ -433,6 +439,24 @@ func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 		return Status{Platform: m.goos}, err
 	}
 	_, _ = m.Run(ctx, "schtasks", "/Run", "/TN", Name)
+	// schtasks /Run returns before the watcher process has opened its lock.
+	// Status reads the lock as the Windows liveness signal, so wait briefly for
+	// it instead of reporting "installed but stopped" right after a successful
+	// install.
+	if m.WatcherStartTimeout > 0 {
+		deadline := time.Now().Add(m.WatcherStartTimeout)
+		for {
+			st := m.taskStatus(ctx)
+			if st.Running || time.Now().After(deadline) {
+				return st, nil
+			}
+			select {
+			case <-ctx.Done():
+				return st, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
 	return m.taskStatus(ctx), nil
 }
 

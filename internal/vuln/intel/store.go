@@ -125,6 +125,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialise cache: %w", err)
 	}
+	if err := migrateLegacyKeys(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate cache keys: %w", err)
+	}
 	// The cache holds hostnames, installed packages, findings and token hashes. Its files
 	// are readable only by the account running the service; umask is not a security
 	// boundary we should be relying on.
@@ -648,4 +652,38 @@ func (s *Store) BackupTo(ctx context.Context, path string) error {
 		return err
 	}
 	return os.Chmod(path, 0o600)
+}
+
+// migrateLegacyKeys repairs caches created before the tables declared primary
+// keys. CREATE TABLE IF NOT EXISTS leaves the old shape untouched, and an
+// upsert with ON CONFLICT then fails with "does not match any PRIMARY KEY or
+// UNIQUE constraint". Unique indexes give SQLite the same conflict target while
+// keeping every existing table and row.
+func migrateLegacyKeys(db *sql.DB) error {
+	migrations := []struct {
+		table, index string
+		cols         []string
+	}{
+		{"advisories", "idx_advisories_source_id", []string{"source", "advisory_id"}},
+		{"advisory_packages", "idx_advisory_packages_pk", []string{"ecosystem", "package", "source", "advisory_id"}},
+	}
+	for _, m := range migrations {
+		cols := strings.Join(m.cols, ", ")
+		create := fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s(%s)`, m.index, m.table, cols)
+		if _, err := db.Exec(create); err == nil {
+			continue
+		} else if !strings.Contains(strings.ToLower(err.Error()), "unique constraint") {
+			return fmt.Errorf("%s unique index: %w", m.table, err)
+		}
+		// Existing rows contain duplicates; keep the newest row per key and retry.
+		if _, err := db.Exec(fmt.Sprintf(
+			`DELETE FROM %s WHERE rowid NOT IN (SELECT MAX(rowid) FROM %s GROUP BY %s)`,
+			m.table, m.table, cols)); err != nil {
+			return fmt.Errorf("%s dedupe: %w", m.table, err)
+		}
+		if _, err := db.Exec(create); err != nil {
+			return fmt.Errorf("%s unique index: %w", m.table, err)
+		}
+	}
+	return nil
 }

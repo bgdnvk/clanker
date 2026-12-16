@@ -91,6 +91,15 @@ func EnsureSchema(db *sql.DB) error {
 			return fmt.Errorf("nvd schema: %w", err)
 		}
 	}
+	// The evaluation cache is written during scans, so its legacy key migration
+	// must be ready before the first assessment. The large NVD dictionary/CVE
+	// tables are migrated lazily on their write paths below so a scan does not
+	// block on rebuilding multi-million-row indexes.
+	if err := migrateUniqueKeys(db, []keyMigration{
+		{"nvd_eval_cache", "idx_nvd_eval_pk", []string{"vendor", "product", "version", "cve_id"}},
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -105,6 +114,12 @@ func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 func (s *Store) SaveCVEs(ctx context.Context, records []Record, fetchedAt time.Time) (imported, updated int, err error) {
 	if len(records) == 0 {
 		return 0, 0, nil
+	}
+	if err := migrateUniqueKeys(s.db, []keyMigration{
+		{"nvd_cves", "idx_nvd_cves_pk", []string{"id"}},
+		{"nvd_cpe_matches", "idx_nvd_cpm_pk", []string{"cve_id", "match_criteria_id", "criteria"}},
+	}); err != nil {
+		return 0, 0, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -258,6 +273,11 @@ func indexMatches(cveID string, nodes []cpe.Node) ([]matchRow, error) {
 func (s *Store) SaveDictionary(ctx context.Context, entries []DictEntry) (imported, updated int, err error) {
 	if len(entries) == 0 {
 		return 0, 0, nil
+	}
+	if err := migrateUniqueKeys(s.db, []keyMigration{
+		{"nvd_cpes", "idx_nvd_cpes_pk", []string{"cpe23"}},
+	}); err != nil {
+		return 0, 0, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -638,4 +658,33 @@ func scanSync(row rowScanner) (SyncState, bool, error) {
 		st.FinishedAt = t
 	}
 	return st, true, nil
+}
+
+type keyMigration struct {
+	table, index string
+	cols         []string
+}
+
+// migrateUniqueKeys gives legacy tables the conflict targets their upserts
+// need. It tries to build the unique index first; only tables that already
+// contain duplicates pay for the dedupe pass.
+func migrateUniqueKeys(db *sql.DB, migrations []keyMigration) error {
+	for _, m := range migrations {
+		cols := strings.Join(m.cols, ", ")
+		create := fmt.Sprintf(`CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s(%s)`, m.index, m.table, cols)
+		if _, err := db.Exec(create); err == nil {
+			continue
+		} else if !strings.Contains(strings.ToLower(err.Error()), "unique constraint") {
+			return fmt.Errorf("nvd %s unique index: %w", m.table, err)
+		}
+		if _, err := db.Exec(fmt.Sprintf(
+			`DELETE FROM %s WHERE rowid NOT IN (SELECT MAX(rowid) FROM %s GROUP BY %s)`,
+			m.table, m.table, cols)); err != nil {
+			return fmt.Errorf("nvd %s dedupe: %w", m.table, err)
+		}
+		if _, err := db.Exec(create); err != nil {
+			return fmt.Errorf("nvd %s unique index: %w", m.table, err)
+		}
+	}
+	return nil
 }

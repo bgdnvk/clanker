@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -563,5 +564,52 @@ func TestProductOnlyLookupUsesIndex(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(plan, "\n"), "SEARCH nvd_cpes") {
 		t.Fatalf("lookup needs a product index seek, got %v", plan)
+	}
+}
+
+// Legacy caches created before the NVD tables declared primary keys must be
+// migrated in place; otherwise ON CONFLICT(id)/ON CONFLICT(cpe23) fails on the
+// first sync/scan after upgrade.
+func TestEnsureSchemaMigratesLegacyKeyTables(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "intel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE nvd_cves(id TEXT, published TEXT, modified TEXT, vuln_status TEXT, description TEXT,
+			cvss_score REAL, cvss_vector TEXT, cvss_severity TEXT, cvss_version TEXT, configs TEXT,
+			references_json TEXT, weaknesses_json TEXT, fetched_at TEXT);
+		CREATE TABLE nvd_cpes(cpe23 TEXT, vendor TEXT, product TEXT, version TEXT, deprecated INT,
+			deprecated_by TEXT, titles_json TEXT, refs_json TEXT, last_modified TEXT);
+		CREATE TABLE nvd_cpe_matches(cve_id TEXT, match_criteria_id TEXT, criteria TEXT, vendor TEXT,
+			product TEXT, version TEXT, vulnerable INT, start_incl TEXT, start_excl TEXT, end_incl TEXT,
+			end_excl TEXT);
+		CREATE TABLE nvd_eval_cache(vendor TEXT, product TEXT, version TEXT, cve_id TEXT, verdict TEXT,
+			details TEXT, checked_at TEXT);
+		INSERT INTO nvd_cves(id, fetched_at) VALUES ('CVE-2024-0001','2026-01-01T00:00:00Z');
+		INSERT INTO nvd_cves(id, fetched_at) VALUES ('CVE-2024-0001','2026-01-02T00:00:00Z');
+		INSERT INTO nvd_cpes(cpe23, vendor, product, version) VALUES ('cpe:2.3:a:vendor:product:1:*:*:*:*:*:*:*','vendor','product','1');
+		INSERT INTO nvd_cpes(cpe23, vendor, product, version) VALUES ('cpe:2.3:a:vendor:product:1:*:*:*:*:*:*:*','vendor','product','1');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(db); err != nil {
+		t.Fatalf("EnsureSchema legacy: %v", err)
+	}
+	ctx := context.Background()
+	st := NewStore(db)
+	if _, _, err := st.SaveCVEs(ctx, []Record{{ID: "CVE-2024-0001", Status: "Analyzed"}}, time.Now().UTC()); err != nil {
+		t.Fatalf("SaveCVEs after migration: %v", err)
+	}
+	if _, _, err := st.SaveDictionary(ctx, []DictEntry{{CPE23: "cpe:2.3:a:vendor:product:1:*:*:*:*:*:*:*", Vendor: "vendor", Product: "product", Version: "1"}}); err != nil {
+		t.Fatalf("SaveDictionary after migration: %v", err)
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM nvd_cves`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("legacy nvd_cves = %d, err %v (want 1)", n, err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM nvd_cpes`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("legacy nvd_cpes = %d, err %v (want 1)", n, err)
 	}
 }

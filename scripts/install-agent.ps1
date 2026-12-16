@@ -51,6 +51,12 @@ $artifact = "clanker-guard-agent_windows_${arch}.exe"
 # --- progress helpers -------------------------------------------------------
 # Count only the operations selected for this install. PowerShell 5.1-safe.
 $script:Stage = 0
+# Pinned release key and SSHSIG metadata. The same Ed25519 key is pinned in
+# install-agent.sh; Windows verifies SHA256SUMS.sshsig via the built-in OpenSSH
+# ssh-keygen before trusting any artifact checksum.
+$SigningPubKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHXWpN5vI8O6o81KXsjq6IFqxT+jcbheTB7+w4+en6sf'
+$SigningPrincipal = 'clanker-guard-release'
+$SigningNamespace = 'clanker-guard'
 $runScan = $Scan -and -not $NoScan
 $installService = $Server -and -not $Watch -and -not $NoService
 $script:StageTotal = 4  # download, verify, install, done
@@ -131,6 +137,46 @@ function Complete-AgentInstall {
     }
 }
 
+function Test-ManifestSignature {
+    param([string]$ManifestPath, [string]$SignaturePath)
+    $keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
+    if (-not (Test-Path $keygen)) {
+        $found = Get-Command ssh-keygen -ErrorAction SilentlyContinue
+        if (-not $found) {
+            throw 'release manifest signature requires Windows OpenSSH ssh-keygen; cannot verify SHA256SUMS.sshsig'
+        }
+        $keygen = $found.Source
+    }
+    $allowed = Join-Path ([System.IO.Path]::GetTempPath()) ('clanker-allowed-' + [guid]::NewGuid().ToString('N'))
+    try {
+        Set-Content -Path $allowed -Value ("$SigningPrincipal " + $SigningPubKey) -Encoding ascii
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $keygen
+        $psi.Arguments = '-Y verify -f "' + $allowed + '" -I "' + $SigningPrincipal + '" -n "' + $SigningNamespace + '" -s "' + $SignaturePath + '"'
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+        $bytes = [System.IO.File]::ReadAllBytes($ManifestPath)
+        $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+        $proc.StandardInput.Close()
+        $out = $proc.StandardOutput.ReadToEnd()
+        $errText = $proc.StandardError.ReadToEnd()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) {
+            Write-Verbose ("signature verification output: " + $out + " " + $errText)
+            return $false
+        }
+        return $true
+    } finally {
+        Remove-Item -Path $allowed -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Download-File {
     param([string]$Uri, [string]$OutFile, [string]$Label)
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -175,14 +221,22 @@ try {
     Write-Stage "downloading the agent ($urlBase/$artifact)"
     Download-File -Uri "$urlBase/$artifact" -OutFile $artifactPath -Label "Downloading clanker-guard-agent $Version"
     Write-Stage "verifying the release checksum"
+    # Trust order: the signed aggregate manifest is the only source of truth.
+    # A per-artifact checksum beside an unsigned manifest could be swapped together
+    # with the artifact, so the signed manifest is required and verified first.
+    $sumsPath = Join-Path $work "SHA256SUMS"
+    $sshSigPath = Join-Path $work "SHA256SUMS.sshsig"
     try {
-        Invoke-WebRequest -Uri "$urlBase/$artifact.sha256" -OutFile $shaPath -UseBasicParsing
-    } catch {
-        # fall back to the aggregate checksum file
-        $sumsPath = Join-Path $work "SHA256SUMS"
         Invoke-WebRequest -Uri "$urlBase/SHA256SUMS" -OutFile $sumsPath -UseBasicParsing
-        $shaPath = $sumsPath
+        Invoke-WebRequest -Uri "$urlBase/SHA256SUMS.sshsig" -OutFile $sshSigPath -UseBasicParsing
+    } catch {
+        throw "Release signature files are missing for $urlBase; refusing to install an unverified release."
     }
+    if (-not (Test-ManifestSignature -ManifestPath $sumsPath -SignaturePath $sshSigPath)) {
+        throw "Release manifest signature verification failed for $urlBase/SHA256SUMS.sshsig (pinned key mismatch or tampered manifest); refusing to install."
+    }
+    Write-Host "  verified release signature (Ed25519 SSHSIG)"
+    $shaPath = $sumsPath
 
     $lines = Get-Content $shaPath
     $expected = $null
