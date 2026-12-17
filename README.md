@@ -4,13 +4,11 @@
   <img src="assets/clanker-logo.png" alt="Clanker logo" width="96" height="96">
 </p>
 
-Open-source infrastructure CLI for [Clanker DevOps](https://clankercloud.ai/clanker-devops), the cloud-operations workflow within Clanker Cloud.
+Clanker CLI is an open-source command-line tool for inspecting and managing cloud infrastructure. See the [CLI documentation](https://docs.clankercloud.ai/) for installation and provider setup.
 
-[Clanker Cloud](https://clankercloud.ai/) is a browser-based AI workspace for people and agents. Its Projects keep files, instructions, Sessions, and saved outputs together. Use the [AI agent workspace guide](https://clankercloud.ai/learn/ai-agent-workspace) for ongoing project work and the [AI agent factory guide](https://clankercloud.ai/learn/ai-agent-factory) to design, configure, test, maintain, and distribute reusable custom Agents.
+[Clanker Cloud](https://clankercloud.ai/) is a private [AI workspace](https://clankercloud.ai/learn/ai-agent-workspace) where people and agents share projects, files and results. [Build and test a reusable agent](https://clankercloud.ai/learn/ai-agent-factory) or [connect your own through hosted MCP](https://clankercloud.ai/workspace-agents). You can [start in your browser](https://workspace.clankercloud.ai/) without installing this CLI or connecting a cloud account.
 
-For hosted Workspace, [start in your browser](https://workspace.clankercloud.ai/) or connect a compatible external assistant through [hosted Workspace MCP](https://clankercloud.ai/for-ai-agents). Ordinary hosted Project work does not require installing this CLI, configuring cloud-provider credentials, or running a local infrastructure scan. This repository documents the separate terminal and local infrastructure workflows.
-
-Docs available at [docs.clankercloud.ai](https://docs.clankercloud.ai/)
+The [Workspace ontology](https://clankercloud.ai/company-knowledge-workspace) helps authorized agents trace decisions to source files when Memory is enabled. [Agent Teams](https://clankercloud.ai/learn/ai-agent-teams) can work in parallel or review a draft in a Session. [Session Swarms](https://clankercloud.ai/learn/ai-agent-teams#swarms) are in development.
 
 Language: English | [简体中文](README.zh-CN.md)
 
