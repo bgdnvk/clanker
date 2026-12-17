@@ -6,13 +6,11 @@
 
 [English](README.md) | 简体中文
 
-Clanker CLI 是 [Clanker DevOps](https://clankercloud.ai/clanker-devops) 的开源基础设施命令行工具。Clanker DevOps 是 Clanker Cloud 中用于云基础设施运维的工作流。
+Clanker CLI 是一款开源命令行工具，用于查看和管理云基础设施。安装和配置云服务商的方法请参阅 [CLI 文档](https://docs.clankercloud.ai/)。
 
-[Clanker Cloud](https://clankercloud.ai/) 是面向用户和智能体的浏览器 AI 工作空间。Project 将文件、指令、Session 和已保存的成果放在一起。持续进行的项目工作可参考 [AI 智能体工作空间指南](https://clankercloud.ai/learn/ai-agent-workspace)；设计、配置、测试、维护和分发可复用自定义智能体可参考 [AI 智能体工厂指南](https://clankercloud.ai/learn/ai-agent-factory)。
+[Clanker Cloud](https://clankercloud.ai/) 是一个私有的 [AI 工作空间](https://clankercloud.ai/learn/ai-agent-workspace)，团队成员和智能体可以在这里共享项目、文件和工作成果。你可以[创建并测试可复用的智能体](https://clankercloud.ai/learn/ai-agent-factory)，也可以[通过托管的 MCP 服务接入自己的智能体](https://clankercloud.ai/workspace-agents)。直接[在浏览器中开始使用](https://workspace.clankercloud.ai/)，无需安装此 CLI 或连接云服务商账号。
 
-使用托管 Workspace 时，可以[直接在浏览器中开始](https://workspace.clankercloud.ai/)，或通过 [Workspace 托管 MCP](https://clankercloud.ai/for-ai-agents) 连接兼容的外部助手。普通的托管 Project 工作不需要安装本 CLI、配置云提供商凭据或扫描本地基础设施。本仓库介绍独立的终端和本地基础设施工作流。
-
-文档地址：[docs.clankercloud.ai](https://docs.clankercloud.ai/)
+启用记忆功能后，获得授权的智能体可以借助 [Workspace 本体层](https://clankercloud.ai/company-knowledge-workspace)追溯决策的原始依据。[智能体团队（Agent Teams）](https://clankercloud.ai/learn/ai-agent-teams)可以在同一会话中并行工作或审核草稿。[Session Swarms](https://clankercloud.ai/learn/ai-agent-teams#swarms) 功能仍在开发中。
 
 你可以用 Clanker 询问基础设施状态，也可以接入 GitHub 等上下文。Clanker 能检查现有环境，并通过 maker 和 deploy 流程生成或执行基础设施与部署计划。
 
