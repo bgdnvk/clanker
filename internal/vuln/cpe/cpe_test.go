@@ -471,3 +471,46 @@ func TestComponentMatches(t *testing.T) {
 		t.Fatalf("escape(a:b c) = %q", got)
 	}
 }
+
+func TestChromiumEdgeDoesNotMatchLegacyEdgeWildcard(t *testing.T) {
+	// Legacy EdgeHTML CVEs use unbounded cpe:2.3:a:microsoft:edge:*.
+	m := Match{Criteria: "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", Vulnerable: true}
+	target := NewTarget("microsoft", "edge_chromium", "159.0.4402.55", "stable", "", "")
+	ev := evaluateMatch(m, Targets{App: target}, testCmp())
+	if ev.Matched {
+		t.Fatalf("legacy unbounded edge:* must not match Chromium Edge: %+v", ev)
+	}
+	legacy := NewTarget("microsoft", "edge", "44.18362.449.0", "", "", "")
+	if ev := evaluateMatch(m, Targets{App: legacy}, testCmp()); !ev.Matched {
+		t.Fatalf("legacy EdgeHTML should still match edge:*: %+v", ev)
+	}
+}
+
+func TestChromiumEdgeMatchesVersionScopedNVDEdgeCriteria(t *testing.T) {
+	// Some NVD records use microsoft:edge with a Chromium version range.
+	m := Match{
+		Criteria: "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", Vulnerable: true,
+		Range: Range{EndExcluding: "128.0.2739.42"},
+	}
+	vulnerable := NewTarget("microsoft", "edge_chromium", "120.0.2210.91", "stable", "", "")
+	if ev := evaluateMatch(m, Targets{App: vulnerable}, testCmp()); !ev.Matched || !ev.Vulnerable {
+		t.Fatalf("version-scoped edge criterion should match old Chromium Edge: %+v", ev)
+	}
+	fixed := NewTarget("microsoft", "edge_chromium", "159.0.4402.55", "stable", "", "")
+	if ev := evaluateMatch(m, Targets{App: fixed}, testCmp()); ev.Matched {
+		t.Fatalf("version-scoped edge criterion must not match fixed Chromium Edge: %+v", ev)
+	}
+}
+
+func TestEdgeChromiumProductMatchesDirectly(t *testing.T) {
+	m := Match{Criteria: "cpe:2.3:a:microsoft:edge_chromium:*:*:*:*:*:*:*:*", Vulnerable: true,
+		Range: Range{EndExcluding: "160.0.0.0"}}
+	target := NewTarget("microsoft", "edge_chromium", "159.0.4402.55", "stable", "", "")
+	if ev := evaluateMatch(m, Targets{App: target}, testCmp()); !ev.Matched {
+		t.Fatalf("edge_chromium criterion should match edge_chromium target: %+v", ev)
+	}
+}
+
+func testCmp() CompareFunc {
+	return func(a, b string) (int, error) { return version.Compare("", a, b) }
+}

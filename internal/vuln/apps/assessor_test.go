@@ -487,3 +487,170 @@ func indexOf(s, sub string) int {
 
 var _ = json.Marshal // keep encoding/json for future evidence serialization checks
 var _ = fmt.Sprintf
+
+func edgeAppxPackage(version string) model.Package {
+	return model.Package{
+		Name: "Microsoft.MicrosoftEdge.Stable", Version: version,
+		Ecosystem: model.EcosystemWindows, Source: model.OriginAppx, Manager: "appx",
+		Vendor: "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+	}
+}
+
+func TestModernEdgeDoesNotMatchLegacyEdgeHTMLWildcard(t *testing.T) {
+	db := openDB(t)
+	cfg := cpe.Node{Operator: "OR", Matches: []cpe.Match{{
+		Criteria: "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", MatchCriteriaID: "mc-legacy", Vulnerable: true,
+	}}}
+	rec := nvd.Record{ID: "CVE-2016-7202", Status: "Analyzed",
+		Description: "The scripting engines in Microsoft Internet Explorer 9 through 11 and Microsoft Edge allow remote attackers to execute arbitrary code.",
+		Configs:     []cpe.Node{cfg}}
+	now := time.Now().UTC()
+	if _, _, err := nvd.NewStore(db).SaveCVEs(context.Background(), []nvd.Record{rec}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nvd.NewStore(db).RecordSyncStart(context.Background(), "cves", "full", time.Time{}, time.Time{}, now)
+	_ = nvd.NewStore(db).RecordSyncFinish(context.Background(), 1, "ok", 1, 1, 0, 0, "", now)
+
+	pkg := edgeAppxPackage("159.0.4402.55")
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	res, err := a.Assess(context.Background(), windowsInventory(pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		if f.VulnerabilityID == "CVE-2016-7202" {
+			t.Fatalf("modern Chromium Edge must not match unbounded legacy EdgeHTML CPE: %+v", f)
+		}
+	}
+	// The assessment must attribute findings to the host, never the Appx package.
+	res2 := res
+	for _, f := range res2.Findings {
+		if f.Asset != "win-test" {
+			t.Fatalf("application finding asset = %q, want host win-test", f.Asset)
+		}
+	}
+}
+
+func TestModernEdgeChromiumFindingUsesHostAndDirectProduct(t *testing.T) {
+	db := openDB(t)
+	cfg := cpe.Node{Operator: "OR", Matches: []cpe.Match{{
+		Criteria: "cpe:2.3:a:microsoft:edge_chromium:*:*:*:*:*:*:*:*", MatchCriteriaID: "mc-modern", Vulnerable: true,
+		Range: cpe.Range{EndExcluding: "160.0.0.0"},
+	}}}
+	rec := nvd.Record{ID: "CVE-2026-9999", Status: "Analyzed", Description: "Modern Edge issue.",
+		Metrics: []nvd.CVSSMetric{{Version: "3.1", Score: 8.1, Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H", Severity: "high", Type: "Primary"}},
+		Configs: []cpe.Node{cfg}}
+	now := time.Now().UTC()
+	if _, _, err := nvd.NewStore(db).SaveCVEs(context.Background(), []nvd.Record{rec}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nvd.NewStore(db).RecordSyncStart(context.Background(), "cves", "full", time.Time{}, time.Time{}, now)
+	_ = nvd.NewStore(db).RecordSyncFinish(context.Background(), 1, "ok", 1, 1, 0, 0, "", now)
+
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	res, err := a.Assess(context.Background(), windowsInventory(edgeAppxPackage("159.0.4402.55")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].VulnerabilityID != "CVE-2026-9999" {
+		t.Fatalf("modern Edge finding = %+v", res.Findings)
+	}
+	f := res.Findings[0]
+	if f.Asset != "win-test" {
+		t.Fatalf("asset = %q, want host win-test", f.Asset)
+	}
+	if f.Product != "microsoft/edge_chromium" || f.Affected != model.ApplicabilityConfirmed || f.Confidence != model.ConfidenceHigh {
+		t.Fatalf("modern Edge finding attribution: %+v", f)
+	}
+}
+
+func TestLegacyEdgeVersionStillMatchesLegacyCVE(t *testing.T) {
+	db := openDB(t)
+	cfg := cpe.Node{Operator: "OR", Matches: []cpe.Match{{
+		Criteria: "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", Vulnerable: true,
+	}}}
+	rec := nvd.Record{ID: "CVE-2016-7202", Status: "Analyzed", Description: "Legacy Edge scripting engine.",
+		Configs: []cpe.Node{cfg}}
+	now := time.Now().UTC()
+	if _, _, err := nvd.NewStore(db).SaveCVEs(context.Background(), []nvd.Record{rec}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nvd.NewStore(db).RecordSyncStart(context.Background(), "cves", "full", time.Time{}, time.Time{}, now)
+	_ = nvd.NewStore(db).RecordSyncFinish(context.Background(), 1, "ok", 1, 1, 0, 0, "", now)
+
+	pkg := model.Package{Name: "Microsoft Edge", Version: "44.18362.449.0",
+		Ecosystem: model.EcosystemWindows, Source: model.OriginManifest, Vendor: "Microsoft Corporation"}
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	res, err := a.Assess(context.Background(), windowsInventory(pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].VulnerabilityID != "CVE-2016-7202" {
+		t.Fatalf("legacy EdgeHTML finding must remain: %+v", res.Findings)
+	}
+}
+
+func TestEdgeWebView2AndSystemWebViewHostAreNotEdge(t *testing.T) {
+	db := openDB(t)
+	cfg := cpe.Node{Operator: "OR", Matches: []cpe.Match{{
+		Criteria: "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", Vulnerable: true,
+	}}}
+	rec := nvd.Record{ID: "CVE-2020-16009", Status: "Analyzed", Description: "Edge issue.",
+		Configs: []cpe.Node{cfg}}
+	now := time.Now().UTC()
+	if _, _, err := nvd.NewStore(db).SaveCVEs(context.Background(), []nvd.Record{rec}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nvd.NewStore(db).RecordSyncStart(context.Background(), "cves", "full", time.Time{}, time.Time{}, now)
+	_ = nvd.NewStore(db).RecordSyncFinish(context.Background(), 1, "ok", 1, 1, 0, 0, "", now)
+
+	wv := model.Package{Name: "Microsoft Edge WebView2 Runtime", Version: "159.0.4402.55",
+		Ecosystem: model.EcosystemWindows, Source: model.OriginManifest, Vendor: "Microsoft Corporation"}
+	host := model.Package{Name: "Microsoft.Win32WebViewHost", Version: "10.0.22621.1",
+		Ecosystem: model.EcosystemWindows, Source: model.OriginAppx, Manager: "appx",
+		Vendor: "CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"}
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	res, err := a.Assess(context.Background(), windowsInventory(wv, host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		if f.VulnerabilityID == "CVE-2020-16009" && (f.Product == "microsoft/edge" || f.Product == "microsoft/edge_chromium") {
+			t.Fatalf("WebView2/system host must not be attributed to Edge: %+v", f)
+		}
+	}
+}
+
+func TestDuplicateEdgeInventoryProducesOneFinding(t *testing.T) {
+	db := openDB(t)
+	cfg := cpe.Node{Operator: "OR", Matches: []cpe.Match{{
+		Criteria: "cpe:2.3:a:microsoft:edge_chromium:*:*:*:*:*:*:*:*", Vulnerable: true,
+		Range: cpe.Range{EndExcluding: "160.0.0.0"},
+	}}}
+	rec := nvd.Record{ID: "CVE-2026-9999", Status: "Analyzed", Description: "Modern Edge issue.",
+		Configs: []cpe.Node{cfg}}
+	now := time.Now().UTC()
+	if _, _, err := nvd.NewStore(db).SaveCVEs(context.Background(), []nvd.Record{rec}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nvd.NewStore(db).RecordSyncStart(context.Background(), "cves", "full", time.Time{}, time.Time{}, now)
+	_ = nvd.NewStore(db).RecordSyncFinish(context.Background(), 1, "ok", 1, 1, 0, 0, "", now)
+	// Same package observed through appx and registry must not duplicate a finding.
+	appx := edgeAppxPackage("159.0.4402.55")
+	dup := model.Package{Name: "Microsoft Edge", Version: "159.0.4402.55",
+		Ecosystem: model.EcosystemWindows, Source: model.OriginManifest, Vendor: "Microsoft Corporation"}
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	res, err := a.Assess(context.Background(), windowsInventory(appx, dup))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, f := range res.Findings {
+		if f.VulnerabilityID == "CVE-2026-9999" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("duplicate Edge inventory produced %d findings: %+v", count, res.Findings)
+	}
+}

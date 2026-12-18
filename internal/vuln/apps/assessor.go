@@ -306,9 +306,18 @@ func (a *Assessor) Assess(ctx context.Context, inv model.Inventory) (Result, err
 	if err := ctx.Err(); err != nil {
 		return res, fmt.Errorf("application assessment cancelled: %w", err)
 	}
+	res.Findings = dedupeAppFindings(res.Findings)
 
 	// Coverage accounting is monotonic per application; recompute from the
 	// per-app counts to keep the aggregate honest.
+	// Findings belong to the scanned asset, not the Appx package that happened
+	// to be inventoried there. Leaving Asset=pkg.Name split remediation work by
+	// package and made older reports unreconcilable when the inventory changed.
+	if host := strings.TrimSpace(inv.Asset.Hostname); host != "" {
+		for i := range res.Findings {
+			res.Findings[i].Asset = host
+		}
+	}
 	res.Coverage.DurationMillis = a.now().Sub(started).Milliseconds()
 	res.Notes = append(res.Notes, fmt.Sprintf(
 		"%d installed applications discovered; %d evaluated against the local NVD dataset (synced %s); %d unrecognized; %d confirmed and %d potential vulnerability matches",
@@ -608,7 +617,7 @@ func (a *Assessor) buildFinding(ctx context.Context, rec nvd.Record, pkg model.P
 	}
 
 	f := model.Finding{
-		Asset:            pkg.Name, // overwritten by the scan pipeline with the host
+		Asset:            pkg.Name, // replaced with inv.Asset.Hostname by Assess()
 		Product:          fmt.Sprintf("%s/%s", m.vendor, m.product),
 		InstalledVersion: app.Version,
 		Ecosystem:        pkg.Ecosystem,
@@ -796,6 +805,43 @@ func publisherDetail(publisher string) string {
 }
 
 func timePtr(t time.Time) *time.Time { return &t }
+
+// dedupeAppFindings collapses findings for the same normalized product,
+// installed version and advisory. Two inventory records for one application
+// (for example Appx and registry) must not create two active findings.
+func dedupeAppFindings(in []model.Finding) []model.Finding {
+	seen := map[string]int{}
+	out := make([]model.Finding, 0, len(in))
+	for _, f := range in {
+		advisory := strings.TrimSpace(f.VulnerabilityID)
+		if advisory == "" {
+			advisory = strings.TrimSpace(f.AdvisoryID)
+		}
+		key := strings.ToLower(f.Product) + "\x00" + f.InstalledVersion + "\x00" + strings.ToUpper(advisory)
+		if idx, ok := seen[key]; ok {
+			existing := &out[idx]
+			for _, e := range f.Evidence {
+				dup := false
+				for _, cur := range existing.Evidence {
+					if cur.Kind == e.Kind && cur.Source == e.Source && cur.Detail == e.Detail {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					existing.Evidence = append(existing.Evidence, e)
+				}
+			}
+			if existing.PackageRef == "" {
+				existing.PackageRef = f.PackageRef
+			}
+			continue
+		}
+		seen[key] = len(out)
+		out = append(out, f)
+	}
+	return out
+}
 
 func mergeCoverage(dst *model.AppCoverage, src model.AppCoverage) {
 	dst.Normalized += src.Normalized

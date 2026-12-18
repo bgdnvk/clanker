@@ -358,10 +358,32 @@ func evaluateMatch(m Match, targets Targets, cmp CompareFunc) Evaluation {
 	return evaluateCriteriaAgainst(m, crit, target, cmp)
 }
 
+// legacyEdgeAlias reports whether an NVD `microsoft:edge` criterion is a
+// modern Chromium Edge match. Unbounded edge:* / edge:- criteria are the
+// legacy EdgeHTML lineage (pre-Chromium, 2015-2018) and must not match
+// edge_chromium; version-scoped or range-scoped edge criteria from later NVD
+// records do describe Chromium Edge and stay compatible.
+func legacyEdgeAlias(m Match, crit, target CPE) bool {
+	if crit.Part != PartApplication || !strings.EqualFold(crit.Vendor, target.Vendor) {
+		return false
+	}
+	if !strings.EqualFold(crit.Product, "edge") || !strings.EqualFold(target.Product, "edge_chromium") {
+		return false
+	}
+	return !m.Range.Empty() || (!isAny(crit.Version) && crit.Version != NA)
+}
+
 // evaluateCriteriaAgainst checks one criteria against one concrete target.
 func evaluateCriteriaAgainst(m Match, crit, target CPE, cmp CompareFunc) Evaluation {
-	// Identity: every non-version attribute must match.
-	if !crit.Matches(target) {
+	// Identity: every non-version attribute must match. Modern Chromium Edge is
+	// accepted for version-scoped NVD `edge` criteria through a bounded alias.
+	identityMatch := crit.Matches(target)
+	if !identityMatch && legacyEdgeAlias(m, crit, target) {
+		alias := crit
+		alias.Product = target.Product
+		identityMatch = alias.Matches(target)
+	}
+	if !identityMatch {
 		return Evaluation{Matched: false, Details: []string{
 			fmt.Sprintf("criteria %s does not match target %s", crit.String(), target.String()),
 		}}

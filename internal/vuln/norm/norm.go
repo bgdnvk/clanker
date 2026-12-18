@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -220,11 +221,27 @@ func (e *Engine) Normalize(displayName, publisher, version, arch string) App {
 			a.Vendor = r.rule.Vendor
 			a.Product = r.rule.Product
 			if r.rule.Channel != "" && a.Channel == "" {
-				a.Channel = strings.ToLower(r.rule.Channel)
+				ch := r.rule.Channel
+				if strings.HasPrefix(ch, "$") {
+					if m := r.re.FindStringSubmatch(matchName); len(m) > 1 {
+						ch = m[1]
+					}
+				}
+				if ch != "" && !strings.HasPrefix(ch, "$") {
+					a.Channel = strings.ToLower(ch)
+				}
 			}
 			a.Method = "pattern"
 			a.MatchSource = r.rule.Match
 			a.Confidence = 0.9
+			// Microsoft Edge changed engines: EdgeHTML versions stopped at 44,
+			// while Chromium Edge starts at 79. NVD has CPEs for both lineages;
+			// route modern versions to edge_chromium so old EdgeHTML wildcard
+			// criteria do not match modern Edge. Missing/malformed versions keep
+			// the generic product and are handled conservatively by CPE matching.
+			if a.Vendor == "microsoft" && a.Product == "edge" && majorVersion(a.Version) >= 79 {
+				a.Product = "edge_chromium"
+			}
 			return a
 		}
 	}
@@ -279,12 +296,21 @@ func (e *Engine) Candidates(displayName string, limit int) []Candidate {
 				break
 			}
 		}
+		productScore := jaccard(wantProduct, haveProduct)
+		left := stripTokens(name, vendorTokens)
+		right := stripTokens(entry.display, vendorTokens)
+		if bg := bigramDice(left, right); bg > productScore {
+			productScore = bg
+		}
+		// With no shared product token, only a near-identical product name
+		// qualifies; a publisher-prefix substring ("microsoftedge..." vs
+		// "microsoftedge") must not cross-map a system component.
+		threshold := 0.5
 		if !sharedProduct {
-			left := stripTokens(name, vendorTokens)
-			right := stripTokens(entry.display, vendorTokens)
-			if bigramDice(left, right) < 0.5 {
-				continue
-			}
+			threshold = 0.75
+		}
+		if productScore < threshold {
+			continue
 		}
 		score := jaccard(want, have)
 		// Typos break token equality, so combine the token score with a
@@ -529,6 +555,22 @@ func displayOf(pattern string) string {
 	s := strings.TrimPrefix(pattern, "^")
 	s = strings.TrimSuffix(s, "$")
 	return s
+}
+
+func majorVersion(v string) int {
+	v = strings.TrimSpace(v)
+	end := 0
+	for end < len(v) && v[end] >= '0' && v[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(v[:end])
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func firstNonEmpty(values ...string) string {
