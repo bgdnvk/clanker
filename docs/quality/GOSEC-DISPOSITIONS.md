@@ -6,8 +6,8 @@ Baseline: Security workflow run 49446776895 (commit `40b60da`), job
 
 - Original findings: **41**
 - Corrected implementation defects: **2**
-- Reviewed false positives / accepted behavior with narrow `#nosec` justification: **45**
-  (39 baseline + 6 for Windows headless watcher launch/stop, two of which live in Windows-only files)
+- Reviewed false positives / accepted behavior with narrow `#nosec` justification: **47**
+  (39 baseline + 6 for Windows headless watcher launch/stop, two of which live in Windows-only files + 2 for the GitHub credential config file paths)
 - Remaining findings after remediation: **0** (local gosec run, 2026-12-15)
 
 No rule was disabled, no global exclusion was added, and no threshold was

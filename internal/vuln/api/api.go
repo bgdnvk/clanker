@@ -66,6 +66,8 @@ type Options struct {
 	// GitLabPath is the GitLab integration file (0600, holds the access token).
 	// Empty means the per-user default; tests set it to a temp dir.
 	GitLabPath string
+	// GitHubPath is the GitHub integration file (0600, holds the access token).
+	GitHubPath string
 	// Getenv overrides os.Getenv for integration credentials (tests).
 	Getenv func(string) string
 	// RetentionDays prunes stored assessments older than this. Zero keeps everything.
@@ -358,6 +360,24 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/settings/automation/run", s.handleAutomationRun)
 	s.mux.HandleFunc("GET /api/settings/automation/audit", s.handleAutomationAudit)
 	s.mux.HandleFunc("POST /api/integrations/gitlab/tickets/{id}/refresh", s.handleGitLabTicketRefresh)
+
+	// Vendor-neutral ticketing API. GitLab routes delegate to the legacy handlers
+	// so existing integrations remain byte-compatible; GitHub and future
+	// providers use the shared Provider/Creator path.
+	s.mux.HandleFunc("GET /api/integrations/ticketing/providers", s.handleTicketingProviders)
+	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}", s.handleTicketingGet)
+	s.mux.HandleFunc("PUT /api/integrations/ticketing/{provider}", s.handleTicketingPut)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/test", s.handleTicketingTest)
+	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}/projects", s.handleTicketingProjects)
+	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}/users", s.handleTicketingUsers)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/preview", s.handleTicketingPreview)
+	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}/tickets", s.handleTicketingTickets)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets", s.handleTicketingCreateTicket)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/link", s.handleTicketingLinkTicket)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/refresh", s.handleTicketingTicketRefresh)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/close", s.handleTicketingTicketClose)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/reopen", s.handleTicketingTicketReopen)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/comments", s.handleTicketingTicketComment)
 
 	s.mux.HandleFunc("GET /api/feeds", s.handleFeeds)
 	s.mux.HandleFunc("POST /api/feeds/update", s.handleFeedUpdate)

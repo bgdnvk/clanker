@@ -118,3 +118,16 @@ All rows share the same evidence: CVE year 2016/2017, NVD criterion `cpe:2.3:a:m
 ## GitLab issue #16
 
 Verified and closed with a resolution comment documenting the root cause, corrective commits, live verification and regression coverage. The historical report remains in the `runs` table; no historical or audit data is deleted.
+
+## Remaining live cleanup (not applied to production)
+
+Read-only inspection of the live server database on 2026-12-18 shows historical
+remediation rows created before the application-asset fix are still present:
+the `CVE-2020-16009` row under `Microsoft.CredDialogHost` is still in state
+`detected`, and historical `microsoft/edge` rows remain (including the 80 from
+the latest pre-fix report). The live dataset/API already exclude the false
+finding from the latest report, but the historical remediation queue rows can
+only be reconciled by deploying the corrected server/agent code and running the
+supported reconciliation/verification path. No destructive database cleanup was
+performed here because production deployment/merge was outside this task's
+authorization; this remains the one open live-data item for Phase 1.

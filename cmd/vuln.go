@@ -584,6 +584,7 @@ func newVulnServeCmd() *cobra.Command {
 		releaseBase    string
 		authFile       string
 		gitlabFile     string
+		githubFile     string
 		retentionDays  int
 		backupDir      string
 		sessionTTL     time.Duration
@@ -633,6 +634,7 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 				ReleaseBase:           releaseBase,
 				AuthPath:              authFile,
 				GitLabPath:            gitlabFile,
+				GitHubPath:            githubFile,
 				RetentionDays:         retentionDays,
 				BackupDir:             backupDir,
 				SessionTTL:            sessionTTL,
@@ -681,6 +683,8 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 		"directory for POST /api/maintenance/backup snapshots (empty disables the endpoint)")
 	cmd.Flags().StringVar(&gitlabFile, "gitlab-config", ticketing.DefaultConfigPath(),
 		"GitLab integration file (0600; holds the access token) or CLANKER_GUARD_GITLAB_FILE")
+	cmd.Flags().StringVar(&githubFile, "github-config", ticketing.DefaultGitHubConfigPath(),
+		"GitHub integration file (0600; holds the access token) or CLANKER_GUARD_GITHUB_FILE")
 	cmd.Flags().DurationVar(&sessionTTL, "session-ttl", auth.DefaultSessionTTL, "how long a browser sign-in stays valid")
 	cmd.Flags().StringVar(&agentVersion, "agent-version", os.Getenv("CLANKER_GUARD_AGENT_VERSION"),
 		"agent release version advertised in install commands (default: the tag in --release-base, else this build's version)")

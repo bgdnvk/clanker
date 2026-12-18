@@ -1083,6 +1083,90 @@ export const api = {
     request<{ ticket: GitLabTicket }>(`/api/integrations/gitlab/tickets/${encodeURIComponent(id)}/refresh`, {
       method: "POST",
     }),
+  // Provider-neutral ticketing API (GitLab and GitHub Issues adapters).
+  ticketingProviders: () =>
+    request<{ items: TicketingProviderInfo[]; total: number }>("/api/integrations/ticketing/providers"),
+  ticketingConfig: (provider: string) =>
+    request<GitLabConfig>(`/api/integrations/ticketing/${encodeURIComponent(provider)}`),
+  saveTicketing: (provider: string, body: TicketingUpdate) =>
+    request<GitLabConfig>(`/api/integrations/ticketing/${encodeURIComponent(provider)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  testTicketing: (
+    provider: string,
+    body: { url?: string; token?: string; project_id?: number; repository?: string; allow_insecure_http?: boolean } = {},
+  ) =>
+    request<GitLabVerifyResult>(`/api/integrations/ticketing/${encodeURIComponent(provider)}/test`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ticketingProjects: (provider: string, search?: string) =>
+    request<{ items: GitLabProject[]; total: number }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/projects${qs({ search })}`,
+    ),
+  ticketingUsers: (provider: string, search?: string) =>
+    request<{ items: { id: number; username: string; name: string }[]; total: number }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/users${qs({ search })}`,
+    ),
+  ticketingPreview: (provider: string, findingId: string) =>
+    request<{
+      provider?: string;
+      title: string;
+      description: string;
+      plan: RemediationPlan;
+      labels: string[];
+      label_field: string;
+      project_id: number;
+      repository?: string;
+      target_id?: string;
+      finding_key: string;
+    }>(`/api/integrations/ticketing/${encodeURIComponent(provider)}/preview`, {
+      method: "POST",
+      body: JSON.stringify({ finding_id: findingId }),
+    }),
+  createTicketingTicket: (
+    provider: string,
+    body: {
+      finding_id: string;
+      project_id?: number;
+      repository?: string;
+      target_id?: string;
+      title?: string;
+      description?: string;
+      labels?: string[];
+      assignee_id?: number;
+      assignee?: string;
+    },
+  ) =>
+    request<{ ticket: GitLabTicket; created: boolean; reused: boolean; message: string }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  ticketingTickets: (provider: string, findingKey?: string) =>
+    request<{ items: GitLabTicket[]; total: number }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets${qs({ finding_key: findingKey })}`,
+    ),
+  refreshTicketingTicket: (provider: string, id: string) =>
+    request<{ ticket: GitLabTicket }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets/${encodeURIComponent(id)}/refresh`,
+      { method: "POST" },
+    ),
+  closeTicketingTicket: (provider: string, id: string) =>
+    request<{ ticket: GitLabTicket }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets/${encodeURIComponent(id)}/close`,
+      { method: "POST" },
+    ),
+  reopenTicketingTicket: (provider: string, id: string) =>
+    request<{ ticket: GitLabTicket }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets/${encodeURIComponent(id)}/reopen`,
+      { method: "POST" },
+    ),
+  commentTicketingTicket: (provider: string, id: string, body: string) =>
+    request<{ ok: boolean }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets/${encodeURIComponent(id)}/comments`,
+      { method: "POST", body: JSON.stringify({ body }) },
+    ),
   ownershipOverview: (opts: { triage?: boolean } = {}) =>
     request<{ items: AssetOwnershipRow[]; total: number }>(`/api/ownership${qs({ triage: opts.triage })}`),
   bulkOwnership: (body: {
@@ -1286,13 +1370,22 @@ export interface GitLabTicket {
   finding_key: string;
   asset: string;
   vulnerability_id: string;
+  /** Provider-neutral identity; issue_iid/issue_url remain for compatibility. */
+  provider?: "gitlab" | "github" | string;
+  integration_id?: string;
+  target_id?: string;
+  external_id?: string;
+  external_number?: number;
+  external_url?: string;
+  provider_state?: string;
+  sync_error?: string;
   project_id: number;
   project_path?: string;
   issue_iid: number;
   issue_url: string;
   title: string;
   labels?: string;
-  /** "opened" | "closed" as last read from GitLab. */
+  /** "opened" | "closed" as last read from the provider. */
   state: string;
   assignee?: string;
   created_by?: string;
@@ -1330,9 +1423,11 @@ export interface GitLabVerifyResult {
 }
 
 export interface GitLabConfig {
+  provider?: string;
   enabled: boolean;
   url: string;
   project_id: number;
+  repository?: string;
   labels: string[] | null;
   assignee: string;
   timeout_seconds: number;
@@ -1346,6 +1441,29 @@ export interface GitLabConfig {
   verify_ok: boolean;
   verify_note: string;
   config_file: string;
+}
+
+export interface TicketingProviderInfo {
+  id: string;
+  name: string;
+  capabilities: Record<string, boolean>;
+  ready: boolean;
+  blocked?: string;
+}
+
+export type TicketingProviderId = "gitlab" | "github";
+
+export interface TicketingUpdate {
+  enabled?: boolean;
+  url?: string;
+  token?: string;
+  clear_token?: boolean;
+  project_id?: number;
+  repository?: string;
+  labels?: string[];
+  assignee?: string;
+  timeout_seconds?: number;
+  allow_insecure_http?: boolean;
 }
 
 export interface AssetOwnershipRow {

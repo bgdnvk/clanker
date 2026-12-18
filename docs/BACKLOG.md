@@ -28,7 +28,7 @@ bidirectional ticketing (Milestone 2) are not.
 | Finding detail: ownership, due date, actions | Complete and verified | `VulnerabilityDetail.tsx`, `/api/vulnerabilities/{id}` tests |
 | Internal remediation workflow and audit | Complete and verified | `remediate.Store`, state machine and lifecycle tests; scoped verification |
 | GitLab issue integration + grouping/idempotency | Complete and verified | `ticketing`, `/api/integrations/gitlab`, GitLab tests |
-| Vendor-neutral ticketing (ServiceNow/Jira/Azure DevOps/GitHub Issues) and bidirectional sync | Incomplete / deferred (P3) | GitLab is the only provider; no inbound webhook sync |
+| Vendor-neutral ticketing (GitLab + GitHub Issues) | GitLab + GitHub Issues adapters complete; future providers/webhooks deferred | `internal/vuln/ticketing/provider.go`, `github.go`, generic `/api/integrations/ticketing/{provider}` API, provider-neutral UI, `docs/TICKETING.md`; Jira/ServiceNow/Azure DevOps/Freshservice remain adapters to add |
 | Issue creation automation (manual/assisted/auto) | Complete and verified | `internal/vuln/automation`, GitLab tests |
 | Secure remediation execution (playbooks, approvals, agent actions) | Incomplete / deferred (P3) | API explicitly reports `automation.enabled=false`; no agent remediation action |
 | Verification gate (complete evidence required, receipt stored) | Complete and verified | Scoped completeness + manual verification tests (`internal/vuln/api/scoped_completeness_test.go`) |

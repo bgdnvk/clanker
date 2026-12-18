@@ -659,6 +659,8 @@ func gitlabStatus(err error) int {
 		return http.StatusGatewayTimeout
 	case errors.Is(err, ticketing.ErrTicketNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, ticketing.ErrRateLimited):
+		return http.StatusTooManyRequests
 	default:
 		return http.StatusInternalServerError
 	}

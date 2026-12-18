@@ -19,7 +19,14 @@ import (
 // once, and later assessments will keep discovering more CVEs it closes. Rewriting one issue is
 // the truthful representation; opening a second is noise.
 func (c *Creator) CreateGroup(ctx context.Context, g Group) (CreateResult, error) {
-	if c.Store == nil || c.Client == nil {
+	if c.Store == nil {
+		return CreateResult{}, ErrNotConfigured
+	}
+	provider, target, integration, err := c.resolvedProvider()
+	if err != nil {
+		return CreateResult{}, err
+	}
+	if strings.TrimSpace(target) == "" {
 		return CreateResult{}, ErrNotConfigured
 	}
 	if strings.TrimSpace(g.Asset) == "" || strings.TrimSpace(g.Fixed) == "" {
@@ -34,13 +41,14 @@ func (c *Creator) CreateGroup(ctx context.Context, g Group) (CreateResult, error
 	labels := groupLabels(g)
 	digest := GroupDigest(g)
 
-	unlock := c.lockFor(fmt.Sprintf("%s/%d", key, c.ProjectID))
+	unlock := c.lockFor(fmt.Sprintf("%s/%s/%s", key, integration, target))
 	defer unlock()
 
 	reserved, fresh, err := c.Store.Reserve(ctx, Ticket{
 		FindingKey: key, Asset: g.Asset,
 		VulnerabilityID: firstNonEmpty(g.Action, g.Fixed),
-		ProjectID:       c.ProjectID, ProjectPath: c.ProjectPath,
+		Provider:        provider.Name(), IntegrationID: integration, TargetID: target,
+		ProjectID: c.ProjectID, ProjectPath: c.ProjectPath,
 		Title: title, Labels: labelString(labels),
 		Assignee: c.AssigneeName, CreatedBy: c.CreatedBy,
 		RemediationStatus: string(StatusVerified),
@@ -55,11 +63,12 @@ func (c *Creator) CreateGroup(ctx context.Context, g Group) (CreateResult, error
 		}
 		if stored == digest {
 			return CreateResult{Ticket: reserved, Reused: true,
-				Message: fmt.Sprintf("Issue #%d already covers this action", reserved.IssueIID)}, nil
+				Message: fmt.Sprintf("Issue #%d already covers this action", firstNonEmptyInt(reserved.ExternalNumber, reserved.IssueIID))}, nil
 		}
 		// The action is already ticketed but now closes more: update the issue in place.
-		issue, err := c.Client.UpdateIssue(ctx, reserved.ProjectID, reserved.IssueIID, IssueInput{
-			Title: title, Description: body, Labels: labelString(labels),
+		number := firstNonEmptyInt(reserved.ExternalNumber, reserved.IssueIID)
+		issue, err := provider.UpdateIssue(ctx, target, number, IssueInput{
+			Title: title, Description: body, Labels: labelString(labels), AssigneeNames: []string{c.AssigneeName},
 		})
 		if err != nil {
 			return CreateResult{}, err
@@ -76,7 +85,7 @@ func (c *Creator) CreateGroup(ctx context.Context, g Group) (CreateResult, error
 				"issue_iid", updated.IssueIID, "cves", len(g.Findings))
 		}
 		return CreateResult{Ticket: updated, Created: false, Reused: true,
-			Message: fmt.Sprintf("Updated issue #%d: %d CVEs", updated.IssueIID, len(g.Findings))}, nil
+			Message: fmt.Sprintf("Updated issue #%d: %d CVEs", firstNonEmptyInt(updated.ExternalNumber, updated.IssueIID), len(g.Findings))}, nil
 	}
 	if !fresh && reserved.IssueIID == 0 {
 		// A previous attempt left an ambiguous reservation for this action; adopt it rather than
@@ -84,16 +93,16 @@ func (c *Creator) CreateGroup(ctx context.Context, g Group) (CreateResult, error
 		reserved.Note = "resumed after an earlier attempt that did not confirm"
 	}
 
-	issue, err := c.Client.CreateIssue(ctx, c.ProjectID, IssueInput{
-		Title: title, Description: body, Labels: labelString(labels),
+	issue, err := provider.CreateIssue(ctx, target, IssueInput{
+		Title: title, Description: body, Labels: labelString(labels), AssigneeNames: []string{c.AssigneeName},
 	})
 	if err != nil {
 		c.handleCreateError(ctx, reserved, err)
 		return CreateResult{}, err
 	}
 	if issue.IID == 0 || issue.WebURL == "" {
-		c.note(ctx, reserved.ID, "GitLab accepted the request but returned no issue reference")
-		return CreateResult{}, errors.New("GitLab did not return an issue reference")
+		c.note(ctx, reserved.ID, "the ticketing provider accepted the request but returned no issue reference")
+		return CreateResult{}, errors.New("the ticketing provider did not return an issue reference")
 	}
 	ticket, err := c.Store.Complete(ctx, reserved.ID, issue, c.ProjectPath, c.AssigneeName)
 	if err != nil {
@@ -103,11 +112,12 @@ func (c *Creator) CreateGroup(ctx context.Context, g Group) (CreateResult, error
 		c.logf("could not record ticket digest", "ticket", reserved.ID, "err", err)
 	}
 	if c.Log != nil {
-		c.Log.Info("gitlab group ticket created", "issue_iid", ticket.IssueIID, "asset", g.Asset,
+		c.Log.Info("group ticket created", "provider", provider.Name(), "issue_number",
+			firstNonEmptyInt(ticket.ExternalNumber, ticket.IssueIID), "asset", g.Asset,
 			"action", firstNonEmpty(g.Action, g.Fixed), "cves", len(g.Findings))
 	}
 	return CreateResult{Ticket: ticket, Created: true,
-		Message: fmt.Sprintf("Created issue #%d for %s (%d CVEs)", ticket.IssueIID, firstNonEmpty(g.Action, g.Fixed), len(g.Findings))}, nil
+		Message: fmt.Sprintf("Created issue #%d for %s (%d CVEs)", firstNonEmptyInt(ticket.ExternalNumber, ticket.IssueIID), firstNonEmpty(g.Action, g.Fixed), len(g.Findings))}, nil
 }
 
 // groupLabels derives labels from the worst severity and KEV content.

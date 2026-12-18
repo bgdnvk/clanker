@@ -5,7 +5,7 @@ import { api, ApiError, getToken, setToken, type EnrolledAgent, type FeedRespons
 import { useAsync } from "../lib/useApi";
 import { useQueryParam } from "../lib/router";
 import Improvement from "./Improvement";
-import { GitLabSettings } from "../components/GitLabSettings";
+import { TicketingSettings } from "../components/TicketingSettings";
 import { AISettings } from "../components/AISettings";
 import { IssueAutomation } from "../components/IssueAutomation";
 import { AuditLog } from "../components/AuditLog";
@@ -80,11 +80,11 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
         <Tabs.Content value="integrations">
           <Card>
             <CardHeader
-              title="GitLab"
-              description="Create remediation issues from findings. The access token is stored on the server and never returned to the browser."
+              title="Ticketing integrations"
+              description="Create remediation tickets from findings in GitLab or GitHub Issues. Access tokens are stored on the server and never returned to the browser."
             />
             <CardBody>
-              <GitLabSettings />
+              <TicketingSettings />
             </CardBody>
           </Card>
         </Tabs.Content>

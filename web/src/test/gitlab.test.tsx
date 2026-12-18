@@ -9,6 +9,7 @@ import { ToastProvider } from "../components/ui/Toast";
  * and configure it without ever handling the token back from the server.
  */
 const CONFIG = {
+  provider: "gitlab",
   enabled: true,
   url: "http://gitlab.test.intra:8929",
   project_id: 42,
@@ -28,6 +29,11 @@ const CONFIG = {
 
 const TICKET = {
   id: "TKT-1",
+  provider: "gitlab",
+  integration_id: "gitlab",
+  target_id: "42",
+  external_number: 42,
+  external_url: "http://gitlab.test.intra:8929/platform/security/-/issues/42",
   finding_key: "abc123",
   asset: "web01",
   vulnerability_id: "CVE-2026-1234",
@@ -57,13 +63,25 @@ function mockFetch(opts: { config?: Partial<typeof CONFIG>; createStatus?: numbe
       const body = typeof init?.body === "string" ? init.body : undefined;
       calls.push({ url, method, body });
 
-      if (url === "/api/integrations/gitlab" && method === "GET") {
+      if (url === "/api/integrations/ticketing/providers") {
+        const cfg = { ...CONFIG, ...opts.config };
+        return new Response(
+          JSON.stringify({
+            items: [
+              { id: "gitlab", name: "GitLab", capabilities: { comments: true }, ready: cfg.ready, blocked: cfg.blocked },
+            ],
+            total: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/integrations/ticketing/gitlab" && method === "GET") {
         return new Response(JSON.stringify({ ...CONFIG, ...opts.config }), { status: 200 });
       }
-      if (url === "/api/integrations/gitlab" && method === "PUT") {
+      if (url === "/api/integrations/ticketing/gitlab" && method === "PUT") {
         return new Response(JSON.stringify({ ...CONFIG, ...opts.config }), { status: 200 });
       }
-      if (url === "/api/integrations/gitlab/test") {
+      if (url === "/api/integrations/ticketing/gitlab/test") {
         return new Response(
           JSON.stringify({
             ok: true,
@@ -82,16 +100,16 @@ function mockFetch(opts: { config?: Partial<typeof CONFIG>; createStatus?: numbe
           { status: 200 },
         );
       }
-      if (url.startsWith("/api/integrations/gitlab/projects")) {
+      if (url.startsWith("/api/integrations/ticketing/gitlab/projects")) {
         return new Response(
           JSON.stringify({ items: [{ id: 42, name: "security", path_with_namespace: "platform/security", web_url: "", issues_enabled: true }], total: 1 }),
           { status: 200 },
         );
       }
-      if (url.startsWith("/api/integrations/gitlab/users")) {
+      if (url.startsWith("/api/integrations/ticketing/gitlab/users")) {
         return new Response(JSON.stringify({ items: [{ id: 7, username: "guard-bot", name: "Guard Bot" }], total: 1 }), { status: 200 });
       }
-      if (url === "/api/integrations/gitlab/preview") {
+      if (url === "/api/integrations/ticketing/gitlab/preview") {
         return new Response(
           JSON.stringify({
             title: "[HIGH] CVE-2026-1234 | openssl | web01",
@@ -104,7 +122,7 @@ function mockFetch(opts: { config?: Partial<typeof CONFIG>; createStatus?: numbe
           { status: 200 },
         );
       }
-      if (url === "/api/integrations/gitlab/tickets" && method === "POST") {
+      if (url === "/api/integrations/ticketing/gitlab/tickets" && method === "POST") {
         if (opts.createStatus) {
           return new Response(opts.createBody ?? `{"error":"boom","code":"gitlab_error"}`, { status: opts.createStatus });
         }
@@ -132,7 +150,7 @@ describe("GitLab ticket creation", () => {
     const calls = mockFetch();
     renderPanel();
 
-    const create = await screen.findByRole("button", { name: /Create GitLab Ticket/ });
+    const create = await screen.findByRole("button", { name: /Create Ticket/ });
     fireEvent.click(create);
 
     // The preview comes from the server, so the operator sees exactly what will be sent.
@@ -142,10 +160,10 @@ describe("GitLab ticket creation", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Create Ticket$/ }));
 
     await waitFor(() => expect(screen.getByText("Created issue #42 in platform/security")).toBeInTheDocument());
-    const link = screen.getByRole("link", { name: /View GitLab ticket #42/ });
+    const link = screen.getByRole("link", { name: /View ticket #42/ });
     expect(link).toHaveAttribute("href", TICKET.issue_url);
 
-    const post = calls.find((c) => c.url === "/api/integrations/gitlab/tickets" && c.method === "POST");
+    const post = calls.find((c) => c.url === "/api/integrations/ticketing/gitlab/tickets" && c.method === "POST");
     expect(post).toBeDefined();
     const body = JSON.parse(String(post?.body));
     expect(body.finding_id).toBe("f1");
@@ -156,9 +174,9 @@ describe("GitLab ticket creation", () => {
   it("shows the existing ticket instead of a create action", async () => {
     const calls = mockFetch();
     renderPanel([TICKET]);
-    await waitFor(() => expect(screen.getByText("GitLab ticket #42")).toBeInTheDocument());
-    expect(screen.queryByRole("button", { name: /Create GitLab Ticket/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /View GitLab ticket #42/ })).toHaveAttribute("href", TICKET.issue_url);
+    await waitFor(() => expect(screen.getByText("Ticket #42")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /Create Ticket/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /View ticket #42/ })).toHaveAttribute("href", TICKET.issue_url);
 
     fireEvent.click(screen.getByRole("button", { name: /Refresh status/ }));
     await waitFor(() => expect(screen.getByText("Closed")).toBeInTheDocument());
@@ -174,14 +192,14 @@ describe("GitLab ticket creation", () => {
       }),
     });
     renderPanel();
-    fireEvent.click(await screen.findByRole("button", { name: /Create GitLab Ticket/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Create Ticket/ }));
     await waitFor(() => expect(screen.getByLabelText("Title")).toHaveValue("[HIGH] CVE-2026-1234 | openssl | web01"));
     fireEvent.click(screen.getByRole("button", { name: /^Create Ticket$/ }));
 
     await waitFor(() =>
       expect(screen.getByText("The access token is not allowed to create issues in that project.")).toBeInTheDocument(),
     );
-    expect(screen.queryByRole("link", { name: /View GitLab ticket/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /View ticket/ })).not.toBeInTheDocument();
   });
 
   it("shows a pending ticket as unconfirmed and recovers it without a dead #0 link", async () => {
@@ -195,14 +213,14 @@ describe("GitLab ticket creation", () => {
       note: "GitLab did not confirm the issue; a retry will search for it before creating another",
     };
     renderPanel([pending]);
-    await waitFor(() => expect(screen.getByText("GitLab ticket pending")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Ticket pending")).toBeInTheDocument());
     expect(screen.getByText("Pending")).toBeInTheDocument();
-    expect(screen.queryByText(/View GitLab ticket/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/View ticket/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Check GitLab and retry/ }));
-    await waitFor(() => expect(screen.getByRole("link", { name: /View GitLab ticket #42/ })).toHaveAttribute("href", TICKET.issue_url));
-    const post = calls.find((c) => c.url === "/api/integrations/gitlab/tickets" && c.method === "POST");
+    fireEvent.click(screen.getByRole("button", { name: /Check tracker and retry/ }));
+    await waitFor(() => expect(screen.getByRole("link", { name: /View ticket #42/ })).toHaveAttribute("href", TICKET.issue_url));
+    const post = calls.find((c) => c.url === "/api/integrations/ticketing/gitlab/tickets" && c.method === "POST");
     expect(post).toBeDefined();
     const body = JSON.parse(String(post?.body));
     expect(body.finding_id).toBe("f1");
@@ -220,7 +238,7 @@ describe("GitLab ticket creation", () => {
   it("disables creation and explains what is missing when configuration is incomplete", async () => {
     mockFetch({ config: { ready: false, blocked: "No access token is configured." } });
     renderPanel();
-    const button = await screen.findByRole("button", { name: /Create GitLab Ticket/ });
+    const button = await screen.findByRole("button", { name: /Create Ticket/ });
     expect(button).toBeDisabled();
     expect(screen.getByText("No access token is configured.")).toBeInTheDocument();
   });
@@ -243,8 +261,8 @@ describe("GitLab settings", () => {
     await waitFor(() => expect(screen.getByText(/Permissions look sufficient; no issue was created/)).toBeInTheDocument());
     expect(screen.getByText(/Destination project is readable/)).toBeInTheDocument();
     // The test must not claim an issue was created.
-    expect(screen.getByText(/It does not create an issue/)).toBeInTheDocument();
-    expect(calls.find((c) => c.url === "/api/integrations/gitlab/test")).toBeDefined();
+    expect(screen.getByText(/never create an issue/)).toBeInTheDocument();
+    expect(calls.find((c) => c.url === "/api/integrations/ticketing/gitlab/test")).toBeDefined();
   });
 
   it("never asks the browser to send a stored token back", async () => {
@@ -258,8 +276,8 @@ describe("GitLab settings", () => {
     expect(screen.getByLabelText("Access token")).toHaveAttribute("placeholder", "•••••••• (stored)");
 
     fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
-    await waitFor(() => expect(calls.some((c) => c.url === "/api/integrations/gitlab" && c.method === "PUT")).toBe(true));
-    const put = calls.find((c) => c.url === "/api/integrations/gitlab" && c.method === "PUT");
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/integrations/ticketing/gitlab" && c.method === "PUT")).toBe(true));
+    const put = calls.find((c) => c.url === "/api/integrations/ticketing/gitlab" && c.method === "PUT");
     const body = JSON.parse(String(put?.body));
     expect(body.token).toBeUndefined();
     expect(body.project_id).toBe(42);
@@ -276,7 +294,7 @@ describe("GitLab settings", () => {
     fireEvent.change(input, { target: { value: "glpat-new-token" } });
     fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
     await waitFor(() => expect(input).toHaveValue(""));
-    const put = calls.find((c) => c.url === "/api/integrations/gitlab" && c.method === "PUT");
+    const put = calls.find((c) => c.url === "/api/integrations/ticketing/gitlab" && c.method === "PUT");
     expect(JSON.parse(String(put?.body)).token).toBe("glpat-new-token");
   });
 });

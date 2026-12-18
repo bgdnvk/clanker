@@ -1,3 +1,5 @@
+> GitLab is one adapter in the provider-neutral ticketing architecture. See [TICKETING.md](TICKETING.md) for GitHub Issues, the provider interface, configuration and database migration.
+
 # GitLab ticketing
 
 Clanker Guard can open a GitLab issue from a finding, store the link, and show the issue's
