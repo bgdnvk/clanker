@@ -459,20 +459,58 @@ func (c *Client) SearchIssues(ctx context.Context, projectID int, search string)
 	return out, nil
 }
 
-// FindUser resolves a username to a GitLab account, used for the default assignee.
-func (c *Client) FindUser(ctx context.Context, username string) (User, error) {
-	username = strings.TrimSpace(strings.TrimPrefix(username, "@"))
-	if username == "" {
+// FindUser resolves a username or display name to a GitLab account, used for
+// the default assignee. GitLab's username filter is exact, so an operator who
+// enters the account's name ("Derek Zacharias") gets no exact match; fall back
+// to the search endpoint and accept an exact/unique match instead of blocking
+// ticket creation on a name/username mix-up.
+func (c *Client) FindUser(ctx context.Context, query string) (User, error) {
+	query = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "@"))
+	if query == "" {
 		return User{}, errors.New("no username given")
 	}
-	var out []User
-	if err := c.do(ctx, http.MethodGet, "/users?username="+url.QueryEscape(username), nil, &out); err != nil {
+	var exact []User
+	if err := c.do(ctx, http.MethodGet, "/users?username="+url.QueryEscape(query), nil, &exact); err != nil {
 		return User{}, err
 	}
-	if len(out) == 0 {
-		return User{}, fmt.Errorf("no GitLab user named %q is visible to this token", username)
+	if len(exact) > 0 {
+		return exact[0], nil
 	}
-	return out[0], nil
+	var found []User
+	if err := c.do(ctx, http.MethodGet, "/users?search="+url.QueryEscape(query)+"&per_page=50", nil, &found); err != nil {
+		return User{}, err
+	}
+	if len(found) == 0 {
+		return User{}, fmt.Errorf("no GitLab user named %q is visible to this token", query)
+	}
+	var matches []User
+	for _, u := range found {
+		if strings.EqualFold(u.Username, query) || strings.EqualFold(strings.TrimSpace(u.Name), query) {
+			matches = append(matches, u)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	if len(found) == 1 && len(matches) == 0 {
+		return found[0], nil
+	}
+	ambiguous := matches
+	if len(ambiguous) == 0 {
+		ambiguous = found
+	}
+	names := make([]string, 0, min(len(ambiguous), 5))
+	for _, u := range ambiguous {
+		if len(names) == 5 {
+			break
+		}
+		label := u.Name
+		if label == "" {
+			label = u.Username
+		}
+		names = append(names, fmt.Sprintf("%s (@%s)", label, u.Username))
+	}
+	return User{}, fmt.Errorf("GitLab user %q is ambiguous: matches %s; use the exact username", query, strings.Join(names, ", "))
 }
 
 // SearchUsers lists accounts the token can assign, for the ticket dialog's picker.
