@@ -460,6 +460,22 @@ func (s *Server) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
 	if len(pkgs) > limit {
 		pkgs = pkgs[:limit]
 	}
+	agentID := ""
+	agentVersion := ""
+	if s.fleet != nil {
+		if agents, err := s.fleet.List(r.Context()); err == nil {
+			for _, a := range agents {
+				if !a.Revoked && strings.EqualFold(a.Host, hv.Host) {
+					agentID = a.ID
+					agentVersion = a.Version
+					break
+				}
+			}
+		}
+	}
+	if agentVersion == "" {
+		agentVersion = s.enrolledAgentVersion(r, hv.Host)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"host":      hv.Host,
 		"asset":     hv.Asset,
@@ -467,10 +483,11 @@ func (s *Server) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
 		"last_scan": hv.FinishedAt.UTC().Format(time.RFC3339),
 		"mode":      hv.Mode,
 		"offline":   hv.Offline,
+		"agent_id":  agentID,
 		"agent": map[string]any{
 			"scan_tool": hv.ToolVersion,
 			"last_scan": hv.FinishedAt.UTC().Format(time.RFC3339),
-			"version":   s.enrolledAgentVersion(r, hv.Host),
+			"version":   agentVersion,
 		},
 		"packages":           pkgs,
 		"package_count":      len(hv.Packages),

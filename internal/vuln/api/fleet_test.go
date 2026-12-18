@@ -1029,6 +1029,22 @@ func TestAssetsDistinguishAgentVersionFromScanBuild(t *testing.T) {
 	}
 }
 
+func TestAssetDetailCarriesAgentIDForDirectScan(t *testing.T) {
+	srv := fleetServer(t)
+	postReport(t, srv, "win01", "Windows", "Windows 11 Pro", "CVE-2026-1", "high", "SCAN-V-1")
+	agents, err := srv.fleet.List(t.Context())
+	if err != nil || len(agents) == 0 {
+		t.Fatalf("agents = %+v err=%v", agents, err)
+	}
+	var detail struct {
+		AgentID string `json:"agent_id"`
+	}
+	dashGet(t, srv.Handler(), "/api/assets/win01", &detail)
+	if detail.AgentID != agents[0].ID {
+		t.Fatalf("asset detail agent_id = %q, want %q", detail.AgentID, agents[0].ID)
+	}
+}
+
 // A reset local counter must be recoverable: the refusal tells the agent where the server is, so it
 // can catch up. Without this, one reinstall silently blocks every future report for that endpoint.
 func TestReplayRejectionReportsTheServerSequence(t *testing.T) {

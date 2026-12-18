@@ -435,6 +435,8 @@ export interface AssetDetail {
   last_scan: string;
   mode: string;
   offline: boolean;
+  /** Present when an enrolled agent can be asked to scan this asset. */
+  agent_id?: string;
   agent: { version: string; last_scan: string };
   packages: PackageRow[];
   package_count: number;

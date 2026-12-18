@@ -1,6 +1,7 @@
-import { ChevronDown, Play, Server } from "lucide-react";
+import { ChevronDown, Loader2, Play, Server } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../lib/api";
+import { useToast } from "../components/ui/Toast";
 import { useAsync } from "../lib/useApi";
 import { Link, navigate } from "../lib/router";
 import { formatDate, relativeTime, riskTone } from "../lib/format";
@@ -15,7 +16,9 @@ import { ApplicabilityBadge, FixBadge, KevBadge, SeverityBadge } from "../compon
 import { cn } from "../lib/cn";
 
 export default function AssetDetail({ host }: { host: string }) {
+  const { push } = useToast();
   const { data, error, loading, reload } = useAsync(() => api.asset(host), [host]);
+  const [scanning, setScanning] = useState(false);
   const [pkgQuery, setPkgQuery] = useState("");
   const [pkgEcosystem, setPkgEcosystem] = useState("all");
   const [openSection, setOpenSection] = useState<Record<string, boolean>>({ packages: false });
@@ -61,6 +64,22 @@ export default function AssetDetail({ host }: { host: string }) {
   if (error) return <ErrorState message={error.message} onRetry={reload} />;
   if (!data) return null;
 
+  async function scanAsset() {
+    if (!data?.agent_id) {
+      push("No enrolled agent is available to scan this asset.", "error");
+      return;
+    }
+    setScanning(true);
+    try {
+      await api.queueAgentScan(data.agent_id);
+      push(`Scan queued for ${data.host}; the agent will start it at its next check-in`);
+    } catch (err) {
+      push(err instanceof Error ? err.message : "Could not queue the scan", "error");
+    } finally {
+      setScanning(false);
+    }
+  }
+
   const actionable = findings.filter(
     (f) => f.affected !== "needs_investigation" && f.affected !== "not_affected",
   ).length;
@@ -81,8 +100,18 @@ export default function AssetDetail({ host }: { host: string }) {
             <Button onClick={() => navigate("/vulnerabilities?asset=" + encodeURIComponent(data.host))}>
               View findings
             </Button>
-            <Button variant="primary" onClick={() => navigate("/scans/new")}>
-              <Play className="h-4 w-4" aria-hidden="true" /> Scan asset
+            <Button
+              variant="primary"
+              onClick={() => void scanAsset()}
+              disabled={!data.agent_id || scanning}
+              title={data.agent_id ? "Ask this endpoint's agent to scan now" : "No enrolled agent is available to scan this asset"}
+            >
+              {scanning ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-4 w-4" aria-hidden="true" />
+              )}
+              {scanning ? "Queueing…" : "Scan asset"}
             </Button>
           </>
         }
