@@ -11,12 +11,17 @@ import (
 type Finding struct {
 	// FindingKey is the stable identity (asset + package + version + advisory), used for
 	// duplicate prevention and for the marker a retry searches for.
-	FindingKey       string
-	Asset            string
-	Hostname         string
-	OS               string
-	OSVersion        string
-	Product          string
+	FindingKey string
+	Asset      string
+	Hostname   string
+	OS         string
+	OSVersion  string
+	Product    string
+	// PackageRef is the raw inventory identity ("name@version") the finding
+	// came from, when known. On Windows the normalized Product (vendor/product)
+	// is not a package name that PowerShell can query, so the remediation
+	// commands must use the installed package name from PackageRef.
+	PackageRef       string
 	InstalledVersion string
 	Ecosystem        string
 	VulnerabilityID  string

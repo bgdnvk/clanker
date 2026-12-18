@@ -12,6 +12,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
+	"github.com/bgdnvk/clanker/internal/vuln/ticketing"
 )
 
 // fakeGitLabAPI is the smallest GitLab that the integration talks to. It exists so these
@@ -490,5 +491,30 @@ func TestGitLabDefaultAssigneeAcceptsDisplayName(t *testing.T) {
 	ids, ok := fake.lastCreateBody["assignee_ids"].([]any)
 	if !ok || len(ids) != 1 || int(ids[0].(float64)) != 7 {
 		t.Fatalf("assignee_ids = %#v", fake.lastCreateBody["assignee_ids"])
+	}
+}
+
+// The ticket generator must receive the raw installed package identity, not
+// only the normalized product, so Windows remediation commands can query the
+// package that actually exists on the host.
+func TestGitLabFindingCarriesPackageRefIntoWindowsTicket(t *testing.T) {
+	srv, _, _ := gitlabServer(t)
+	row := &vulnRow{
+		Asset: "win01", Product: "microsoft/edge", InstalledVersion: "10.0.19595.1001",
+		Ecosystem: "windows", CVE: "CVE-2020-16009", Severity: "high",
+		PackageRef: "Microsoft.CredDialogHost@10.0.19595.1001",
+		Evidence: []evidenceRow{{Kind: "inventory", Source: "appx",
+			Detail: "Microsoft.CredDialogHost 10.0.19595.1001 recorded by appx"}},
+	}
+	f := srv.gitlabFinding(assetInfo{OS: "Windows 11", OSVersion: "23H2"}, "win01", row, nil)
+	if f.PackageRef != "Microsoft.CredDialogHost@10.0.19595.1001" {
+		t.Fatalf("PackageRef = %q", f.PackageRef)
+	}
+	body := ticketing.RenderDescription(f)
+	if !strings.Contains(body, "Get-AppxPackage -Name 'Microsoft.CredDialogHost'") {
+		t.Fatalf("ticket did not use installed Appx package:\n%s", body)
+	}
+	if strings.Contains(body, "Get-Package -Name 'microsoft/edge'") {
+		t.Fatalf("ticket kept the unusable normalized check:\n%s", body)
 	}
 }

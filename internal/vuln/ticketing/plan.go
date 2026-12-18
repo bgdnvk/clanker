@@ -204,13 +204,57 @@ var kernelish = regexp.MustCompile(`(?i)^(linux-image|linux-server|linux-generic
 // serviceBearing reports packages where a service restart usually follows the upgrade.
 var serviceBearing = regexp.MustCompile(`(?i)^(openssl|libssl|openssh|systemd|glibc|libc6|nginx|apache2|httpd|postgresql|mariadb|mysql|docker|containerd|sudo|polkit)`)
 
+// installedPackageName extracts the package name from an inventory
+// "name@version" reference. The version suffix is stripped; a scoped npm name
+// (with @) falls back to the last @ only when the exact installed version
+// suffix is present.
+func installedPackageName(f Finding) string {
+	ref := strings.TrimSpace(f.PackageRef)
+	if ref == "" {
+		return ""
+	}
+	version := strings.TrimSpace(f.InstalledVersion)
+	if version != "" && strings.HasSuffix(ref, "@"+version) {
+		return strings.TrimSuffix(ref, "@"+version)
+	}
+	if i := strings.LastIndex(ref, "@"); i > 0 {
+		return ref[:i]
+	}
+	return ref
+}
+
+// isAppxFinding reports whether the scanner recorded the package through the
+// Windows Appx/Store inventory rather than the classic uninstall registry.
+func isAppxFinding(f Finding) bool {
+	for _, e := range f.Evidence {
+		if strings.EqualFold(strings.TrimSpace(e.Kind), "inventory") &&
+			strings.EqualFold(strings.TrimSpace(e.Source), "appx") {
+			return true
+		}
+	}
+	return false
+}
+
+func windowsInspectCommand(pkg string, appx bool) string {
+	if appx {
+		return fmt.Sprintf("Get-AppxPackage -Name '%s' | Select-Object Name,Version,PackageFullName", pkg)
+	}
+	return fmt.Sprintf("Get-Package -Name '%s' -ErrorAction SilentlyContinue | Select-Object Name,Version", pkg)
+}
+
 // BuildPlan turns a finding into a work order, or into an honest statement that it cannot.
 func BuildPlan(f Finding) Plan {
 	kind, manager, lang := classifyAsset(f)
+	packageName := strings.TrimSpace(f.Product)
+	if kind == kindWindows {
+		if raw := installedPackageName(f); raw != "" {
+			packageName = raw
+		}
+	}
 	p := Plan{
 		CVE:       strings.TrimSpace(f.VulnerabilityID),
 		Severity:  strings.ToUpper(firstNonEmpty(f.EffectiveSeverity, f.Severity, "unknown")),
-		Package:   strings.TrimSpace(f.Product),
+		Package:   packageName,
 		Installed: strings.TrimSpace(f.InstalledVersion),
 		Fixed:     strings.TrimSpace(f.FixedVersion),
 		Advisory:  firstNonEmpty(f.RemediationSource, f.AdvisoryLabel()),
@@ -254,14 +298,14 @@ func BuildPlan(f Finding) Plan {
 		p.Steps = []Step{{
 			Title:    "Identify the affected component",
 			Detail:   "Read-only checks to find which component the advisory applies to on this host.",
-			Commands: inspectionCommands(kind, "", lang),
+			Commands: inspectionCommands(kind, "", lang, isAppxFinding(f)),
 		}}
 		return p
 	}
 
 	// Safety gate before anything is composed: a package name or version that could break out of
 	// a shell word is not data this generator will touch. It becomes a manual ticket instead.
-	if (p.Package != "" && !safe(p.Package)) ||
+	if (p.Package != "" && !safePackage(kind, p.Package)) ||
 		(p.Fixed != "" && !safeVersion(p.Fixed)) ||
 		(p.Installed != "" && !safeVersion(p.Installed)) {
 		p.Status = StatusManual
@@ -271,7 +315,7 @@ func BuildPlan(f Finding) Plan {
 		p.Steps = []Step{{
 			Title:    "Check the package by hand",
 			Detail:   "Read-only. Confirm the affected package and version on the host before changing anything.",
-			Commands: inspectionCommands(kind, p.Package, lang),
+			Commands: inspectionCommands(kind, p.Package, lang, isAppxFinding(f)),
 		}}
 		p.Warnings = append(p.Warnings, "Clanker Guard refused to build a command from this finding's fields; "+
 			"treat the recorded package metadata as suspect and check it on the host.")
@@ -287,7 +331,7 @@ func BuildPlan(f Finding) Plan {
 			Title: "Confirm the finding before changing anything",
 			Detail: "Read-only checks. They tell you whether the package is installed and which build this host " +
 				"actually has; distribution backports can mean the CVE is already fixed under a different version.",
-			Commands: inspectionCommands(kind, p.Package, lang),
+			Commands: inspectionCommands(kind, p.Package, lang, isAppxFinding(f)),
 		}}
 		p.Warnings = append(p.Warnings, "No fixed version is published. Check the vendor advisory for a fix, "+
 			"mitigation or workaround; a generic upgrade may not address this finding.")
@@ -342,7 +386,7 @@ func BuildPlan(f Finding) Plan {
 		p.Steps = []Step{{
 			Title:    "Collect the facts the vendor will ask for",
 			Detail:   "Read-only. Send these with the ticket to the asset owner or vendor.",
-			Commands: inspectionCommands(kind, p.Package, lang),
+			Commands: inspectionCommands(kind, p.Package, lang, isAppxFinding(f)),
 		}}
 		p.VerifyNote = "Verification is the vendor's confirmation plus a re-scan from Clanker Guard."
 		return p
@@ -479,11 +523,12 @@ func verificationCaveat(kind, manager string) string {
 }
 
 // inspectionCommands are read-only: they help a human decide, and cannot change a system.
-func inspectionCommands(kind, pkg, lang string) []Command {
-	if pkg != "" && !safe(pkg) {
+func inspectionCommands(kind, pkg, lang string, appx ...bool) []Command {
+	if pkg != "" && !safePackage(kind, pkg) {
 		// Do not interpolate a suspect value; ask the operator to substitute it.
 		pkg = "<package>"
 	}
+	isAppx := len(appx) > 0 && appx[0]
 	switch kind {
 	case kindDeb:
 		return []Command{{Lang: "bash", Lines: []string{
@@ -501,7 +546,7 @@ func inspectionCommands(kind, pkg, lang string) []Command {
 		return []Command{{Lang: "bash", Lines: []string{fmt.Sprintf("apk info -v %s", pkg), "cat /etc/alpine-release"}}}
 	case kindWindows:
 		return []Command{{Lang: "powershell", Lines: []string{
-			fmt.Sprintf("Get-Package -Name '%s' | Select-Object Name,Version", pkg),
+			windowsInspectCommand(pkg, isAppx),
 		}}}
 	case kindContainer:
 		return []Command{{Lang: "bash", Lines: []string{

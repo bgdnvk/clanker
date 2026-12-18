@@ -208,6 +208,40 @@ func TestFuzzyMappingIsOnlyPotential(t *testing.T) {
 	t.Fatalf("fuzzy candidate should still surface the CVE as potential: %+v", res.Findings)
 }
 
+func TestWindowsAppxComponentDoesNotMatchEdgeByVendorPrefix(t *testing.T) {
+	db := openDB(t)
+	cfg := cpe.Node{Operator: "OR", Matches: []cpe.Match{{
+		Criteria: "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*", MatchCriteriaID: "mc-edge", Vulnerable: true,
+	}}}
+	rec := nvd.Record{
+		ID: "CVE-2020-16009", Status: "Analyzed",
+		Description: "Inappropriate implementation in V8 in Google Chrome prior to 87.0.4280.141 allowed a remote attacker to potentially exploit heap corruption via a crafted HTML page.",
+		Configs:     []cpe.Node{cfg},
+	}
+	store := nvd.NewStore(db)
+	now := time.Now().UTC()
+	if _, _, err := store.SaveCVEs(context.Background(), []nvd.Record{rec}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = store.RecordSyncStart(context.Background(), "cves", "full", time.Time{}, time.Time{}, now)
+	_ = store.RecordSyncFinish(context.Background(), 1, "ok", 1, 1, 0, 0, "", now)
+	pkg := model.Package{
+		Name: "Microsoft.CredDialogHost", Version: "10.0.19595.1001",
+		Ecosystem: model.EcosystemWindows, Source: model.OriginAppx, Manager: "appx",
+		Vendor: "CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+	}
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	res, err := a.Assess(context.Background(), windowsInventory(pkg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		if f.VulnerabilityID == "CVE-2020-16009" && f.Product == "microsoft/edge" {
+			t.Fatalf("CredDialogHost must not be mapped to Edge: %+v", f)
+		}
+	}
+}
+
 func TestUnrecognizedSoftwareIsVisible(t *testing.T) {
 	db := openDB(t)
 	seedChromeCVE(t, db)
