@@ -28,8 +28,10 @@ export function GitLabTicketPanel({
   const config = useAsync(() => api.gitlabConfig());
   const [tickets, setTickets] = useState<GitLabTicket[] | null>(initialTickets.length > 0 ? initialTickets : null);
   const [composing, setComposing] = useState(false);
+  const [retrying, setRetrying] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const pendingTicket = (t: GitLabTicket) => t.pending || t.issue_iid <= 0 || !t.issue_url;
 
   const known = tickets ?? [];
   // Tickets go stale as soon as someone else touches them in GitLab. On open, refresh once
@@ -52,17 +54,47 @@ export function GitLabTicketPanel({
     }
   }
 
-  const stale = known.some((t) => !t.last_synced_at || new Date(t.last_synced_at).getTime() < staleBefore);
-  if (!refreshed.current && configured && known.length > 0 && stale) {
-    refreshed.current = true;
-    const first = known[0];
-    api
-      .refreshGitLabTicket(first.id)
-      .then((res) => setTickets((prev) => (prev ?? []).map((t) => (t.id === res.ticket.id ? res.ticket : t))))
-      .catch(() => {
-        // A failed background refresh is not worth an error banner: the Refresh status
-        // button is still there, and it will say what went wrong.
+  // An ambiguous creation (for example a timeout after GitLab accepted the
+  // issue) leaves a pending row. Retrying goes through the normal create
+  // endpoint, which searches GitLab for the finding marker and adopts the
+  // existing issue before creating a new one.
+  async function recover(ticket: GitLabTicket) {
+    setError(null);
+    setRetrying(ticket.id);
+    try {
+      const res = await api.createGitLabTicket({
+        finding_id: findingId,
+        project_id: ticket.project_id || undefined,
       });
+      setTickets((prev) =>
+        (prev ?? []).map((t) =>
+          t.id === res.ticket.id || (t.finding_key === res.ticket.finding_key && t.project_id === res.ticket.project_id)
+            ? res.ticket
+            : t,
+        ),
+      );
+      setMessage(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not check GitLab for the ticket");
+    } finally {
+      setRetrying(null);
+    }
+  }
+
+  const refreshable = known.filter((t) => !pendingTicket(t));
+  const stale = refreshable.some((t) => !t.last_synced_at || new Date(t.last_synced_at).getTime() < staleBefore);
+  if (!refreshed.current && configured && stale) {
+    refreshed.current = true;
+    const first = refreshable.find((t) => !t.last_synced_at || new Date(t.last_synced_at).getTime() < staleBefore) ?? refreshable[0];
+    if (first) {
+      api
+        .refreshGitLabTicket(first.id)
+        .then((res) => setTickets((prev) => (prev ?? []).map((t) => (t.id === res.ticket.id ? res.ticket : t))))
+        .catch(() => {
+          // A failed background refresh is not worth an error banner: the Refresh status
+          // button is still there, and it will say what went wrong.
+        });
+    }
   }
 
   if (config.loading) return null;
@@ -72,48 +104,69 @@ export function GitLabTicketPanel({
     return (
       <Section>
         <div className="space-y-2">
-          {known.map((t) => (
-            <div key={t.id} className="rounded-md border border-border bg-surface-2 p-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium">GitLab ticket #{t.issue_iid}</span>
-                <span
-                  className={`rounded border px-1.5 py-0.5 text-xs ${
-                    t.state === "closed"
-                      ? "border-border bg-surface text-muted"
-                      : "border-low/30 bg-low-soft text-low"
-                  }`}
-                >
-                  {t.state === "closed" ? "Closed" : "Open"}
-                </span>
-                {t.assignee ? <span className="text-xs text-muted">Assigned to {t.assignee}</span> : null}
-                {t.remediation_status ? (
-                  <span className="text-xs text-muted">remediation: {t.remediation_status.replace(/_/g, " ")}</span>
-                ) : null}
-                <span className="ml-auto text-xs text-subtle">
-                  {t.last_synced_at ? `checked ${relativeTime(t.last_synced_at)}` : "not checked yet"}
-                </span>
+          {known.map((t) => {
+            const pending = pendingTicket(t);
+            return (
+              <div key={t.id} className={`rounded-md border p-3 ${pending ? "border-high/30 bg-high-soft" : "border-border bg-surface-2"}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium">{pending ? "GitLab ticket pending" : `GitLab ticket #${t.issue_iid}`}</span>
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-xs ${
+                      pending
+                        ? "border-high/30 bg-surface text-high"
+                        : t.state === "closed"
+                          ? "border-border bg-surface text-muted"
+                          : "border-low/30 bg-low-soft text-low"
+                    }`}
+                  >
+                    {pending ? "Pending" : t.state === "closed" ? "Closed" : "Open"}
+                  </span>
+                  {t.assignee ? <span className="text-xs text-muted">Assigned to {t.assignee}</span> : null}
+                  {t.remediation_status ? (
+                    <span className="text-xs text-muted">remediation: {t.remediation_status.replace(/_/g, " ")}</span>
+                  ) : null}
+                  <span className="ml-auto text-xs text-subtle">
+                    {t.last_synced_at ? `checked ${relativeTime(t.last_synced_at)}` : "not checked yet"}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-muted">{t.title}</p>
+                {pending ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <p className="text-xs text-muted">
+                      {t.note || "GitLab did not confirm the issue yet. Retry to search GitLab for it before creating another."}
+                    </p>
+                    <Button size="sm" variant="ghost" onClick={() => recover(t)} disabled={retrying === t.id}>
+                      {retrying === t.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {retrying === t.id ? "Checking GitLab…" : "Check GitLab and retry"}
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <a
+                      href={t.issue_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-xs text-accent underline underline-offset-2"
+                    >
+                      View GitLab ticket #{t.issue_iid} <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                    <Button size="sm" variant="ghost" onClick={() => refresh(t)}>
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      Refresh status
+                    </Button>
+                  </div>
+                )}
+                <p className="mt-2 text-xs text-muted">
+                  A closed ticket is not proof of a fix: this finding is resolved only when a later scan stops
+                  reporting it.
+                </p>
               </div>
-              <p className="mt-1 text-xs text-muted">{t.title}</p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <a
-                  href={t.issue_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-accent underline underline-offset-2"
-                >
-                  View GitLab ticket #{t.issue_iid} <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </a>
-                <Button size="sm" variant="ghost" onClick={() => refresh(t)}>
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Refresh status
-                </Button>
-              </div>
-              <p className="mt-2 text-xs text-muted">
-                A closed ticket is not proof of a fix: this finding is resolved only when a later scan stops
-                reporting it.
-              </p>
-            </div>
-          ))}
+            );
+          })}
         </div>
         {message ? <p className="mt-2 text-xs text-muted">{message}</p> : null}
         {error ? <p className="mt-2 text-xs text-critical">{error}</p> : null}

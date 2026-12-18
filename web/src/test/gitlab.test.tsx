@@ -184,6 +184,31 @@ describe("GitLab ticket creation", () => {
     expect(screen.queryByRole("link", { name: /View GitLab ticket/ })).not.toBeInTheDocument();
   });
 
+  it("shows a pending ticket as unconfirmed and recovers it without a dead #0 link", async () => {
+    const calls = mockFetch();
+    const pending = {
+      ...TICKET,
+      issue_iid: 0,
+      issue_url: "",
+      state: "pending",
+      pending: true,
+      note: "GitLab did not confirm the issue; a retry will search for it before creating another",
+    };
+    renderPanel([pending]);
+    await waitFor(() => expect(screen.getByText("GitLab ticket pending")).toBeInTheDocument());
+    expect(screen.getByText("Pending")).toBeInTheDocument();
+    expect(screen.queryByText(/View GitLab ticket/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Check GitLab and retry/ }));
+    await waitFor(() => expect(screen.getByRole("link", { name: /View GitLab ticket #42/ })).toHaveAttribute("href", TICKET.issue_url));
+    const post = calls.find((c) => c.url === "/api/integrations/gitlab/tickets" && c.method === "POST");
+    expect(post).toBeDefined();
+    const body = JSON.parse(String(post?.body));
+    expect(body.finding_id).toBe("f1");
+    expect(body.project_id).toBe(42);
+  });
+
   it("stays out of the way when GitLab is not configured", async () => {
     mockFetch({ config: { url: "", enabled: false, ready: false, token_set: false } });
     renderPanel();
