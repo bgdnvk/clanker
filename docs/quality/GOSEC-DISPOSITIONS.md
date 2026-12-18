@@ -6,7 +6,8 @@ Baseline: Security workflow run 49446776895 (commit `40b60da`), job
 
 - Original findings: **41**
 - Corrected implementation defects: **2**
-- Reviewed false positives / accepted behavior with narrow `#nosec` justification: **39**
+- Reviewed false positives / accepted behavior with narrow `#nosec` justification: **45**
+  (39 baseline + 6 for Windows headless watcher launch/stop, two of which live in Windows-only files)
 - Remaining findings after remediation: **0** (local gosec run, 2026-12-15)
 
 No rule was disabled, no global exclusion was added, and no threshold was
@@ -54,7 +55,8 @@ server registry / job manager and are cancellable through their own context.
 | `internal/vuln/api/intsnapshot.go` snapshot builder | Re-executes this binary (`os.Executable`) with its own argument vector. No shell, no untrusted path; flagged for both G204 and G702. |
 | `internal/vuln/service/service.go` `execRunner` | Callers pass fixed service-manager command names and argument slices (`systemctl`, `schtasks`, `tasklist`, `launchctl`, …); no shell interpolation. |
 | `internal/vuln/service/watcher_other.go` | Executes the installed agent binary with fixed `watch --config` arguments. |
-| `internal/vuln/agent/restart_watcher.go` | Same detached agent restart with the installed binary path and fixed arguments. |
+| `internal/vuln/agent/restart_watcher_other.go` / `restart_watcher_windows.go` | Same detached agent restart with the installed binary path and fixed arguments; on Windows it runs through `conhost.exe --headless`. |
+| `internal/vuln/service/watcher_windows.go` | Launches the installed agent under `conhost.exe --headless`, and runs a fixed `powershell -Command` that stops the watcher matching the exact config path passed through the environment. No user shell interpolation. |
 | `internal/vuln/sbom/image.go` (save, inspect) | Invokes the docker CLI directly with an argument array; image reference is a separate argument, not shell text. |
 | `internal/vuln/inventory/inventory.go` `run` | Callers pass fixed inventory helper commands and arguments; no scanned data is interpolated, and there is no shell. |
 
