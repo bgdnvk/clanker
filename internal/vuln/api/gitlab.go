@@ -319,6 +319,7 @@ func (s *Server) gitlabFinding(host assetInfo, hostFallback string, row *vulnRow
 		OS:               host.OS,
 		OSVersion:        host.OSVersion,
 		Product:          row.Product,
+		PackageRef:       row.PackageRef,
 		InstalledVersion: row.InstalledVersion,
 		Ecosystem:        row.Ecosystem,
 		VulnerabilityID:  row.CVE,

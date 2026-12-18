@@ -128,8 +128,20 @@ func TestCandidatesFuzzy(t *testing.T) {
 	if len(cands) == 0 || cands[0].Product != "chrome" {
 		t.Fatalf("fuzzy candidates should surface chrome for a typo: %+v", cands)
 	}
+	if cands[0].Score <= 0 {
+		t.Fatalf("fuzzy candidate score must be populated, got %+v", cands[0])
+	}
 	if cands[0].Score >= 1.0 {
 		t.Fatal("fuzzy candidates are never exact matches")
+	}
+}
+
+func TestCandidatesDoNotMatchOnSharedVendorPrefix(t *testing.T) {
+	cands := Default.Candidates("Microsoft.CredDialogHost", 5)
+	for _, c := range cands {
+		if c.Vendor == "microsoft" && c.Product == "edge" {
+			t.Fatalf("shared Microsoft prefix must not map CredDialogHost to Edge: %+v", cands)
+		}
 	}
 }
 

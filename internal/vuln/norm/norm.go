@@ -262,6 +262,30 @@ func (e *Engine) Candidates(displayName string, limit int) []Candidate {
 		if len(have) == 0 {
 			continue
 		}
+		// Sharing only the publisher prefix ("microsoft" ...) is not
+		// evidence that the product is the same. Without this guard an
+		// unrelated Microsoft system component matched Microsoft Edge
+		// (and other Microsoft products) on the shared vendor word alone.
+		vendorTokens := tokenSet(entry.vendor)
+		wantProduct := subtractTokens(want, vendorTokens)
+		haveProduct := subtractTokens(have, vendorTokens)
+		if len(wantProduct) == 0 || len(haveProduct) == 0 {
+			continue
+		}
+		sharedProduct := false
+		for tok := range wantProduct {
+			if haveProduct[tok] {
+				sharedProduct = true
+				break
+			}
+		}
+		if !sharedProduct {
+			left := stripTokens(name, vendorTokens)
+			right := stripTokens(entry.display, vendorTokens)
+			if bigramDice(left, right) < 0.5 {
+				continue
+			}
+		}
 		score := jaccard(want, have)
 		// Typos break token equality, so combine the token score with a
 		// bigram score over the whole string: "googl chrome" must still
@@ -272,7 +296,10 @@ func (e *Engine) Candidates(displayName string, limit int) []Candidate {
 		if score < 0.5 {
 			continue
 		}
-		out = append(out, scored{c: Candidate{Vendor: entry.vendor, Product: entry.product}, score: score})
+		out = append(out, scored{
+			c:     Candidate{Vendor: entry.vendor, Product: entry.product, Score: score},
+			score: score,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].score > out[j].score })
 	if len(out) > limit {
@@ -362,6 +389,42 @@ func tokenSet(s string) map[string]bool {
 		}
 	}
 	return out
+}
+
+func subtractTokens(in map[string]bool, drop map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for t := range in {
+		if !drop[t] {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+// stripTokens removes whole vendor tokens from a display name, preserving the
+// remaining words for product-level bigram comparison.
+func stripTokens(s string, drop map[string]bool) string {
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		word := strings.ToLower(string(cur))
+		if !drop[word] {
+			words = append(words, word)
+		}
+		cur = cur[:0]
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			cur = append(cur, r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return strings.Join(words, " ")
 }
 
 // jaccard is the token-set similarity in [0,1].

@@ -315,6 +315,55 @@ func TestWindowsTicketUsesPowerShellAndNoSSH(t *testing.T) {
 	}
 }
 
+// Windows Appx packages are queried with Get-AppxPackage using the installed
+// package name, never the normalized vendor/product identity.
+func TestWindowsAppxTicketInspectsTheInstalledPackage(t *testing.T) {
+	f := testFinding()
+	f.OS, f.OSVersion, f.Ecosystem = "Windows 11", "23H2", "windows"
+	f.Product = "microsoft/edge"
+	f.InstalledVersion = "10.0.19595.1001"
+	f.PackageRef = "Microsoft.CredDialogHost@10.0.19595.1001"
+	f.FixedVersion = ""
+	f.Evidence = append(f.Evidence, Evidence{
+		Kind: "inventory", Source: "appx",
+		Detail: "Microsoft.CredDialogHost 10.0.19595.1001 recorded by appx",
+	})
+	body := RenderDescription(f)
+	for _, want := range []string{
+		"Microsoft.CredDialogHost",
+		"Get-AppxPackage -Name 'Microsoft.CredDialogHost'",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("ticket is missing %q:\n%s", want, body)
+		}
+	}
+	for _, bad := range []string{
+		"Get-Package -Name 'microsoft/edge'",
+		"Get-Package -Name 'Microsoft.CredDialogHost'",
+	} {
+		if strings.Contains(body, bad) {
+			t.Fatalf("ticket contains unusable Windows check %q:\n%s", bad, body)
+		}
+	}
+}
+
+func TestWindowsRegistryTicketUsesInstalledPackageName(t *testing.T) {
+	f := testFinding()
+	f.OS, f.OSVersion, f.Ecosystem = "Windows Server", "2022", "windows"
+	f.Product = "google/chrome"
+	f.InstalledVersion = "120.0.6099.109"
+	f.PackageRef = "Google Chrome@120.0.6099.109"
+	f.FixedVersion = ""
+	f.Evidence = append(f.Evidence, Evidence{Kind: "inventory", Source: "registry"})
+	body := RenderDescription(f)
+	if !strings.Contains(body, "Get-Package -Name 'Google Chrome' -ErrorAction SilentlyContinue") {
+		t.Fatalf("registry ticket did not inspect the installed package name:\n%s", body)
+	}
+	if strings.Contains(body, "google/chrome") {
+		t.Fatalf("normalized product leaked into the PowerShell check:\n%s", body)
+	}
+}
+
 // A container finding is an image rebuild, not a shell inside a running container.
 func TestContainerTicketRebuildsTheImage(t *testing.T) {
 	f := testFinding()

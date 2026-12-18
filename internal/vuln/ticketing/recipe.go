@@ -44,8 +44,22 @@ var safeToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+@/-]*$`)
 // break out of a shell word; spaces, quotes, `$`, backticks and separators still cannot appear.
 var safeVersionToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+@~:/-]*$`)
 
+// Windows package display names (for example "Google Chrome (64-bit)") contain
+// spaces and parentheses that the POSIX package-name token rejects. When quoted
+// as a PowerShell single-quoted string these characters are inert; single
+// quotes, `$`, backticks, semicolons, pipes, redirection and control characters
+// remain forbidden.
+var windowsPackageToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._+@/\-()&,#:]*$`)
+
 func safe(s string) bool {
 	return safeToken.MatchString(strings.TrimSpace(s))
+}
+
+func safePackage(kind, s string) bool {
+	if kind == kindWindows {
+		return windowsPackageToken.MatchString(strings.TrimSpace(s))
+	}
+	return safe(s)
 }
 
 func safeVersion(s string) bool {

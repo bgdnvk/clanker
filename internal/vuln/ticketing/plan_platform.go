@@ -193,19 +193,18 @@ func buildWindowsPlan(p Plan, f Finding) Plan {
 	p.System.SSHManaged = false
 	p.Manager = "winget"
 
+	inspectCmd := windowsInspectCommand(p.Package, isAppxFinding(f))
 	p.Steps = []Step{{
 		Title: "Apply the fix on the Windows host",
 		Detail: "Run these in an elevated PowerShell window on the affected host (RDP, WinRM or the console). " +
 			"Clanker Guard does not assume SSH is enabled on Windows.",
 		Commands: []Command{{Lang: "powershell", Lines: []string{
 			fmt.Sprintf("# identify the installed build first"),
-			fmt.Sprintf("Get-Package -Name '%s' | Select-Object Name,Version", p.Package),
+			inspectCmd,
 			fmt.Sprintf("winget upgrade --id '%s' --version %s --silent", p.Package, p.Fixed),
 		}}},
 	}}
-	p.Verify = []Command{{Lang: "powershell", Lines: []string{
-		fmt.Sprintf("Get-Package -Name '%s' | Select-Object Name,Version", p.Package),
-	}}}
+	p.Verify = []Command{{Lang: "powershell", Lines: []string{inspectCmd}}}
 	p.RollbackNote = "winget does not reliably downgrade a package. Restore a snapshot or use the vendor's uninstall/reinstall procedure."
 	p.Prerequisites = []string{"An elevated (administrator) PowerShell session", "The host reachable over RDP or WinRM"}
 	p.Warnings = append(p.Warnings,
