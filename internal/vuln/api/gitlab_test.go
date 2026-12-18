@@ -17,10 +17,11 @@ import (
 // fakeGitLabAPI is the smallest GitLab that the integration talks to. It exists so these
 // tests exercise the real client, the real renderer and the real store over HTTP.
 type fakeGitLabAPI struct {
-	mu        sync.Mutex
-	createHit int
-	searchHit int
-	version   int
+	mu             sync.Mutex
+	createHit      int
+	searchHit      int
+	version        int
+	lastCreateBody map[string]any
 }
 
 func (f *fakeGitLabAPI) handler() http.Handler {
@@ -34,11 +35,23 @@ func (f *fakeGitLabAPI) handler() http.Handler {
 		case strings.HasSuffix(r.URL.Path, "/api/v4/user"):
 			_, _ = w.Write([]byte(`{"id":7,"username":"guard-bot","name":"Guard Bot"}`))
 		case strings.Contains(r.URL.Path, "/api/v4/users"):
-			_, _ = w.Write([]byte(`[{"id":7,"username":"guard-bot","name":"Guard Bot"}]`))
+			q := r.URL.Query()
+			match := true
+			if username := q.Get("username"); username != "" {
+				match = strings.EqualFold(username, "guard-bot")
+			} else if search := strings.ToLower(q.Get("search")); search != "" {
+				match = strings.Contains("guard bot guard-bot", search)
+			}
+			if match {
+				_, _ = w.Write([]byte(`[{"id":7,"username":"guard-bot","name":"Guard Bot"}]`))
+			} else {
+				_, _ = w.Write([]byte(`[]`))
+			}
 		case strings.Contains(r.URL.Path, "/issues") && r.Method == http.MethodPost:
 			f.createHit++
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.lastCreateBody = body
 			title, _ := body["title"].(string)
 			out, _ := json.Marshal(map[string]any{
 				"id": 5001, "iid": 42, "project_id": 42, "state": "opened",
@@ -452,5 +465,30 @@ func TestGroupTicketEndpointFilesOneIssueForManyFindings(t *testing.T) {
 	rec = request(t, srv.Handler(), "POST", "/api/integrations/gitlab/group-tickets", string(empty), dash())
 	if rec.Code != 409 {
 		t.Fatalf("empty group = %d, want 409", rec.Code)
+	}
+}
+
+// An operator can configure the default assignee either by username or by
+// display name. GitLab's username filter is exact, so the display name needs
+// the search fallback before the issue is created.
+func TestGitLabDefaultAssigneeAcceptsDisplayName(t *testing.T) {
+	srv, fake, baseURL := gitlabServer(t)
+	configureGitLab(t, srv, baseURL)
+	rec := request(t, srv.Handler(), "PUT", "/api/integrations/gitlab", `{"assignee":"Guard Bot"}`, dash())
+	if rec.Code != 200 {
+		t.Fatalf("save assignee = %d: %s", rec.Code, rec.Body.String())
+	}
+	findingID := seedFinding(t, srv)
+	body, _ := json.Marshal(map[string]any{"finding_id": findingID})
+	rec = request(t, srv.Handler(), "POST", "/api/integrations/gitlab/tickets", string(body), dash())
+	if rec.Code != 200 {
+		t.Fatalf("create with display-name assignee = %d: %s", rec.Code, rec.Body.String())
+	}
+	if fake.createHit != 1 {
+		t.Fatalf("GitLab received %d create requests, want 1", fake.createHit)
+	}
+	ids, ok := fake.lastCreateBody["assignee_ids"].([]any)
+	if !ok || len(ids) != 1 || int(ids[0].(float64)) != 7 {
+		t.Fatalf("assignee_ids = %#v", fake.lastCreateBody["assignee_ids"])
 	}
 }

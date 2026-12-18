@@ -390,3 +390,32 @@ func TestPseudoAssetsGetNoSSHInstruction(t *testing.T) {
 		}
 	}
 }
+
+func TestFindUserAcceptsUsernameOrDisplayName(t *testing.T) {
+	f := newFake()
+	f.users = []map[string]any{
+		{"id": 3, "username": "dzacharias", "name": "Derek Zacharias"},
+		{"id": 7, "username": "guard-bot", "name": "Guard Bot"},
+	}
+	client, _ := newServerWithFake(t, f)
+	ctx := context.Background()
+
+	u, err := client.FindUser(ctx, "@dzacharias")
+	if err != nil || u.ID != 3 || u.Username != "dzacharias" {
+		t.Fatalf("exact username: user=%+v err=%v", u, err)
+	}
+	u, err = client.FindUser(ctx, "Derek Zacharias")
+	if err != nil || u.ID != 3 || u.Username != "dzacharias" {
+		t.Fatalf("display name: user=%+v err=%v", u, err)
+	}
+	if _, err := client.FindUser(ctx, "Nobody At All"); err == nil || !strings.Contains(err.Error(), "no GitLab user named") {
+		t.Fatalf("missing user error = %v", err)
+	}
+
+	// Two accounts with the same display name must fail closed rather than
+	// assigning the ticket to whichever one GitLab listed first.
+	f.users = append(f.users, map[string]any{"id": 8, "username": "dzacharias2", "name": "Derek Zacharias"})
+	if _, err := client.FindUser(ctx, "Derek Zacharias"); err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "dzacharias") {
+		t.Fatalf("ambiguous user error = %v", err)
+	}
+}

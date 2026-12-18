@@ -32,6 +32,7 @@ type fakeGitLab struct {
 	createBody    string
 	createDelay   time.Duration
 	searchResults []map[string]any
+	users         []map[string]any
 }
 
 type recorded struct {
@@ -75,6 +76,30 @@ func (f *fakeGitLab) handler() http.Handler {
 			_ = json.NewEncoder(w).Encode(map[string]any{"version": f.version})
 		case strings.HasSuffix(r.URL.Path, "/api/v4/user"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "username": "guard-bot", "name": "Guard Bot"})
+		case strings.HasSuffix(r.URL.Path, "/api/v4/users"):
+			users := f.users
+			if users == nil {
+				users = []map[string]any{{"id": 7, "username": "guard-bot", "name": "Guard Bot"}}
+			}
+			q := r.URL.Query()
+			username := q.Get("username")
+			search := strings.ToLower(q.Get("search"))
+			out := make([]map[string]any, 0, len(users))
+			for _, u := range users {
+				uname, _ := u["username"].(string)
+				name, _ := u["name"].(string)
+				if username != "" {
+					if uname == username {
+						out = append(out, u)
+					}
+					continue
+				}
+				if search != "" && !strings.Contains(strings.ToLower(uname+" "+name), search) {
+					continue
+				}
+				out = append(out, u)
+			}
+			_ = json.NewEncoder(w).Encode(out)
 		case strings.Contains(r.URL.Path, "/issues") && r.Method == http.MethodPost:
 			if f.createDelay > 0 {
 				time.Sleep(f.createDelay)

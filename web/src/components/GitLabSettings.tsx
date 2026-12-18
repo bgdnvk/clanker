@@ -209,7 +209,7 @@ export function GitLabSettings() {
         </Field>
       </div>
 
-      <Field label="Default assignee" htmlFor="gitlab-assignee" hint="Optional GitLab username; must be visible to the token.">
+      <Field label="Default assignee" htmlFor="gitlab-assignee" hint="Optional GitLab username or display name; must be visible to the token.">
         <Input
           id="gitlab-assignee"
           value={assignee}

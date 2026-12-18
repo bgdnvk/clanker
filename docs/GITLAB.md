@@ -40,7 +40,7 @@ assessment stops reporting it (`POST /api/remediation/{id}/verify`).
 | Allow plain HTTP for an internal instance | Refused unless the host resolves to a private address |
 | Default project | **Load** lists projects the token can see; the chosen one is the default destination |
 | Default labels | Comma separated; `security`, the effective severity, `cisa-kev` and `fix-available` are added automatically |
-| Default assignee | Optional GitLab username, resolved to an id at creation time |
+| Default assignee | Optional GitLab username or display name, resolved to an id at creation time |
 
 **Test connection** checks reachability, authentication, project visibility, whether issues
 are enabled, and whether the token's role looks sufficient. It **does not create an issue**,
