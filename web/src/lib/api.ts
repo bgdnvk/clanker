@@ -950,7 +950,7 @@ export const api = {
   // AI providers, credentials and issue automation. Credentials are write-only from the
   // browser's point of view: the API returns a mask, never the key.
   aiSettings: () => request<AIState>("/api/settings/ai"),
-  saveAISettings: (body: Partial<Pick<AISettings, "provider" | "model" | "endpoint" | "api_version" | "allow_preview">>) =>
+  saveAISettings: (body: Partial<Pick<AISettings, "provider" | "model" | "reasoning_effort" | "endpoint" | "api_version" | "allow_preview">>) =>
     request<{ settings: AISettings; credential: AICredential }>("/api/settings/ai", {
       method: "PUT",
       body: JSON.stringify(body),
@@ -1601,6 +1601,8 @@ export interface AIModel {
   supports_tools?: boolean;
   supports_json?: boolean;
   pricing_hint?: string;
+  /** Present only when the provider advertises configurable reasoning levels. */
+  reasoning_effort?: { supported_levels: string[]; default_level?: string };
   status: "production" | "preview" | "retired" | "inaccessible" | string;
   details?: string;
 }
@@ -1608,6 +1610,7 @@ export interface AIModel {
 export interface AISettings {
   provider: string;
   model: string;
+  reasoning_effort?: string;
   endpoint?: string;
   api_version?: string;
   allow_preview: boolean;

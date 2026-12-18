@@ -215,3 +215,39 @@ func contains(list []string, want string) bool {
 	}
 	return false
 }
+
+func TestNormalizeParsesProviderReasoningLevels(t *testing.T) {
+	// Shape returned by DeepSeek /v1/models (verified live 2026-12-18).
+	body := []byte(`{"object":"list","data":[
+	  {"id":"deepseek-flash","name":"DeepSeek-V4.1-Flash","context_length":1048576,
+	   "effort":{"supported_levels":["low","high","max"],"default_level":"high"}},
+	  {"id":"deepseek-v4-pro","name":"DeepSeek-V4-Pro","effort":{"supported_levels":["low","medium","high","max"],"default_level":"high"}},
+	  {"id":"plain-model","name":"Plain Model"}
+	]}`)
+	models, err := normalizeModels("deepseek", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 3 {
+		t.Fatalf("expected 3 models, got %d", len(models))
+	}
+	flash := models[0]
+	if flash.ReasoningEffort == nil {
+		t.Fatal("effort metadata was dropped")
+	}
+	if strings.Join(flash.ReasoningEffort.SupportedLevels, ",") != "low,high,max" {
+		t.Fatalf("supported levels = %v", flash.ReasoningEffort.SupportedLevels)
+	}
+	if flash.ReasoningEffort.DefaultLevel != "high" {
+		t.Fatalf("default level = %q", flash.ReasoningEffort.DefaultLevel)
+	}
+	if !flash.SupportsReasoningEffort("max") || flash.SupportsReasoningEffort("medium") {
+		t.Fatal("support check does not match the advertised levels")
+	}
+	if pro := models[1]; pro.ReasoningEffort == nil || len(pro.ReasoningEffort.SupportedLevels) != 4 {
+		t.Fatalf("per-model effort levels not preserved: %+v", pro.ReasoningEffort)
+	}
+	if models[2].ReasoningEffort != nil {
+		t.Fatalf("a model without effort metadata must keep nil: %+v", models[2].ReasoningEffort)
+	}
+}

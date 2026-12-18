@@ -49,6 +49,13 @@ how integrations break.
 - Normalizes `data` / `models` / `value` envelopes onto one `Model` shape.
 - Drops models that cannot do text work (embeddings, images, audio, moderation, rerank).
 - Hides `retired` identifiers; `preview` models require the advanced toggle.
+- Preserves per-model reasoning/thinking metadata where the provider advertises it
+  (`effort.supported_levels` / `default_level`, as DeepSeek's `/v1/models` does). The
+  Settings dropdown offers **only the levels that model advertises**; a model without
+  metadata gets no reasoning control and the provider default applies. Saving a level
+  outside the advertised list is refused server-side, and switching models resets a
+  stale level to the new model's default. Configured levels are sent as
+  `reasoning_effort` on OpenAI-compatible inference requests.
 - Caches per provider for **24 h**; a list younger than that is served without a call.
 - A failed refresh **keeps the last good list** and returns `stale: true` with the reason.
   An empty dropdown is worse than a labelled stale one.
@@ -114,7 +121,7 @@ than hiding the rest of the trail.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/settings/ai` | Providers, settings, masked credential, cached catalog |
-| PUT | `/api/settings/ai` | Provider / model / endpoint / api-version / preview toggle |
+| PUT | `/api/settings/ai` | Provider / model / reasoning-effort / endpoint / api-version / preview toggle |
 | PUT | `/api/settings/ai/credential` | Store (or rotate) a key |
 | DELETE | `/api/settings/ai/credential?provider=…` | Remove a key |
 | POST | `/api/settings/ai/test` | One-token completion against the saved configuration |
@@ -127,7 +134,8 @@ than hiding the rest of the trail.
 ## 9. Configuration and verification
 
 1. Settings → AI & Models → pick a provider → paste the key → **Save**.
-2. **Refresh models** → pick one → **Save settings**.
+2. **Refresh models** → pick one → choose a reasoning effort if the model advertises
+   levels → **Save settings**.
 3. **Test connection** should report *Connected*.
 4. Settings → Issue automation → choose `assisted` → **Preview** a finding id.
 5. Read the preview: facts, commands, warnings. If it looks right, switch to `auto` and

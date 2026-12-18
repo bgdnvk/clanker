@@ -169,3 +169,30 @@ func TestCatalogStaleness(t *testing.T) {
 		t.Fatalf("MarkCatalogError = %+v, %v", marked, existed)
 	}
 }
+
+func TestSettingsReasoningEffortMustBeAdvertisedByModel(t *testing.T) {
+	s := newStore(t)
+	if _, err := s.SaveCatalog("deepseek", []Model{
+		{ID: "deepseek-flash", Provider: "deepseek", Status: StatusProduction,
+			ReasoningEffort: &ReasoningEffort{SupportedLevels: []string{"low", "high", "max"}, DefaultLevel: "high"}},
+		{ID: "plain-model", Provider: "deepseek", Status: StatusProduction},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveSettings(Settings{Provider: "deepseek", Model: "deepseek-flash", ReasoningEffort: "low"}); err != nil {
+		t.Fatalf("advertised level refused: %v", err)
+	}
+	loaded, err := s.LoadSettings()
+	if err != nil || loaded.ReasoningEffort != "low" {
+		t.Fatalf("reasoning effort not persisted: %+v %v", loaded, err)
+	}
+	if _, err := s.SaveSettings(Settings{Provider: "deepseek", Model: "deepseek-flash", ReasoningEffort: "medium"}); err == nil {
+		t.Fatal("level absent from provider metadata must be refused")
+	}
+	if _, err := s.SaveSettings(Settings{Provider: "deepseek", Model: "plain-model", ReasoningEffort: "high"}); err == nil {
+		t.Fatal("a model without advertised levels must refuse an effort selection")
+	}
+	if _, err := s.SaveSettings(Settings{Provider: "deepseek", Model: "deepseek-flash", ReasoningEffort: ""}); err != nil {
+		t.Fatalf("empty effort (provider default) must be allowed: %v", err)
+	}
+}

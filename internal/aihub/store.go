@@ -64,6 +64,9 @@ type Settings struct {
 	Provider string `json:"provider"`
 	// Model is the selected model id (or Azure deployment name).
 	Model string `json:"model"`
+	// ReasoningEffort is the selected thinking/reasoning level for the model.
+	// Empty means the provider default.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	// Endpoint overrides the provider base URL (Azure, self-hosted Ollama).
 	Endpoint string `json:"endpoint,omitempty"`
 	// APIVersion is used by Azure.
@@ -92,6 +95,7 @@ func (s *Store) LoadSettings() (Settings, error) {
 func (s *Store) SaveSettings(in Settings) (Settings, error) {
 	in.Provider = strings.ToLower(strings.TrimSpace(in.Provider))
 	in.Model = strings.TrimSpace(in.Model)
+	in.ReasoningEffort = NormalizeReasoningEffort(in.ReasoningEffort)
 	in.Endpoint = strings.TrimRight(strings.TrimSpace(in.Endpoint), "/")
 	in.APIVersion = strings.TrimSpace(in.APIVersion)
 
@@ -105,6 +109,19 @@ func (s *Store) SaveSettings(in Settings) (Settings, error) {
 		}
 		if p.NeedsEndpoint && in.Endpoint == "" {
 			return Settings{}, fmt.Errorf("%s needs an endpoint URL", p.Label)
+		}
+	}
+	if in.ReasoningEffort != "" && in.Provider != "" && in.Model != "" {
+		if cat, ok, err := s.LoadCatalog(in.Provider); err == nil && ok {
+			if m, found := Find(cat.Models, in.Model); found {
+				if m.ReasoningEffort == nil || len(m.ReasoningEffort.SupportedLevels) == 0 {
+					return Settings{}, fmt.Errorf("model %q does not advertise configurable reasoning levels", in.Model)
+				}
+				if !m.SupportsReasoningEffort(in.ReasoningEffort) {
+					return Settings{}, fmt.Errorf("reasoning level %q is not supported by %s (supported: %s)",
+						in.ReasoningEffort, in.Model, strings.Join(m.ReasoningEffort.SupportedLevels, ", "))
+				}
+			}
 		}
 	}
 	now := time.Now().UTC()

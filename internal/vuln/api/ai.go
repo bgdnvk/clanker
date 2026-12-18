@@ -112,11 +112,12 @@ func (s *Server) handleAISettingsGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAISettingsPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Provider     *string `json:"provider"`
-		Model        *string `json:"model"`
-		Endpoint     *string `json:"endpoint"`
-		APIVersion   *string `json:"api_version"`
-		AllowPreview *bool   `json:"allow_preview"`
+		Provider        *string `json:"provider"`
+		Model           *string `json:"model"`
+		Endpoint        *string `json:"endpoint"`
+		APIVersion      *string `json:"api_version"`
+		AllowPreview    *bool   `json:"allow_preview"`
+		ReasoningEffort *string `json:"reasoning_effort"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
@@ -133,12 +134,20 @@ func (s *Server) handleAISettingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	changed := false
+	providerChanged := false
+	modelChanged := false
 	if body.Provider != nil {
+		providerChanged = settings.Provider != strings.TrimSpace(*body.Provider)
 		settings.Provider = *body.Provider
 		changed = true
 	}
 	if body.Model != nil {
+		modelChanged = settings.Model != strings.TrimSpace(*body.Model)
 		settings.Model = *body.Model
+		changed = true
+	}
+	if body.ReasoningEffort != nil {
+		settings.ReasoningEffort = strings.ToLower(strings.TrimSpace(*body.ReasoningEffort))
 		changed = true
 	}
 	if body.Endpoint != nil {
@@ -152,6 +161,20 @@ func (s *Server) handleAISettingsPut(w http.ResponseWriter, r *http.Request) {
 	if body.AllowPreview != nil {
 		settings.AllowPreview = *body.AllowPreview
 		changed = true
+	}
+	// Changing provider/model invalidates a reasoning level that belonged to the
+	// previous model. When the caller did not send a level explicitly, reset to
+	// the new model's advertised default (or clear it when the model has none).
+	if (providerChanged || modelChanged) && body.ReasoningEffort == nil {
+		settings.ReasoningEffort = ""
+		if cat, ok, err := store.LoadCatalog(strings.ToLower(strings.TrimSpace(settings.Provider))); err == nil && ok {
+			if m, found := aihub.Find(cat.Models, settings.Model); found && m.ReasoningEffort != nil {
+				def := aihub.NormalizeReasoningEffort(m.ReasoningEffort.DefaultLevel)
+				if m.SupportsReasoningEffort(def) {
+					settings.ReasoningEffort = def
+				}
+			}
+		}
 	}
 	if changed {
 		// A configuration change invalidates a previous "connected" badge.

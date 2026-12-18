@@ -32,6 +32,7 @@ export function AISettings() {
   const [endpoint, setEndpoint] = useState("");
   const [apiVersion, setApiVersion] = useState("");
   const [model, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState("");
   const [allowPreview, setAllowPreview] = useState(false);
   const [modelFilter, setModelFilter] = useState("");
 
@@ -46,6 +47,7 @@ export function AISettings() {
     setCredential(state.data.credential);
     setCatalog(state.data.catalog);
     setModel(state.data.settings.model ?? "");
+    setReasoningEffort(state.data.settings.reasoning_effort ?? "");
     setEndpoint(state.data.settings.endpoint ?? "");
     setApiVersion(state.data.settings.api_version ?? "");
     setAllowPreview(Boolean(state.data.settings.allow_preview));
@@ -57,6 +59,14 @@ export function AISettings() {
   );
 
   const models: AIModel[] = catalog?.models ?? [];
+  const selectedModel = useMemo(() => models.find((m) => m.id === model) ?? null, [models, model]);
+  const supportedEffortLevels = selectedModel?.reasoning_effort?.supported_levels ?? [];
+  const defaultEffortLevel = selectedModel?.reasoning_effort?.default_level ?? "";
+  const effectiveReasoningEffort = supportedEffortLevels.includes(reasoningEffort)
+    ? reasoningEffort
+    : defaultEffortLevel && supportedEffortLevels.includes(defaultEffortLevel)
+      ? defaultEffortLevel
+      : supportedEffortLevels[0] ?? "";
   const filteredModels = useMemo(() => {
     const needle = modelFilter.trim().toLowerCase();
     if (!needle) return models;
@@ -67,8 +77,9 @@ export function AISettings() {
 
   async function selectProvider(id: string) {
     const next = providers.find((p) => p.id === id);
-    setSettings((s) => (s ? { ...s, provider: id, model: "" } : s));
+    setSettings((s) => (s ? { ...s, provider: id, model: "", reasoning_effort: "" } : s));
     setModel("");
+    setReasoningEffort("");
     setCatalog(null);
     setCredential(null);
     setEndpoint(next?.needs_endpoint ? endpoint : "");
@@ -125,16 +136,50 @@ export function AISettings() {
     }
   }
 
-  async function saveSettings(next?: { model?: string; endpoint?: string; api_version?: string; allow_preview?: boolean }) {
+  function selectModel(id: string) {
+    setModel(id);
+    const next = models.find((m) => m.id === id);
+    const levels = next?.reasoning_effort?.supported_levels ?? [];
+    if (levels.length === 0) {
+      setReasoningEffort("");
+      return;
+    }
+    if (levels.includes(reasoningEffort)) return;
+    const def = next?.reasoning_effort?.default_level ?? "";
+    setReasoningEffort(def && levels.includes(def) ? def : levels[0]);
+  }
+
+  function effortLabel(level: string): string {
+    return level.length ? level[0].toUpperCase() + level.slice(1) : level;
+  }
+
+  async function saveSettings(next?: {
+    model?: string;
+    reasoning_effort?: string;
+    endpoint?: string;
+    api_version?: string;
+    allow_preview?: boolean;
+  }) {
     if (!settings?.provider) {
       toast.push("Choose a provider first", "error");
       return;
     }
     setSaving(true);
     try {
+      const chosenModel = next?.model ?? model;
+      const nextModel = models.find((m) => m.id === chosenModel);
+      const nextLevels = nextModel?.reasoning_effort?.supported_levels ?? [];
+      const chosenEffort =
+        next?.reasoning_effort ??
+        (nextLevels.length > 0
+          ? nextLevels.includes(reasoningEffort)
+            ? reasoningEffort
+            : effectiveReasoningEffort
+          : "");
       const res = await api.saveAISettings({
         provider: settings.provider,
-        model: next?.model ?? model,
+        model: chosenModel,
+        reasoning_effort: chosenEffort,
         endpoint: next?.endpoint ?? endpoint,
         api_version: next?.api_version ?? apiVersion,
         allow_preview: next?.allow_preview ?? allowPreview,
@@ -343,7 +388,7 @@ export function AISettings() {
                 : "Production models are listed first."
             }
           >
-            <Select value={model} onChange={(e) => setModel(e.target.value)} aria-label="AI model">
+            <Select value={model} onChange={(e) => selectModel(e.target.value)} aria-label="AI model">
               <option value="">Select a model…</option>
               {filteredModels.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -358,6 +403,33 @@ export function AISettings() {
               )}
             </Select>
           </Field>
+
+          {model && selectedModel ? (
+            supportedEffortLevels.length > 0 ? (
+              <Field
+                label="Reasoning effort"
+                htmlFor="ai-reasoning-effort"
+                hint={`Levels advertised by ${provider?.label ?? "the provider"} for this model: ${supportedEffortLevels.join(", ")}. Higher levels spend more tokens thinking before answering.`}
+              >
+                <Select
+                  id="ai-reasoning-effort"
+                  aria-label="Reasoning effort"
+                  value={effectiveReasoningEffort}
+                  onChange={(e) => setReasoningEffort(e.target.value)}
+                >
+                  {supportedEffortLevels.map((level) => (
+                    <option key={level} value={level}>
+                      {effortLabel(level)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : (
+              <p className="text-xs text-muted">
+                {selectedModel.name} does not advertise configurable reasoning levels; the provider default applies.
+              </p>
+            )
+          ) : null}
 
           {models.length === 0 && (
             <p className="text-xs text-muted">
@@ -377,6 +449,9 @@ export function AISettings() {
                     {m.supports_tools ? <Badge>tools</Badge> : null}
                     {m.supports_json ? <Badge>JSON output</Badge> : null}
                     {m.pricing_hint ? <Badge>{m.pricing_hint} cost</Badge> : null}
+                    {m.reasoning_effort?.supported_levels?.length ? (
+                      <Badge>reasoning: {m.reasoning_effort.supported_levels.join(" / ")}</Badge>
+                    ) : null}
                     <Badge>{m.status}</Badge>
                   </div>
                 ))}

@@ -259,6 +259,9 @@ func buildPayload(p Provider, cfg Settings, req Request) (map[string]any, error)
 	if req.JSON {
 		payload["response_format"] = map[string]any{"type": "json_object"}
 	}
+	if effort := NormalizeReasoningEffort(cfg.ReasoningEffort); effort != "" {
+		payload["reasoning_effort"] = effort
+	}
 	return payload, nil
 }
 

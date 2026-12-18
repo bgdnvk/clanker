@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/aihub"
 	"github.com/bgdnvk/clanker/internal/vuln/automation"
 )
 
@@ -200,3 +201,63 @@ func TestCredentialDeleteChoosesWhatItDeletes(t *testing.T) {
 // httptest is used indirectly through doJSON; keep the import meaningful for future
 // handler-level tests that need a recorder directly.
 var _ = httptest.NewRecorder
+
+func TestAISettingsReasoningEffortRoundTripAndValidation(t *testing.T) {
+	srv := newAIServer(t)
+	store, err := srv.aiStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveCatalog("deepseek", []aihub.Model{
+		{ID: "deepseek-flash", Name: "DeepSeek-V4.1-Flash", Provider: "deepseek", Status: aihub.StatusProduction,
+			ReasoningEffort: &aihub.ReasoningEffort{SupportedLevels: []string{"low", "high", "max"}, DefaultLevel: "high"}},
+		{ID: "deepseek-v4-pro", Name: "DeepSeek-V4-Pro", Provider: "deepseek", Status: aihub.StatusProduction,
+			ReasoningEffort: &aihub.ReasoningEffort{SupportedLevels: []string{"low", "high", "max"}, DefaultLevel: "high"}},
+		{ID: "plain-model", Name: "Plain", Provider: "deepseek", Status: aihub.StatusProduction},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doJSON(t, srv.Handler(), http.MethodPut, "/api/settings/ai",
+		map[string]any{"provider": "deepseek", "model": "deepseek-flash", "reasoning_effort": "low"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save supported effort: %d %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Settings struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+		} `json:"settings"`
+		Catalog struct {
+			Models []aihub.Model `json:"models"`
+		} `json:"catalog"`
+	}
+	doJSON(t, srv.Handler(), http.MethodGet, "/api/settings/ai", nil, &got)
+	if got.Settings.ReasoningEffort != "low" {
+		t.Fatalf("reasoning effort not persisted: %+v", got.Settings)
+	}
+	if len(got.Catalog.Models) == 0 || got.Catalog.Models[0].ReasoningEffort == nil {
+		t.Fatalf("catalog response lost reasoning metadata: %+v", got.Catalog.Models)
+	}
+
+	rec = doJSON(t, srv.Handler(), http.MethodPut, "/api/settings/ai",
+		map[string]any{"reasoning_effort": "medium"}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported level must be rejected, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Switching to a model without reasoning metadata clears the stale level.
+	rec = doJSON(t, srv.Handler(), http.MethodPut, "/api/settings/ai",
+		map[string]any{"model": "plain-model"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("model switch: %d %s", rec.Code, rec.Body.String())
+	}
+	var after struct {
+		Settings struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+		} `json:"settings"`
+	}
+	doJSON(t, srv.Handler(), http.MethodGet, "/api/settings/ai", nil, &after)
+	if after.Settings.ReasoningEffort != "" {
+		t.Fatalf("stale reasoning effort survived model switch: %+v", after.Settings)
+	}
+}

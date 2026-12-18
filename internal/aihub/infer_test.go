@@ -188,3 +188,30 @@ func TestInferenceReasoningModelWithoutFinalAnswer(t *testing.T) {
 		t.Fatalf("length-capped response must be diagnosed: %v", err)
 	}
 }
+
+func TestInferenceSendsConfiguredReasoningEffort(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": "ok"}}},
+		})
+	}))
+	defer srv.Close()
+	cfg := Settings{Provider: "deepseek", Model: "deepseek-flash", Endpoint: srv.URL, ReasoningEffort: "max"}
+	if _, err := newTestInference(srv, 0).Complete(context.Background(), cfg, "k", Request{User: "hi"}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if gotBody["reasoning_effort"] != "max" {
+		t.Fatalf("reasoning_effort not sent: %+v", gotBody)
+	}
+
+	cfg.ReasoningEffort = ""
+	if _, err := newTestInference(srv, 0).Complete(context.Background(), cfg, "k", Request{User: "hi"}); err != nil {
+		t.Fatalf("Complete without effort: %v", err)
+	}
+	if _, ok := gotBody["reasoning_effort"]; ok {
+		t.Fatalf("empty effort must not be sent: %+v", gotBody)
+	}
+}

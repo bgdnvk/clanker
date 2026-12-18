@@ -273,9 +273,70 @@ func normalizeModels(provider string, body []byte) ([]Model, error) {
 		m.SupportsTools = supportsCapability(provider, id, row, "tools", "tool_use", "function_calling")
 		m.SupportsJSON = supportsCapability(provider, id, row, "json", "structured", "response_format")
 		m.PricingHint = pricingHint(provider, id, row)
+		m.ReasoningEffort = parseReasoningEffort(row)
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// parseReasoningEffort reads per-model thinking/reasoning metadata. Providers
+// that support configurable effort advertise it alongside the model (DeepSeek:
+// {"effort":{"supported_levels":["low","high","max"],"default_level":"high"}}).
+// Providers that do not advertise any levels yield nil and the UI offers no
+// reasoning control for that model.
+func parseReasoningEffort(row map[string]any) *ReasoningEffort {
+	var raw any
+	for _, key := range []string{"effort", "reasoning_effort", "reasoningEffort"} {
+		if v, ok := row[key]; ok && v != nil {
+			raw = v
+			break
+		}
+	}
+	if raw == nil {
+		return nil
+	}
+	var levels []string
+	def := ""
+	switch v := raw.(type) {
+	case map[string]any:
+		for _, key := range []string{"supported_levels", "supportedLevels", "levels", "allowed_levels", "supported"} {
+			if arr, ok := v[key].([]any); ok {
+				for _, item := range arr {
+					if s, ok := item.(string); ok {
+						levels = append(levels, s)
+					}
+				}
+				break
+			}
+		}
+		def = firstString(v, "default_level", "defaultLevel", "default")
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				levels = append(levels, s)
+			}
+		}
+	case string:
+		levels = strings.Split(v, ",")
+	}
+	seen := map[string]bool{}
+	clean := make([]string, 0, len(levels))
+	for _, l := range levels {
+		l = NormalizeReasoningEffort(l)
+		if l == "" || seen[l] || len(clean) >= 16 {
+			continue
+		}
+		seen[l] = true
+		clean = append(clean, l)
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	def = NormalizeReasoningEffort(def)
+	if def != "" && !seen[def] {
+		def = ""
+	}
+	return &ReasoningEffort{SupportedLevels: clean, DefaultLevel: def}
 }
 
 // extractList finds the array of model objects regardless of the envelope key.
