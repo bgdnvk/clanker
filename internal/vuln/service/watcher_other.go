@@ -20,3 +20,8 @@ func startWatcherDetached(exePath, configPath string) error {
 	}
 	return cmd.Process.Release()
 }
+
+// stopWatcherForConfig is only needed on Windows, where the headless conhost
+// launcher outlives a Task Scheduler /End; the Unix service managers stop the
+// whole process directly.
+func stopWatcherForConfig(string) error { return nil }

@@ -47,6 +47,10 @@ type Manager struct {
 	// injected so the Windows fallback can be tested without spawning a real watcher, and
 	// so a platform's way of starting a background process stays out of the service logic.
 	StartWatcher func(exePath, configPath string) error
+	// StopWatcher terminates the watcher for ConfigPath. On Windows the watcher runs
+	// under a headless conhost so Task Scheduler's /End only stops the console host;
+	// the watcher itself must be terminated explicitly.
+	StopWatcher func(configPath string) error
 	// Run executes service-manager commands (tests).
 	Run Runner
 	// WatcherStartTimeout bounds how long Install waits for a freshly started
@@ -72,6 +76,7 @@ func New(exePath, configPath string) *Manager {
 		ConfigPath:          configPath,
 		Run:                 execRunner,
 		StartWatcher:        startWatcherDetached,
+		StopWatcher:         stopWatcherForConfig,
 		WatcherStartTimeout: 2 * time.Second,
 		goos:                runtime.GOOS,
 	}
@@ -174,10 +179,47 @@ func (m *Manager) Stop(ctx context.Context) error {
 		_, err = m.Run(ctx, "launchctl", "bootout", fmt.Sprintf("gui/%d", os.Getuid()), plist)
 		return err
 	case "windows":
-		_, err := m.Run(ctx, "schtasks", "/End", "/TN", Name)
-		return err
+		_, endErr := m.Run(ctx, "schtasks", "/End", "/TN", Name)
+		if m.StopWatcher != nil && m.ConfigPath != "" {
+			if werr := m.StopWatcher(m.ConfigPath); werr != nil && endErr == nil {
+				return werr
+			}
+		}
+		if endErr == nil && m.ConfigPath != "" {
+			if werr := m.waitWatcherStopped(ctx); werr != nil {
+				return werr
+			}
+		}
+		return endErr
 	default:
 		return ErrUnsupported
+	}
+}
+
+// waitWatcherStopped waits for the watcher lock to be released after Stop, so a
+// following Start cannot race the old watcher and fail to acquire the lock.
+func (m *Manager) waitWatcherStopped(ctx context.Context) error {
+	timeout := m.WatcherStartTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		running, err := agent.WatcherRunning(ctx, m.ConfigPath)
+		if err == nil && !running {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return fmt.Errorf("watcher state unavailable after stop: %w", err)
+			}
+			return errors.New("watcher is still running after stop")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
@@ -409,11 +451,29 @@ func (m *Manager) launchdStatus(ctx context.Context) Status {
 
 // ---------------------------------------------------------------- windows ---
 
+// windowsHeadlessConhost returns the console host used to launch the watcher with no
+// visible window. On Windows 11 the default terminal (Windows Terminal) hosts a console
+// executable started by Task Scheduler in a visible terminal window; GetConsoleWindow and
+// ShowWindow cannot hide that window. Running the watcher under `conhost.exe --headless`
+// gives it and its child commands a hidden console instead of a terminal window.
+func windowsHeadlessConhost() string {
+	if root := os.Getenv("SystemRoot"); root != "" {
+		p := filepath.Join(root, "System32", "conhost.exe")
+		if info, err := os.Stat(p); err == nil && !info.IsDir() { // #nosec G703 -- SystemRoot is a trusted Windows system environment variable and conhost.exe is the OS console host
+			return p
+		}
+	}
+	return "conhost.exe"
+}
+
 func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 	// A logon task, not a Windows service: no binary in C:\Windows, and it stops when the
 	// user logs out for good (which is when the endpoint is unreachable anyway).
+	// conhost --headless keeps the watcher out of a visible Windows Terminal window.
+	taskCommand := fmt.Sprintf(`"%s" --headless "%s" watch --config "%s"`,
+		windowsHeadlessConhost(), m.ExePath, m.ConfigPath)
 	if _, err := m.Run(ctx, "schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", Name,
-		"/TR", fmt.Sprintf(`"%s" watch --config "%s"`, m.ExePath, m.ConfigPath)); err != nil {
+		"/TR", taskCommand); err != nil {
 		// Task creation is refused on some managed machines ("Access is denied"). A per-user
 		// Startup shortcut reaches the same outcome with no privileges at all, so the endpoint
 		// still comes back after a logon instead of silently staying offline.
@@ -463,6 +523,9 @@ func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 func (m *Manager) uninstallScheduledTask(ctx context.Context) (Status, error) {
 	_, _ = m.Run(ctx, "schtasks", "/End", "/TN", Name)
 	_, _ = m.Run(ctx, "schtasks", "/Delete", "/F", "/TN", Name)
+	if m.StopWatcher != nil && m.ConfigPath != "" {
+		_ = m.StopWatcher(m.ConfigPath)
+	}
 	// Remove the Startup shortcut too, when that was the mechanism that got installed.
 	_ = os.Remove(m.startupPath())
 	return Status{Platform: m.goos}, nil
@@ -493,7 +556,8 @@ func (m *Manager) installStartupShortcut() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	content := fmt.Sprintf("@echo off\r\nstart \"\" \"%s\" watch --config \"%s\"\r\n", m.ExePath, m.ConfigPath)
+	content := fmt.Sprintf("@echo off\r\nstart \"\" \"%s\" --headless \"%s\" watch --config \"%s\"\r\n",
+		windowsHeadlessConhost(), m.ExePath, m.ConfigPath)
 	return os.WriteFile(path, []byte(content), 0o600)
 }
 

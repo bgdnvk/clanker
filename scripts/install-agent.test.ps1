@@ -1,6 +1,11 @@
 # Offline PowerShell regression test. Run with pwsh -File scripts/install-agent.test.ps1
 # Load just the setup functions, never the download or executable replacement.
 $ErrorActionPreference = 'Stop'
+# Keep the setup tests independent of any agent installed on the test machine:
+# the upgrade path inspects %APPDATA% for an existing enrollment and service.
+$testAppData = Join-Path ([System.IO.Path]::GetTempPath()) ('clanker-test-appdata-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $testAppData | Out-Null
+$env:APPDATA = $testAppData
 $source = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'install-agent.ps1'))
 $start = $source.IndexOf('$script:Stage = 0')
 $end = $source.IndexOf('function Download-File')

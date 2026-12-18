@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,7 +168,8 @@ func TestScheduledTaskOnWindows(t *testing.T) {
 	for _, c := range f.calls {
 		joined += strings.Join(c, " ") + "\n"
 	}
-	for _, want := range []string{"schtasks /Create", "/SC ONLOGON", "watch --config"} {
+	wantHeadless := fmt.Sprintf(`"%s" --headless`, windowsHeadlessConhost())
+	for _, want := range []string{"schtasks /Create", "/SC ONLOGON", wantHeadless, "watch --config"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in:\n%s", want, joined)
 		}
@@ -243,7 +245,8 @@ func TestWindowsInstallFallsBackToStartupShortcut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startup shortcut missing: %v", err)
 	}
-	for _, want := range []string{"watch --config", "clanker-guard-agent.exe"} {
+	wantHeadless := fmt.Sprintf(`start "" "%s" --headless`, windowsHeadlessConhost())
+	for _, want := range []string{"watch --config", "clanker-guard-agent.exe", wantHeadless} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("shortcut is missing %q:\n%s", want, body)
 		}
@@ -354,5 +357,72 @@ func TestWindowsScheduledTaskInstallWaitsForWatcherLock(t *testing.T) {
 	}
 	if time.Since(start) < 100*time.Millisecond {
 		t.Fatalf("install did not wait for the watcher lock (returned in %s)", time.Since(start))
+	}
+}
+
+// The Windows task action is conhost --headless, so Task Scheduler's /End stops
+// only the console host. Stop must also terminate the watcher process and wait
+// for its lock to clear, otherwise Restart starts a second watcher that fails
+// to acquire the lock and leaves the endpoint offline.
+func TestWindowsStopTerminatesHeadlessWatcher(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "agent.json")
+	ctx := context.Background()
+	unlock, err := agent.LockConfig(ctx, cfg, "watch", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	m := &Manager{
+		ExePath:             `C:\agent\clanker-guard-agent.exe`,
+		ConfigPath:          cfg,
+		goos:                "windows",
+		WatcherStartTimeout: 500 * time.Millisecond,
+		Run: func(_ context.Context, name string, args ...string) (string, error) {
+			calls = append(calls, name+" "+strings.Join(args, " "))
+			return "", nil
+		},
+		StopWatcher: func(got string) error {
+			if got != cfg {
+				t.Fatalf("StopWatcher config = %q, want %q", got, cfg)
+			}
+			calls = append(calls, "stop-watcher")
+			unlock()
+			return nil
+		},
+	}
+	if err := m.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if len(calls) != 2 || calls[0] != "schtasks /End /TN clanker-guard-agent" || calls[1] != "stop-watcher" {
+		t.Fatalf("stop calls = %q", calls)
+	}
+	if running, err := agent.WatcherRunning(ctx, cfg); err != nil || running {
+		t.Fatalf("watcher still reported running after Stop (running=%v err=%v)", running, err)
+	}
+}
+
+func TestWindowsUninstallTerminatesHeadlessWatcher(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "agent.json")
+	stopped := 0
+	m := &Manager{
+		ConfigPath: cfg,
+		goos:       "windows",
+		StartupDir: dir,
+		Run:        func(context.Context, string, ...string) (string, error) { return "", nil },
+		StopWatcher: func(got string) error {
+			if got != cfg {
+				t.Fatalf("StopWatcher config = %q, want %q", got, cfg)
+			}
+			stopped++
+			return nil
+		},
+	}
+	if _, err := m.uninstallScheduledTask(context.Background()); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if stopped != 1 {
+		t.Fatalf("StopWatcher calls = %d, want 1", stopped)
 	}
 }

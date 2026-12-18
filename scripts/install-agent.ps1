@@ -113,6 +113,33 @@ function Complete-AgentInstall {
         Write-Warning "no service installed (-NoService); this endpoint is reachable only while you run: $dest watch"
     }
 
+    # Upgrading an already-enrolled endpoint with the installer (no -Server) must also
+    # refresh the existing service registration. Without this, a scheduled task created
+    # by an older installer keeps launching the console binary directly, bringing back
+    # the visible terminal window on the next logon.
+    if (-not $Server -and -not $NoService) {
+        $existingConfig = Join-Path $env:APPDATA "clanker-guard\agent.json"
+        if (Test-Path $existingConfig) {
+            $svcInfo = $null
+            try {
+                $svcRaw = & $dest service status --json 2>$null
+                if ($LASTEXITCODE -eq 0 -and $svcRaw) {
+                    $svcInfo = ($svcRaw -join "`n") | ConvertFrom-Json
+                }
+            } catch {
+                $svcInfo = $null
+            }
+            if ($svcInfo -and $svcInfo.installed) {
+                Write-Host ""
+                Write-Host "refreshing the background service definition"
+                & $dest service install
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "the agent was updated but the background service definition could not be refreshed"
+                }
+            }
+        }
+    }
+
     if ($runScan) {
         Write-Host ""
         Write-Stage "running the requested local scan"
