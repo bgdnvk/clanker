@@ -233,7 +233,8 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 	// which is wrong for a host whose update service answered and found nothing to install.
 	var winNotes, winLimitations []string
 	var windowsErrors []string
-	var windowsWUAReason string
+	var windowsDiagnostics *model.WindowsDiagnostics
+	var windowsCompleteness map[model.EvidenceScope]model.ScopeCompleteness
 	if in.Inventory.Windows != nil {
 		windowsErrors = append(windowsErrors, ensureWindowsAdvisories(ctx, store, opts, &in)...)
 		win := &assess.WindowsAssessor{DB: store.DB(), Now: opts.Now}
@@ -244,9 +245,8 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 			res.Findings = append(res.Findings, winRes.Findings...)
 			winNotes = append(winNotes, winRes.Notes...)
 			winLimitations = append(winLimitations, winRes.Limitations...)
-		}
-		if ws := in.Inventory.Windows; ws != nil && !strings.EqualFold(strings.TrimSpace(ws.WUAStatus), "ok") {
-			windowsWUAReason = "the Windows Update Agent did not run, so missing security updates were not assessed"
+			windowsDiagnostics = winRes.Diagnostics
+			windowsCompleteness = winRes.Completeness
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -290,14 +290,25 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		addScopeError(defaultScope, e)
 	}
 	for _, e := range windowsErrors {
+		addScopeError(model.EvidenceScopeWindowsBuild, e)
 		addScopeError(model.EvidenceScopeWindowsUpdates, e)
 	}
-	if windowsWUAReason != "" {
-		presentScopes[model.EvidenceScopeWindowsUpdates] = true
-		scopeReasons[model.EvidenceScopeWindowsUpdates] = append(scopeReasons[model.EvidenceScopeWindowsUpdates], windowsWUAReason)
-	}
 	if in.Inventory.Windows != nil {
+		// Both independent Windows scopes are present whenever a Windows inventory
+		// is supplied; the assessor states each verdict separately.
+		presentScopes[model.EvidenceScopeWindowsBuild] = true
 		presentScopes[model.EvidenceScopeWindowsUpdates] = true
+	}
+	for scope, verdict := range windowsCompleteness {
+		presentScopes[scope] = true
+		if verdict.Complete {
+			continue
+		}
+		for _, reason := range verdict.Reasons {
+			if strings.TrimSpace(reason) != "" {
+				scopeReasons[scope] = append(scopeReasons[scope], reason)
+			}
+		}
 	}
 	if assessErr != nil {
 		errors = append(errors, "assessment failed: "+assessErr.Error())
@@ -410,6 +421,7 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		Scope:                in.Scope,
 		DetectionPolicy:      policyNotesFor(engine.PolicyNotes(), ruleID),
 		EvidenceCompleteness: scopes,
+		WindowsDiagnostics:   windowsDiagnostics,
 	})
 	applyCompleteness(&rep, scopes)
 	complete := rep.Metadata.Complete != nil && *rep.Metadata.Complete
@@ -1162,11 +1174,12 @@ func ensureWindowsAdvisories(ctx context.Context, store *intel.Store, opts Optio
 	if err := msrc.EnsureSchema(store.DB()); err != nil {
 		return []string{"Microsoft advisory store unavailable: " + err.Error()}
 	}
-	if state, ok := msrc.LastSync(store.DB()); ok && opts.Now().Sub(state.SyncedAt) < msrcMaxAge {
+	if state, ok := msrc.LastSync(store.DB()); ok && opts.Now().Sub(state.SyncedAt) < msrcMaxAge &&
+		state.Months >= msrc.DefaultMonths && msrc.HasFixedBuildData(store.DB()) {
 		return nil
 	}
 	opts.report(Stage{Name: "advisories", Percent: 30, Detail: "importing Microsoft security advisories"})
-	state, err := msrcSync(ctx, store.DB(), msrc.SyncOptions{Months: 3, Log: slog.Default()})
+	state, err := msrcSync(ctx, store.DB(), msrc.SyncOptions{Months: msrc.DefaultMonths, Log: slog.Default()})
 	if err != nil {
 		return []string{
 			"Microsoft advisory import failed (" + err.Error() + "); Windows update findings may be missing"}

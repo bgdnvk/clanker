@@ -726,10 +726,22 @@ func sortRows(rows []vulnRow, sortBy, order string) {
 		less = func(i, j int) bool { return rows[i].Asset < rows[j].Asset }
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
-		if order == "asc" {
-			return !less(i, j)
+		iLess, jLess := less(i, j), less(j, i)
+		if iLess != jLess {
+			if order == "asc" {
+				return jLess
+			}
+			return iLess
 		}
-		return less(i, j)
+		// Ties must have a deterministic order so two API reads of the same
+		// dataset agree (and so the comparator is a strict weak ordering).
+		if rows[i].ID != rows[j].ID {
+			return rows[i].ID < rows[j].ID
+		}
+		if rows[i].CVE != rows[j].CVE {
+			return rows[i].CVE < rows[j].CVE
+		}
+		return rows[i].Asset < rows[j].Asset
 	})
 }
 

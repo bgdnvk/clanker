@@ -10,6 +10,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/inventory"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/msrc"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 )
 
@@ -91,9 +92,42 @@ func seedNVDCache(t *testing.T, cachePath string) {
 
 func ctx2() context.Context { return context.Background() }
 
+// seedMSRCCache seeds a fresh fixed-build advisory so the Windows build scope is
+// complete for the fixture host (build 10.0.22631.3155).
+func seedMSRCCache(t *testing.T, cachePath string) {
+	t.Helper()
+	store, err := intel.OpenStore(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := msrc.EnsureSchema(store.DB()); err != nil {
+		t.Fatal(err)
+	}
+	doc := msrc.Document{
+		ID: "2026-Nov", Title: "November 2026 Security Updates",
+		Products: map[string]msrc.Product{
+			"12243": {ID: "12243", Name: "Windows 11 Version 23H2 for x64-based Systems", Family: []string{"Microsoft", "Windows"}},
+		},
+		CVEs: []msrc.CVE{{
+			ID: "CVE-2026-99999", Title: "Fixture Windows update", Severity: "Important", CVSS: 7.8,
+			Fixes: []msrc.Fix{{ProductID: "12243", ProductName: "Windows 11 Version 23H2 for x64-based Systems",
+				KB: "KB5044284", FixedBuild: "10.0.22631.3155"}},
+		}},
+	}
+	if err := msrc.StoreDocumentForTest(store.DB(), doc); err != nil {
+		t.Fatal(err)
+	}
+	msrc.RecordSyncStateForTest(store.DB(), msrc.SyncState{
+		SyncedAt:  time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC),
+		Documents: 1, Stored: 1, Available: 1, CVE: 1, Fixes: 1, Months: 24,
+	})
+}
+
 func TestWindowsApplicationEndToEnd(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), "intel.db")
 	seedNVDCache(t, cachePath)
+	seedMSRCCache(t, cachePath)
 
 	// --- vulnerable scan ----------------------------------------------------
 	res, err := Run(context.Background(), Options{

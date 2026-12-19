@@ -390,6 +390,41 @@ func FindingKey(asset string, f model.Finding) string {
 	return model.FindingStableID(host, f)
 }
 
+// IsWindowsOSFinding reports whether a finding is a Windows OS servicing finding
+// (detected from build or WUA evidence) rather than a desktop application.
+func IsWindowsOSFinding(f model.Finding) bool {
+	if !strings.EqualFold(strings.TrimSpace(f.Ecosystem), "Windows") {
+		return false
+	}
+	for _, ev := range f.Evidence {
+		switch strings.ToLower(strings.TrimSpace(ev.Kind)) {
+		case "windows_build", "windows_update":
+			return true
+		}
+	}
+	return false
+}
+
+// SameLogicalFinding reports whether a stored remediation item represents this
+// finding even when the finding key changed (legacy Windows items keyed by build
+// before identity stabilisation).
+func SameLogicalFinding(item Item, asset string, f model.Finding) bool {
+	if FindingKey(asset, f) == item.FindingKey {
+		return true
+	}
+	if !IsWindowsOSFinding(f) {
+		return false
+	}
+	host := strings.TrimSpace(asset)
+	if host == "" {
+		host = strings.TrimSpace(f.Asset)
+	}
+	return strings.EqualFold(strings.TrimSpace(item.Asset), host) &&
+		strings.EqualFold(strings.TrimSpace(item.VulnerabilityID), strings.TrimSpace(f.VulnerabilityID)) &&
+		strings.EqualFold(strings.TrimSpace(item.Product), strings.TrimSpace(f.Product)) &&
+		strings.EqualFold(strings.TrimSpace(item.Ecosystem), strings.TrimSpace(f.Ecosystem))
+}
+
 // ItemID is the deterministic idempotency key for an item.
 func ItemID(findingKey string) string {
 	sum := sha256.Sum256([]byte(findingKey))
@@ -434,6 +469,20 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 		if getErr != nil && !isNotFound(getErr) {
 			return created, updated, reopened, getErr
 		}
+		if existing == nil && IsWindowsOSFinding(f) {
+			// Reuse a legacy item whose key included a previous build number so a
+			// Windows update install/uninstall never creates a duplicate work item.
+			legacyID, lookupErr := s.windowsItemIDFor(asset, f)
+			if lookupErr != nil {
+				return created, updated, reopened, lookupErr
+			}
+			if legacyID != "" {
+				existing, getErr = s.Get(legacyID)
+				if getErr != nil && !isNotFound(getErr) {
+					return created, updated, reopened, getErr
+				}
+			}
+		}
 
 		team, category, triaged := policy.Route(f, own)
 		due, sev := policy.DueAt(now, f, own)
@@ -470,6 +519,10 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 		item.LastSeen = now
 		item.UpdatedAt = now
 		item.ReportID = report.ReportID
+		// Migrate a legacy build-keyed item to the stable logical key, and keep the
+		// latest detected build for display without changing its item id.
+		item.FindingKey = key
+		item.InstalledVersion = f.InstalledVersion
 		item.Severity = sev
 		item.Priority = priority
 		item.FixedVersion = f.FixedVersion

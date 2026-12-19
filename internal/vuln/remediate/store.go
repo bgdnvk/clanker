@@ -521,6 +521,25 @@ func (s *Store) Summary(ctx context.Context) (Summary, error) {
 	return out, nil
 }
 
+// windowsItemIDFor finds an existing Windows OS item by logical identity when the
+// exact finding key is absent (legacy items created before identity stabilisation).
+func (s *Store) windowsItemIDFor(asset string, f model.Finding) (string, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM remediation_items
+		WHERE lower(asset)=lower(?) AND lower(vulnerability_id)=lower(?)
+		  AND lower(product)=lower(?) AND lower(ecosystem)=lower(?)
+		ORDER BY first_seen LIMIT 1`,
+		strings.TrimSpace(asset), strings.TrimSpace(f.VulnerabilityID),
+		strings.TrimSpace(f.Product), strings.TrimSpace(f.Ecosystem)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 // ReconcileAbsencesScoped is the scope-aware form used by report ingestion: an
 // absence only moves an item toward verification when the report's evidence for
 // that item's scope is complete. A Windows Update gap cannot block a finding
@@ -648,11 +667,13 @@ func (s *Store) insert(item Item) error {
 
 func (s *Store) update(item Item) error {
 	_, err := s.db.Exec(`UPDATE remediation_items SET
-		severity=?, category=?, evidence_scope=?, team=?, owner=?, state=?, priority=?, due_at=?, fixed_version=?,
+		finding_key=?, installed_version=?, severity=?, category=?, evidence_scope=?, team=?, owner=?, state=?,
+		priority=?, due_at=?, fixed_version=?,
 		remediation=?, evidence=?, report_id=?, verified_report_id=?, accept_reason=?,
 		accepted_by=?, accept_expires_at=?, notes=?, last_seen=?, updated_at=?
 		WHERE id=?`,
-		item.Severity, item.Category, item.EvidenceScope, item.Team, item.Owner, string(item.State), item.Priority,
+		item.FindingKey, item.InstalledVersion, item.Severity, item.Category, item.EvidenceScope, item.Team,
+		item.Owner, string(item.State), item.Priority,
 		timePtr(item.DueAt), item.FixedVersion, item.Remediation, item.Evidence, item.ReportID,
 		item.VerifiedReport, item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt),
 		item.Notes, item.LastSeen.Format(time.RFC3339),
@@ -866,6 +887,14 @@ func (s *Store) FindForFinding(ctx context.Context, asset, vulnerabilityID, prod
 	err := s.db.QueryRowContext(ctx, `SELECT id FROM remediation_items
 		WHERE asset = ? AND vulnerability_id = ? AND product = ? AND installed_version = ?
 		LIMIT 1`, asset, vulnerabilityID, product, version).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Windows OS findings keep a build-independent identity; a historical report
+		// row may carry an older build than the current item.
+		err = s.db.QueryRowContext(ctx, `SELECT id FROM remediation_items
+			WHERE lower(asset)=lower(?) AND lower(vulnerability_id)=lower(?) AND lower(product)=lower(?)
+			  AND evidence_scope IN ('windows_build','windows_updates')
+			ORDER BY first_seen LIMIT 1`, asset, vulnerabilityID, product).Scan(&id)
+	}
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound

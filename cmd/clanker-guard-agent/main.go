@@ -23,6 +23,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/msrc"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 	"github.com/bgdnvk/clanker/internal/vuln/service"
 )
@@ -266,7 +267,7 @@ func cmdFeeds(args []string) int {
 		withOSV := fs.Bool("with-osv", false, "also cache OSV advisories for this host")
 		withMSRC := fs.Bool("with-msrc", runtime.GOOS == "windows",
 			"also import Microsoft Security Update Guide advisories (default on Windows)")
-		msrcMonths := fs.Int("msrc-months", 6, "how many monthly Microsoft advisories to import")
+		msrcMonths := fs.Int("msrc-months", msrc.DefaultMonths, "how many monthly Microsoft advisories to import")
 		cachePath := fs.String("cache", "", "intelligence cache path")
 		if err := fs.Parse(args[1:]); err != nil {
 			return 3

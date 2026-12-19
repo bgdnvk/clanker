@@ -154,6 +154,11 @@ type vulnRow struct {
 	CVSS             *float64 `json:"cvss"`
 	CVSSVector       string   `json:"cvss_vector,omitempty"`
 	FixedVersion     string   `json:"fixed_version,omitempty"`
+	RequiredBuild    string   `json:"required_build,omitempty"`
+	DetectedOS       string   `json:"detected_os,omitempty"`
+	DetectionMethod  string   `json:"detection_method,omitempty"`
+	Supersedes       []string `json:"supersedes,omitempty"`
+	IdentityKey      string   `json:"-"`
 	Remediation      string   `json:"remediation"`
 	Source           string   `json:"source"`
 	AdvisoryID       string   `json:"advisory_id"`
@@ -549,17 +554,22 @@ type findingDoc struct {
 		Score      float64 `json:"score"`
 		Percentile float64 `json:"percentile"`
 	} `json:"epss"`
-	CISAKEV        bool          `json:"cisa_kev"`
-	FixedVersion   string        `json:"fixed_version"`
-	Remediation    string        `json:"remediation"`
-	Explanation    string        `json:"explanation"`
-	Raise          []string      `json:"confidence_increase_evidence"`
-	Lower          []string      `json:"confidence_reduction_evidence"`
-	RiskScore      float64       `json:"risk_score"`
-	AdvisoryID     string        `json:"advisory_id"`
-	PackageRef     string        `json:"package_ref"`
-	Evidence       []evidenceRow `json:"evidence"`
-	VendorAdvisory *struct {
+	CISAKEV         bool          `json:"cisa_kev"`
+	FixedVersion    string        `json:"fixed_version"`
+	Remediation     string        `json:"remediation"`
+	Explanation     string        `json:"explanation"`
+	Raise           []string      `json:"confidence_increase_evidence"`
+	Lower           []string      `json:"confidence_reduction_evidence"`
+	RiskScore       float64       `json:"risk_score"`
+	AdvisoryID      string        `json:"advisory_id"`
+	PackageRef      string        `json:"package_ref"`
+	IdentityKey     string        `json:"identity_key,omitempty"`
+	DetectionMethod string        `json:"detection_method,omitempty"`
+	RequiredBuild   string        `json:"required_build,omitempty"`
+	DetectedOS      string        `json:"detected_os,omitempty"`
+	Supersedes      []string      `json:"supersedes,omitempty"`
+	Evidence        []evidenceRow `json:"evidence"`
+	VendorAdvisory  *struct {
 		Vendor       string `json:"vendor"`
 		ID           string `json:"id"`
 		URL          string `json:"url"`
@@ -590,6 +600,11 @@ func toVulnRow(host, reportID string, f findingDoc) vulnRow {
 		Validation:       f.ValidationStatus,
 		KEV:              f.CISAKEV,
 		FixedVersion:     f.FixedVersion,
+		RequiredBuild:    f.RequiredBuild,
+		DetectedOS:       f.DetectedOS,
+		DetectionMethod:  f.DetectionMethod,
+		Supersedes:       f.Supersedes,
+		IdentityKey:      f.IdentityKey,
 		Remediation:      f.Remediation,
 		PackageRef:       f.PackageRef,
 		Source:           f.Source,

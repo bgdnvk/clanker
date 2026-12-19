@@ -200,8 +200,25 @@ type WindowsState struct {
 	DisplayVersion string `json:"display_version,omitempty"`
 	Build          string `json:"build,omitempty"`
 	Edition        string `json:"edition,omitempty"`
+	// Structured build identity. Build above stays the canonical full string
+	// (major.minor.build.UBR) for compatibility with older agents.
+	Architecture     string `json:"architecture,omitempty"`
+	Major            int    `json:"major,omitempty"`
+	Minor            int    `json:"minor,omitempty"`
+	BuildNumber      string `json:"build_number,omitempty"`
+	UBR              int    `json:"ubr,omitempty"`
+	InstallationType string `json:"installation_type,omitempty"`
+	ServicingChannel string `json:"servicing_channel,omitempty"`
 	// InstalledUpdates are KB identifiers already present (Get-HotFix / WU history).
 	InstalledUpdates []string `json:"installed_updates,omitempty"`
+	// InstalledUpdateDetails normalizes what each installed-update source reported.
+	InstalledUpdateDetails []InstalledUpdate `json:"installed_update_details,omitempty"`
+	// ServicingPackages records CBS/DISM servicing package evidence (including
+	// rollup package versions that have no KB in their package name).
+	ServicingPackages []WindowsServicingPackage `json:"servicing_packages,omitempty"`
+	// UpdateHistory is supplemental Windows Update history, including uninstall
+	// events, so contradictions with Get-HotFix/CBS can be diagnosed.
+	UpdateHistory []WindowsUpdateHistory `json:"update_history,omitempty"`
 	// MissingUpdates is the Windows Update Agent's own answer to "what is applicable and
 	// not installed". It is the evidence a Windows finding rests on.
 	MissingUpdates []WindowsUpdate `json:"missing_updates,omitempty"`
@@ -215,6 +232,90 @@ type WindowsState struct {
 	WUAStatus string `json:"wua_status,omitempty"`
 	// CollectorStatus records per-source outcomes so partial coverage is visible.
 	CollectorStatus map[string]string `json:"collector_status,omitempty"`
+}
+
+// InstalledUpdate is one normalized installed-update record. Sources include
+// hotfix, wua_history, cbs, dism and registry.
+type InstalledUpdate struct {
+	KB     string `json:"kb,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Source string `json:"source"`
+	State  string `json:"state,omitempty"`
+}
+
+// WindowsServicingPackage is one Windows servicing package observed through
+// Component-Based Servicing / DISM inventory. InstallState is the raw package state.
+type WindowsServicingPackage struct {
+	Name        string `json:"name"`
+	Version     string `json:"version,omitempty"`
+	ReleaseType string `json:"release_type,omitempty"`
+	State       string `json:"state,omitempty"`
+	Source      string `json:"source,omitempty"`
+}
+
+// WindowsUpdateHistory is one Windows Update Agent history event. Operation is
+// install or uninstall; Result is succeeded/failed.
+type WindowsUpdateHistory struct {
+	Date      string   `json:"date,omitempty"`
+	Title     string   `json:"title,omitempty"`
+	KBs       []string `json:"kb_ids,omitempty"`
+	Operation string   `json:"operation,omitempty"`
+	Result    string   `json:"result,omitempty"`
+}
+
+// WindowsDiagnostics explains a Windows assessment: what build and updates were
+// seen, which advisory window was used, how many CVEs were confirmed or excluded,
+// and why individual CVEs were excluded.
+type WindowsDiagnostics struct {
+	AssessedAt             time.Time             `json:"assessed_at"`
+	Product                string                `json:"product,omitempty"`
+	Edition                string                `json:"edition,omitempty"`
+	DisplayVersion         string                `json:"display_version,omitempty"`
+	Architecture           string                `json:"architecture,omitempty"`
+	InstallationType       string                `json:"installation_type,omitempty"`
+	ServicingChannel       string                `json:"servicing_channel,omitempty"`
+	SupportStatus          string                `json:"support_status,omitempty"`
+	SupportNotes           []string              `json:"support_notes,omitempty"`
+	Major                  int                   `json:"major,omitempty"`
+	Minor                  int                   `json:"minor,omitempty"`
+	BuildNumber            string                `json:"build_number,omitempty"`
+	UBR                    int                   `json:"ubr,omitempty"`
+	FullBuild              string                `json:"full_build,omitempty"`
+	BuildValid             bool                  `json:"build_valid"`
+	InstalledUpdateCount   int                   `json:"installed_update_count"`
+	InstalledUpdateSources map[string]int        `json:"installed_update_sources,omitempty"`
+	MissingUpdateCount     int                   `json:"missing_update_count"`
+	WUAStatus              string                `json:"wua_status,omitempty"`
+	CollectorStatus        map[string]string     `json:"collector_status,omitempty"`
+	AdvisorySyncedAt       *time.Time            `json:"advisory_synced_at,omitempty"`
+	AdvisoryFreshness      string                `json:"advisory_freshness,omitempty"`
+	AdvisoryDocuments      int                   `json:"advisory_documents"`
+	AdvisoryOldest         string                `json:"advisory_oldest,omitempty"`
+	AdvisoryNewest         string                `json:"advisory_newest,omitempty"`
+	FixedBuildFixes        int                   `json:"fixed_build_fixes"`
+	CVEsEvaluated          int                   `json:"cves_evaluated"`
+	CVEsExcluded           int                   `json:"cves_excluded"`
+	ConfirmedVulnerable    int                   `json:"confirmed_vulnerable"`
+	WUAFindings            int                   `json:"wua_findings"`
+	BuildFindings          int                   `json:"build_findings"`
+	DuplicateEvidence      int                   `json:"duplicate_evidence"`
+	UncertainAssessments   int                   `json:"uncertain_assessments"`
+	Excluded               []WindowsCVEExclusion `json:"excluded,omitempty"`
+	Reopened               int                   `json:"reopened"`
+	Remediated             int                   `json:"remediated"`
+	Warnings               []string              `json:"warnings,omitempty"`
+	BuildConfidence        string                `json:"build_confidence,omitempty"`
+}
+
+// WindowsCVEExclusion records why one CVE was not reported as vulnerable.
+type WindowsCVEExclusion struct {
+	CVE        string `json:"cve"`
+	Status     string `json:"status"` // patched, superseded, not_applicable, uncertain
+	Reason     string `json:"reason"`
+	FixedBuild string `json:"fixed_build,omitempty"`
+	KB         string `json:"kb,omitempty"`
+	Document   string `json:"document,omitempty"`
+	Method     string `json:"method,omitempty"`
 }
 
 // WindowsUpdate is one applicable, not-installed update as the Windows Update Agent
@@ -324,6 +425,19 @@ type Finding struct {
 	LowerConfidence []string     `json:"confidence_reduction_evidence,omitempty"`
 	RiskScore       float64      `json:"risk_score"`
 	RiskFactors     []RiskFactor `json:"risk_factors,omitempty"`
+	// DetectionMethod names the independent evidence source(s) that confirmed this
+	// finding, e.g. windows_build, windows_update, or both.
+	DetectionMethod string `json:"detection_method,omitempty"`
+	// IdentityKey marks findings whose logical identity must stay stable across
+	// installed-version changes (Windows OS CVEs survive cumulative update
+	// install/uninstall build rollbacks). Empty keeps version-based identity.
+	IdentityKey string `json:"identity_key,omitempty"`
+	// DetectedOS / RequiredBuild / InstalledUpdates / Supersedes expose Windows
+	// servicing evidence directly on the finding for API and UI consumers.
+	DetectedOS       string   `json:"detected_os,omitempty"`
+	RequiredBuild    string   `json:"required_build,omitempty"`
+	InstalledUpdates []string `json:"installed_updates,omitempty"`
+	Supersedes       []string `json:"supersedes,omitempty"`
 	// Internally used while correlating; never serialized as authoritative.
 	AdvisoryID string `json:"advisory_id,omitempty"`
 	PackageRef string `json:"package_ref,omitempty"`
@@ -461,6 +575,9 @@ type Report struct {
 	Findings      []Finding    `json:"findings"`
 	Summary       Summary      `json:"summary"`
 	Delta         *Delta       `json:"delta,omitempty"`
+	// WindowsDiagnostics is present for Windows assessments and explains build,
+	// update and advisory evidence plus exclusion reasons.
+	WindowsDiagnostics *WindowsDiagnostics `json:"windows_diagnostics,omitempty"`
 }
 
 // Delta compares this run with a previous one.
@@ -502,8 +619,14 @@ type RunRecord struct {
 // is used for run history and delta comparison, so it must not depend on report
 // numbering or timestamps.
 func FindingFingerprint(f Finding) string {
+	versionKey := f.InstalledVersion
+	if id := strings.TrimSpace(f.IdentityKey); id != "" {
+		// A Windows OS CVE is the same vulnerability even when a cumulative
+		// update is installed or uninstalled and the build number changes.
+		versionKey = "identity:" + strings.ToLower(id)
+	}
 	h := sha256.Sum256([]byte(strings.Join([]string{
-		strings.ToLower(f.Ecosystem), strings.ToLower(f.Product), f.InstalledVersion, f.VulnerabilityID,
+		strings.ToLower(f.Ecosystem), strings.ToLower(f.Product), versionKey, f.VulnerabilityID,
 	}, "\x00")))
 	return hex.EncodeToString(h[:8])
 }

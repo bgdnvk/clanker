@@ -718,6 +718,7 @@ func modelFindingFor(row *vulnRow) model.Finding {
 		Product:          row.Product,
 		InstalledVersion: row.InstalledVersion,
 		VulnerabilityID:  row.CVE,
+		IdentityKey:      row.IdentityKey,
 	}
 }
 

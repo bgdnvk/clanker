@@ -558,6 +558,35 @@ func saveRun(ctx context.Context, db interface {
 	return nil
 }
 
+// UpdateReportWindowsDiagnostics updates only the Windows reconciliation counts
+// on a stored report after remediation reconciliation. Finding history and all
+// other report content remain untouched.
+func (s *Store) UpdateReportWindowsDiagnostics(ctx context.Context, reportID string, reopened, remediated int) error {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT report FROM runs WHERE id = ?`, reportID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var rep model.Report
+	if err := json.Unmarshal([]byte(raw), &rep); err != nil {
+		return err
+	}
+	if rep.WindowsDiagnostics == nil {
+		return nil
+	}
+	rep.WindowsDiagnostics.Reopened = reopened
+	rep.WindowsDiagnostics.Remediated = remediated
+	payload, err := json.Marshal(rep)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE runs SET report = ? WHERE id = ?`, string(payload), reportID)
+	return err
+}
+
 // ErrNoAssessment means no stored report has the requested id.
 var ErrNoAssessment = errors.New("no assessment with id")
 

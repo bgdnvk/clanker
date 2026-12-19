@@ -39,12 +39,12 @@ func (s *Server) currentPolicy(r *http.Request) remediate.Policy {
 // reconcileReport folds a finished assessment into remediation work. Called from the
 // report-ingest path and from local scan completion, so every route into the store is
 // covered exactly once.
-func (s *Server) reconcileReport(rep model.Report) {
+func (s *Server) reconcileReport(rep model.Report) (reopened, remediated int) {
 	policy := remediate.PolicyFromSettings(s.mustSettings())
 	created, updated, reopened, err := s.remediate.Reconcile(rep, policy)
 	if err != nil {
 		s.log.Warn("reconcile remediation work", "report", rep.ReportID, "err", err)
-		return
+		return 0, 0
 	}
 	if created+updated+reopened > 0 {
 		s.log.Info("remediation reconciled", "report", rep.ReportID, "created", created,
@@ -72,16 +72,32 @@ func (s *Server) reconcileReport(rep model.Report) {
 		}
 	}
 	if len(list) == 0 {
-		return
+		return reopened, 0
 	}
 	moved, err := s.remediate.ReconcileAbsencesScoped(context.Background(), rep, list, policy)
 	if err != nil {
 		s.log.Warn("reconcile remediation absences", "report", rep.ReportID, "err", err)
-		return
+		return reopened, 0
 	}
 	if len(moved) > 0 {
 		s.log.Info("remediation moved to pending verification", "report", rep.ReportID, "items", len(moved))
 	}
+	remediated = len(moved)
+	if rep.WindowsDiagnostics != nil {
+		if err := s.store.UpdateReportWindowsDiagnostics(context.Background(), rep.ReportID, reopened, remediated); err != nil {
+			s.log.Warn("update Windows diagnostics counts", "report", rep.ReportID, "err", err)
+		} else if reopened > 0 || remediated > 0 {
+			rep.WindowsDiagnostics.Reopened = reopened
+			rep.WindowsDiagnostics.Remediated = remediated
+		}
+		s.log.Info("windows assessment reconciled", "report", rep.ReportID, "host", rep.Metadata.Host,
+			"build", rep.WindowsDiagnostics.FullBuild, "ubr", rep.WindowsDiagnostics.UBR,
+			"cves_evaluated", rep.WindowsDiagnostics.CVEsEvaluated,
+			"cves_excluded", rep.WindowsDiagnostics.CVEsExcluded,
+			"confirmed_vulnerable", rep.WindowsDiagnostics.ConfirmedVulnerable,
+			"reopened", reopened, "remediated", remediated)
+	}
+	return reopened, remediated
 }
 
 // backfillRemediation reconciles the newest stored report per host once at startup.
@@ -439,7 +455,7 @@ func (s *Server) handleRemediationVerify(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	for _, f := range rep.Findings {
-		if remediate.FindingKey(item.Asset, f) == item.FindingKey {
+		if remediate.SameLogicalFinding(*item, item.Asset, f) {
 			writeError(w, http.StatusConflict, "verification_still_present",
 				fmt.Sprintf("assessment %s still reports this finding, so it is not resolved", rec.ID))
 			return

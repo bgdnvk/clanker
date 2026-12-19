@@ -271,7 +271,7 @@ func (s *Server) syncMSRCNow(ctx context.Context) error {
 	if err := msrc.EnsureSchema(s.store.DB()); err != nil {
 		return err
 	}
-	if _, err := msrcSyncFunc(ctx, s.store.DB(), msrc.SyncOptions{Months: 6, Log: s.log}); err != nil {
+	if _, err := msrcSyncFunc(ctx, s.store.DB(), msrc.SyncOptions{Months: msrc.DefaultMonths, Log: s.log}); err != nil {
 		return err
 	}
 	s.setProgress("msrc", "up_to_date", "up to date", 100, 0, 0, 0, 0)

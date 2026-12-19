@@ -28,6 +28,8 @@ const fixture = `<?xml version="1.0" encoding="utf-8"?>
         <Description>5044284</Description>
         <URL>https://catalog.update.microsoft.com/v7/site/Search.aspx?q=5044284</URL>
         <Supercedence>5041234</Supercedence>
+        <FixedBuild>10.0.26100.1742</FixedBuild>
+        <RestartRequired>Yes</RestartRequired>
         <ProductID>12085</ProductID>
       </Remediation>
     </Remediations>
@@ -74,6 +76,9 @@ func TestParseDocumentExtractsProductsCVEsAndFixes(t *testing.T) {
 	}
 	if len(first.Fixes[0].Supersedes) != 1 || first.Fixes[0].Supersedes[0] != "KB5041234" {
 		t.Fatalf("supersedence = %v", first.Fixes[0].Supersedes)
+	}
+	if first.Fixes[0].FixedBuild != "10.0.26100.1742" || first.Fixes[0].RestartRequired != "Yes" {
+		t.Fatalf("fixed build / restart metadata = %+v", first.Fixes[0])
 	}
 	if doc.CVEs[1].Fixes[0].KB != "KB5044285" {
 		t.Fatalf("KB-prefixed remediation = %+v", doc.CVEs[1].Fixes[0])

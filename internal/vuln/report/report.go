@@ -36,6 +36,8 @@ type BuildOptions struct {
 	Coverage    model.Coverage
 	Previous    *model.RunRecord
 	ReportID    string
+	// WindowsDiagnostics explains Windows build/update correlation when present.
+	WindowsDiagnostics *model.WindowsDiagnostics
 	// DetectionPolicy notes which non-default detection rules were in force.
 	DetectionPolicy []string
 	// EvidenceCompleteness is the per-scope verdict used to decide which
@@ -86,9 +88,10 @@ func Build(opts BuildOptions) model.Report {
 			DetectionPolicy:      opts.DetectionPolicy,
 			EvidenceCompleteness: opts.EvidenceCompleteness,
 		},
-		Inventory: opts.Inventory,
-		Findings:  opts.Findings,
-		Summary:   Summarize(opts.Findings),
+		Inventory:          opts.Inventory,
+		Findings:           opts.Findings,
+		Summary:            Summarize(opts.Findings),
+		WindowsDiagnostics: opts.WindowsDiagnostics,
 	}
 	if rep.Findings == nil {
 		rep.Findings = []model.Finding{}

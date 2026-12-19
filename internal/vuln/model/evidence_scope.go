@@ -15,6 +15,11 @@ const (
 	EvidenceScopeApplications EvidenceScope = "applications"
 	// EvidenceScopeWindowsUpdates covers Windows Update Agent servicing checks.
 	EvidenceScopeWindowsUpdates EvidenceScope = "windows_updates"
+	// EvidenceScopeWindowsBuild covers independent OS build/UBR and installed
+	// update correlation against Microsoft fixed-build advisories. It is separate
+	// from windows_updates so an unavailable WUA does not block build-based
+	// conclusions (and vice versa).
+	EvidenceScopeWindowsBuild EvidenceScope = "windows_build"
 	// EvidenceScopeNetwork covers network discovery and service correlation.
 	EvidenceScopeNetwork EvidenceScope = "network"
 	// EvidenceScopeUnknown is used when evidence cannot be attributed. A
@@ -33,6 +38,7 @@ type ScopeCompleteness struct {
 func OrderedScopes() []EvidenceScope {
 	return []EvidenceScope{
 		EvidenceScopePackages,
+		EvidenceScopeWindowsBuild,
 		EvidenceScopeWindowsUpdates,
 		EvidenceScopeApplications,
 		EvidenceScopeNetwork,
@@ -41,6 +47,11 @@ func OrderedScopes() []EvidenceScope {
 
 // FindingEvidenceScope attributes a finding to the evidence that supports it.
 func FindingEvidenceScope(f Finding) EvidenceScope {
+	for _, ev := range f.Evidence {
+		if strings.EqualFold(strings.TrimSpace(ev.Kind), "windows_build") {
+			return EvidenceScopeWindowsBuild
+		}
+	}
 	for _, ev := range f.Evidence {
 		if strings.EqualFold(strings.TrimSpace(ev.Kind), "windows_update") {
 			return EvidenceScopeWindowsUpdates
@@ -65,6 +76,8 @@ func EvidenceScopeFromItem(ecosystem, category string) EvidenceScope {
 		return EvidenceScopeApplications
 	case "os_package":
 		if strings.Contains(strings.ToLower(ecosystem), "windows") {
+			// Legacy Windows work items came from WUA-only findings and have no
+			// build-scope evidence; keep their conservative WUA scope.
 			return EvidenceScopeWindowsUpdates
 		}
 		return EvidenceScopePackages

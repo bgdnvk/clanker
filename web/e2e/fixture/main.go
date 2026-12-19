@@ -96,7 +96,7 @@ func build(path string) error {
 		ubuntuFinding("openclaw", "CVE-2026-0002", "openssl", "3.0.11-0ubuntu3.1", "high", 7.5, false),
 		ubuntuFinding("openclaw", "CVE-2023-48795", "openssl", "3.0.11-0ubuntu3.1", "medium", 5.9, false),
 	}, now)
-	// A clean Windows asset with application coverage.
+	// A clean Windows asset with application coverage and Windows scan diagnostics.
 	windows := report("guard-desktop", "SCAN-windows-report", model.Inventory{
 		Asset:   model.Asset{Hostname: "guard-desktop", OS: "Windows", OSVersion: "11", Arch: "x64"},
 		Windows: &model.WindowsState{Product: "Windows 11 Pro", DisplayVersion: "23H2", Build: "10.0.22631.6199", WUAStatus: "ok"},
@@ -104,6 +104,20 @@ func build(path string) error {
 			{Name: "Google Chrome (64-bit)", Version: "120.0.6099.224", Ecosystem: "Windows", Source: model.OriginManifest, Manager: "windows-registry", Vendor: "Google LLC"},
 		},
 	}, nil, now)
+	windows.WindowsDiagnostics = &model.WindowsDiagnostics{
+		AssessedAt: now, Product: "Windows 11 Pro", Edition: "Professional", DisplayVersion: "23H2",
+		Architecture: "amd64", SupportStatus: "end_of_servicing", BuildNumber: "22631", UBR: 6199,
+		FullBuild: "10.0.22631.6199", BuildValid: true, InstalledUpdateCount: 4, MissingUpdateCount: 0,
+		WUAStatus: "ok", AdvisoryFreshness: "fresh", AdvisoryDocuments: 24, AdvisoryOldest: "2025-Jan",
+		AdvisoryNewest: "2026-Dec", FixedBuildFixes: 900, CVEsEvaluated: 5, CVEsExcluded: 5,
+		ConfirmedVulnerable: 0, BuildFindings: 0, WUAFindings: 0, BuildConfidence: "high",
+		Warnings: []string{"Windows Update Agent reported missing update evidence that installed build 10.0.22631.6199 already supersedes (1 CVE/KB claim(s)); those claims were excluded"},
+		Excluded: []model.WindowsCVEExclusion{{
+			CVE: "CVE-2025-59505", Status: "superseded", Method: "windows_update",
+			Reason:     "Windows Update Agent reports KB5068865 missing, but installed build 10.0.22631.6199 already includes its fix (fixed build 10.0.22631.6199)",
+			FixedBuild: "10.0.22631.6199", KB: "KB5068865", Document: "2025-Nov",
+		}},
+	}
 
 	for _, rep := range []model.Report{ubuntu, windows} {
 		payload, err := json.Marshal(rep)

@@ -39,11 +39,13 @@ type CVE struct {
 
 // Fix is a vendor remediation for one product.
 type Fix struct {
-	ProductID   string
-	ProductName string
-	KB          string
-	Supersedes  []string
-	URL         string
+	ProductID       string
+	ProductName     string
+	KB              string
+	FixedBuild      string
+	RestartRequired string
+	Supersedes      []string
+	URL             string
 }
 
 // cvrfDoc mirrors only the elements that are used. Extra elements are ignored by encoding/xml.
@@ -89,11 +91,13 @@ type cvrfVuln struct {
 		Description string `xml:"Description"`
 	} `xml:"Threats>Threat"`
 	Remediations []struct {
-		Type         string   `xml:"Type,attr"`
-		Description  string   `xml:"Description"`
-		URL          string   `xml:"URL"`
-		Supercedence string   `xml:"Supercedence"`
-		ProductIDs   []string `xml:"ProductID"`
+		Type            string   `xml:"Type,attr"`
+		Description     string   `xml:"Description"`
+		URL             string   `xml:"URL"`
+		Supercedence    string   `xml:"Supercedence"`
+		FixedBuild      string   `xml:"FixedBuild"`
+		RestartRequired string   `xml:"RestartRequired"`
+		ProductIDs      []string `xml:"ProductID"`
 	} `xml:"Remediations>Remediation"`
 }
 
@@ -140,7 +144,9 @@ func ParseDocument(raw []byte) (Document, error) {
 				p := out.Products[pid]
 				cve.Fixes = append(cve.Fixes, Fix{
 					ProductID: pid, ProductName: p.Name, KB: kb,
-					Supersedes: supersedes, URL: strings.TrimSpace(r.URL),
+					FixedBuild:      strings.TrimSpace(r.FixedBuild),
+					RestartRequired: strings.TrimSpace(r.RestartRequired),
+					Supersedes:      supersedes, URL: strings.TrimSpace(r.URL),
 				})
 			}
 		}

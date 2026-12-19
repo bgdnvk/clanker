@@ -23,6 +23,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/inventory"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/msrc"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	"github.com/bgdnvk/clanker/internal/vuln/sbom"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
@@ -337,7 +338,7 @@ func newVulnFeedsCmd() *cobra.Command {
 				return err
 			}
 			if withMSRC {
-				if err := scan.SyncMSRC(ctx, common.path(), 6, os.Stdout); err != nil {
+				if err := scan.SyncMSRC(ctx, common.path(), msrc.DefaultMonths, os.Stdout); err != nil {
 					return fmt.Errorf("msrc: %w", err)
 				}
 			}

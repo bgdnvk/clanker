@@ -514,6 +514,57 @@ export interface ScanDetail {
   report?: ReportDoc;
 }
 
+export interface WindowsCVEExclusion {
+  cve: string;
+  status: string;
+  reason: string;
+  fixed_build?: string;
+  kb?: string;
+  document?: string;
+  method?: string;
+}
+
+export interface WindowsDiagnostics {
+  assessed_at: string;
+  product?: string;
+  edition?: string;
+  display_version?: string;
+  architecture?: string;
+  installation_type?: string;
+  servicing_channel?: string;
+  support_status?: string;
+  support_notes?: string[];
+  major?: number;
+  minor?: number;
+  build_number?: string;
+  ubr?: number;
+  full_build?: string;
+  build_valid: boolean;
+  installed_update_count: number;
+  installed_update_sources?: Record<string, number>;
+  missing_update_count: number;
+  wua_status?: string;
+  collector_status?: Record<string, string>;
+  advisory_synced_at?: string;
+  advisory_freshness?: string;
+  advisory_documents: number;
+  advisory_oldest?: string;
+  advisory_newest?: string;
+  fixed_build_fixes: number;
+  cves_evaluated: number;
+  cves_excluded: number;
+  confirmed_vulnerable: number;
+  wua_findings: number;
+  build_findings: number;
+  duplicate_evidence: number;
+  uncertain_assessments: number;
+  excluded?: WindowsCVEExclusion[];
+  reopened: number;
+  remediated: number;
+  warnings?: string[];
+  build_confidence?: string;
+}
+
 export interface ReportDoc {
   schema_version: string;
   report_id: string;
@@ -542,6 +593,7 @@ export interface ReportDoc {
     actionable: number;
     not_affected: number;
   };
+  windows_diagnostics?: WindowsDiagnostics;
 }
 
 export type IntelSyncStatus =
