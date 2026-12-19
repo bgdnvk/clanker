@@ -36,8 +36,9 @@ cd web && npm ci && npm run build   # -> web/dist
 | Tests | Vitest + Testing Library (jsdom) | same runner as the build toolchain |
 
 Bundle: **376 kB JS (116 kB gzip)**, **32 kB CSS (6.7 kB gzip)**. No chart
-library: the severity distribution is a labelled CSS bar, which is smaller and
-screen-reader friendly.
+library: Overview and asset trend charts are pure SVG/CSS components
+(`SeverityDonut`, `AgingBars`, `VulnerabilityTrendChart`) using shared theme
+tokens, which are smaller and screen-reader friendly.
 
 ```
 web/
@@ -112,7 +113,7 @@ without leaving the page.
 |---|---|---|
 | **Overview** | What needs attention right now? | 4 metric cards, severity distribution, priority findings, coverage, activity, feed freshness, limitations. Empty state is a first-run call to action — no fabricated numbers. |
 | **Assets** | Which endpoints are assessed and how bad is each? | filter by OS / finding / scan age; stale badge; links to detail |
-| **Asset detail** | What is on this host and what applies to it? | findings, packages (progressively disclosed), coverage, skipped checks, scan history |
+| **Asset detail** | What is on this host and what applies to it? | **Vulnerability Trends** chart (immutable complete-scan snapshots; range controls, severity legend toggles, hover tooltip, report link), findings, packages (progressively disclosed), coverage, skipped checks, scan history |
 | **Findings** (was Vulnerabilities) | What should I fix, and how sure are we? | filters (severity, applicability, KEV, fix availability, asset, text), sort by remediation priority; evidence panel with confidence, reasons to raise/lower, references |
 | **New scan** | How do I run an assessment? | three steps and four types: **Local System**, Network (scope + authorisation), Software/Container, and **Endpoint Scan** (dispatches to an enrolled agent at once when it is online; a request for an unreachable endpoint stays queued and is shown as such) |
 | **Scans** | What ran, what is running, what failed? | live stage + percent from the server, cancel, report links, history |
@@ -137,6 +138,7 @@ GET    /api/meta                     capabilities + release state (honest, not a
 GET    /api/overview                 metrics, severity, priority, coverage, activity, feeds
 GET    /api/assets                   asset rows
 GET    /api/assets/{host}            asset detail (packages, findings, coverage, history)
+GET    /api/assets/{host}/vulnerability-trends  immutable historical posture snapshots (range filter)
 GET    /api/vulnerabilities          filter/sort/paginate over findings
 GET    /api/vulnerabilities/{id}     full finding: evidence, confidence, risk factors, references
 GET    /api/scans                    jobs + stored runs

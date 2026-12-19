@@ -97,6 +97,10 @@ func (s *Server) reconcileReport(rep model.Report) (reopened, remediated int) {
 			"confirmed_vulnerable", rep.WindowsDiagnostics.ConfirmedVulnerable,
 			"reopened", reopened, "remediated", remediated)
 	}
+	// Only after remediation reconciliation has succeeded does a complete report
+	// become an immutable historical trend snapshot. Incomplete/failed reports
+	// are skipped by FromReport.
+	s.recordVulnerabilitySnapshot(rep, reopened)
 	return reopened, remediated
 }
 

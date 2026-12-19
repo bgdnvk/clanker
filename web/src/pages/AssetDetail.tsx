@@ -14,6 +14,7 @@ import { Input, Select } from "../components/ui/Field";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { ApplicabilityBadge, FixBadge, KevBadge, SeverityBadge } from "../components/badges";
 import { cn } from "../lib/cn";
+import { AssetVulnerabilityTrends } from "../components/AssetVulnerabilityTrends";
 
 export default function AssetDetail({ host }: { host: string }) {
   const { push } = useToast();
@@ -139,6 +140,8 @@ export default function AssetDetail({ host }: { host: string }) {
           <p className="text-xs text-muted">{data.mode} mode · {data.offline ? "offline intelligence" : "online intelligence"}</p>
         </Card>
       </div>
+
+      <AssetVulnerabilityTrends host={data.host} />
 
       {runErrors.length > 0 ? (
         <Banner tone="warn" title="This assessment was incomplete">

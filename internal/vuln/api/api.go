@@ -29,6 +29,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 	"github.com/bgdnvk/clanker/internal/vuln/ticketing"
+	"github.com/bgdnvk/clanker/internal/vuln/trends"
 )
 
 // Options configures the HTTP server.
@@ -120,6 +121,8 @@ type Server struct {
 	remediate *remediate.Store
 	// tickets links findings to GitLab issues.
 	tickets *ticketing.Store
+	// trends owns immutable per-asset vulnerability snapshots.
+	trends *trends.Store
 	// ai holds provider settings and encrypted credentials (lazy: the directory may not
 	// exist until an operator configures a provider).
 	ai   *aihub.Store
@@ -219,6 +222,12 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise ticket store: %w", err)
 	}
 	s.tickets = ticketStore
+	trendStore, err := trends.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise vulnerability trends store: %w", err)
+	}
+	s.trends = trendStore
 	if s.getenv == nil {
 		s.getenv = os.Getenv
 	}
@@ -234,6 +243,8 @@ func New(opts Options) (*Server, error) {
 	// Existing deployments already hold assessments: route them into remediation work
 	// once, so the queue is not empty until the next scan. Idempotent by item id.
 	s.backfillRemediation()
+	// Existing complete reports become immutable historical trend snapshots.
+	s.backfillVulnerabilityTrends()
 	// Reports ingested before the collector stopped reading distro-managed Python paths left
 	// findings against a package pip does not own; close those work items honestly.
 	s.sweepDistroPythonDuplicates(context.Background())
@@ -298,6 +309,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /api/assets", s.handleAssets)
 	s.mux.HandleFunc("GET /api/assets/{host}", s.handleAssetDetail)
+	s.mux.HandleFunc("GET /api/assets/{host}/vulnerability-trends", s.handleAssetVulnerabilityTrends)
 	s.mux.HandleFunc("GET /api/vulnerabilities", s.handleVulnerabilities)
 	s.mux.HandleFunc("GET /api/vulnerabilities/{id}", s.handleVulnerabilityDetail)
 

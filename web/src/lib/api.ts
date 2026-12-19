@@ -453,6 +453,63 @@ export interface AssetDetail {
   history: RunSummary[];
 }
 
+export type TrendRange = "7d" | "30d" | "90d" | "180d" | "1y" | "all";
+
+export interface AssetTrendPoint {
+  scan_id: string;
+  report_id: string;
+  completed_at: string;
+  total: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  informational: number;
+  unknown: number;
+  kev_count: number;
+  newly_detected: number | null;
+  remediated: number | null;
+  reopened: number | null;
+  net_change: number | null;
+  scan_status: string;
+  assessment_complete: boolean;
+  tool_version?: string;
+  advisory_version?: string;
+  advisory_changed: boolean;
+  detection_changed: boolean;
+  source: string;
+  incomplete_reasons?: string[];
+}
+
+export interface AssetTrendSummary {
+  current_total: number;
+  period_start_total: number;
+  net_change: number;
+  percent_change: number | null;
+  newly_detected: number | null;
+  remediated: number | null;
+  reopened: number | null;
+  trend: "improving" | "worsening" | "unchanged" | string;
+  advisory_changed: boolean;
+  detection_changed: boolean;
+  start_scan_id?: string;
+  current_scan_id?: string;
+}
+
+export interface AssetTrendsResponse {
+  asset: string;
+  range: TrendRange | string;
+  from?: string;
+  to?: string;
+  points: AssetTrendPoint[];
+  summary: AssetTrendSummary | null;
+  available: {
+    total_snapshots: number;
+    first_scan_at?: string;
+    last_scan_at?: string;
+  };
+}
+
 export interface Coverage {
   packages_inspected: number;
   packages_matched: number;
@@ -944,6 +1001,8 @@ export const api = {
   overview: () => request<Overview>("/api/overview"),
   assets: () => request<{ items: Asset[]; total: number }>("/api/assets"),
   asset: (host: string) => request<AssetDetail>(`/api/assets/${encodeURIComponent(host)}`),
+  assetTrends: (host: string, range: TrendRange = "30d") =>
+    request<AssetTrendsResponse>(`/api/assets/${encodeURIComponent(host)}/vulnerability-trends?range=${encodeURIComponent(range)}`),
   vulnerabilities: (params: {
     q?: string;
     severity?: string;
