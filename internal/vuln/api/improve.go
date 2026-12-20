@@ -35,6 +35,22 @@ func (v vulnRow) effective() string {
 	return v.Affected
 }
 
+// applyAnalystRow applies one verified correction to one finding row.
+func applyAnalystRow(v *vulnRow, st improve.State) {
+	v.Effective = st.Applicability
+	view := &analystView{
+		Verdict:       string(st.Verdict),
+		Applicability: st.Applicability,
+		Confidence:    st.Confidence,
+		Explanation:   st.Explanation,
+		VerifiedAt:    st.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+	for _, e := range st.Evidence {
+		view.Evidence = append(view.Evidence, evidenceRow{Kind: e.Kind, Detail: e.Detail, URL: e.URL, Source: e.Source})
+	}
+	v.Analyst = view
+}
+
 // applyAnalystStates overlays verified corrections onto the finding rows.
 func (d *dataset) applyAnalystStates(states map[string]improve.State) {
 	apply := func(v *vulnRow) {
@@ -42,18 +58,7 @@ func (d *dataset) applyAnalystStates(states map[string]improve.State) {
 		if !ok {
 			return
 		}
-		v.Effective = st.Applicability
-		view := &analystView{
-			Verdict:       string(st.Verdict),
-			Applicability: st.Applicability,
-			Confidence:    st.Confidence,
-			Explanation:   st.Explanation,
-			VerifiedAt:    st.UpdatedAt.UTC().Format(time.RFC3339),
-		}
-		for _, e := range st.Evidence {
-			view.Evidence = append(view.Evidence, evidenceRow{Kind: e.Kind, Detail: e.Detail, URL: e.URL, Source: e.Source})
-		}
-		v.Analyst = view
+		applyAnalystRow(v, st)
 	}
 	for host := range d.Hosts {
 		hv := d.Hosts[host]
@@ -104,7 +109,7 @@ func (s *Server) handleFindingFeedback(w http.ResponseWriter, r *http.Request) {
 
 	ds, err := s.buildDataset(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+		s.writeDatasetError(w, err)
 		return
 	}
 	row, ok := ds.ByID[id]
@@ -278,7 +283,7 @@ func (s *Server) handleImprovementEvaluate(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleQuality(w http.ResponseWriter, r *http.Request) {
 	ds, err := s.buildDataset(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+		s.writeDatasetError(w, err)
 		return
 	}
 	stats := improve.FindingStats{}

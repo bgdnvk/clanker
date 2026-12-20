@@ -510,3 +510,68 @@ func TestWindowsFileVersionProbesExpandEnvironmentVariables(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeWindowsInstalledUpdatesMergesSourcesAndHonorsUninstall(t *testing.T) {
+	state := model.WindowsState{
+		InstalledUpdates: []string{"KB5068865"},
+		ServicingPackages: []model.WindowsServicingPackage{
+			{Name: "Package_1_for_KB5032007~31bf3856ad364e35~amd64~~10.0.9206.1", State: "installed", Source: "cbs"},
+			{Name: "Package_for_RollupFix~31bf3856ad364e35~amd64~~22621.6199.1.16", State: "installed", Source: "cbs"},
+		},
+		UpdateHistory: []model.WindowsUpdateHistory{
+			{Date: "2026-01-01T00:00:00Z", Title: "Install KB5068865", KBs: []string{"KB5068865"}, Operation: "install", Result: "succeeded"},
+			{Date: "2026-02-01T00:00:00Z", Title: "Install KB5070000", KBs: []string{"KB5070000"}, Operation: "install", Result: "succeeded"},
+			{Date: "2026-03-01T00:00:00Z", Title: "Uninstall KB5070000", KBs: []string{"KB5070000"}, Operation: "uninstall", Result: "succeeded"},
+		},
+	}
+	normalizeWindowsInstalledUpdates(&state)
+	has := func(kb string) bool {
+		for _, k := range state.InstalledUpdates {
+			if k == kb {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("KB5068865") || !has("KB5032007") {
+		t.Fatalf("active updates missing: %v", state.InstalledUpdates)
+	}
+	if has("KB5070000") {
+		t.Fatalf("successfully uninstalled update remained active: %v", state.InstalledUpdates)
+	}
+	// The uninstall event remains in evidence rather than being silently erased.
+	foundUninstall := false
+	for _, d := range state.InstalledUpdateDetails {
+		if d.KB == "KB5070000" && d.Source == "wua_history" && strings.Contains(d.State, "uninstall") {
+			foundUninstall = true
+		}
+	}
+	if !foundUninstall {
+		t.Fatalf("uninstall history evidence missing: %+v", state.InstalledUpdateDetails)
+	}
+}
+
+func TestMergeServicingPackagesPrefersDISMMetadata(t *testing.T) {
+	cbs := []model.WindowsServicingPackage{{Name: "Package_for_RollupFix~x", Version: "22621.6199.1.16", State: "installed", Source: "cbs"}}
+	dism := []model.WindowsServicingPackage{{Name: "Package_for_RollupFix~x", Version: "22621.6199.1.16", State: "Installed", ReleaseType: "Security Update", Source: "dism"}}
+	merged := mergeServicingPackages(cbs, dism)
+	if len(merged) != 1 || merged[0].Source != "cbs+dism" || merged[0].ReleaseType != "Security Update" || merged[0].State != "Installed" {
+		t.Fatalf("merged = %+v", merged)
+	}
+}
+
+func TestNewWindowsServicingScriptsAreReadOnly(t *testing.T) {
+	for _, script := range []string{windowsStateScript, windowsDismScript, windowsHistoryScript, windowsUpdateScript} {
+		for _, forbidden := range []string{"Add-WindowsPackage", "Remove-WindowsPackage", "Download()", ".Install()", "Uninstall()", "Hide()"} {
+			if strings.Contains(script, forbidden) {
+				t.Fatalf("servicing script contains a mutating call %q", forbidden)
+			}
+		}
+	}
+	if !strings.Contains(windowsStateScript, "Component Based Servicing") || !strings.Contains(windowsDismScript, "/Get-Packages") {
+		t.Fatal("CBS/DISM evidence collection missing")
+	}
+	if !strings.Contains(windowsHistoryScript, "QueryHistory") {
+		t.Fatal("Windows Update history evidence missing")
+	}
+}

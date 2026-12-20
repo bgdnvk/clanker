@@ -52,6 +52,10 @@ jobs:
         run: go test -count=1 -timeout=8m ./internal/vuln/... ./cmd/clanker-guard-agent
       - name: Check agent builds for Windows
         run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/clanker-guard-agent
+      - name: Installer and deploy exposure checks
+        run: |
+          bash scripts/install-agent.test.sh
+          bash scripts/deploy-docker4.test.sh
 
   test:
     name: Go tests
@@ -198,7 +202,12 @@ jobs:
 
       - name: Install Playwright browser
         working-directory: web
-        run: npx playwright install --with-deps ${{ matrix.browser }}
+        run: |
+          # The runner image can ship a Microsoft apt repository that rejects the
+          # current Ubuntu release (no signed InRelease), which breaks every
+          # `apt-get update` in `--with-deps`; browser dependencies come from Ubuntu.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -print -delete
+          npx playwright install --with-deps ${{ matrix.browser }}
 
       - name: Build the deterministic e2e fixture
         run: |

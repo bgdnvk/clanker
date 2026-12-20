@@ -204,6 +204,32 @@ const (
 	StatusInaccessible = "inaccessible"
 )
 
+// ReasoningEffort describes the thinking/reasoning levels a provider
+// advertises for one model. SupportedLevels is provider order and lowercase.
+type ReasoningEffort struct {
+	SupportedLevels []string `json:"supported_levels"`
+	DefaultLevel    string   `json:"default_level,omitempty"`
+}
+
+// SupportsReasoningEffort reports whether level is advertised for this model.
+func (m Model) SupportsReasoningEffort(level string) bool {
+	level = NormalizeReasoningEffort(level)
+	if level == "" || m.ReasoningEffort == nil {
+		return false
+	}
+	for _, candidate := range m.ReasoningEffort.SupportedLevels {
+		if candidate == level {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeReasoningEffort canonicalizes a provider reasoning level.
+func NormalizeReasoningEffort(level string) string {
+	return strings.ToLower(strings.TrimSpace(level))
+}
+
 // Model is the normalized shape every provider's listing is mapped onto.
 type Model struct {
 	ID   string `json:"id"`
@@ -216,7 +242,10 @@ type Model struct {
 	// PricingHint is a coarse bucket ("free", "low", "medium", "high") because exact
 	// per-token prices change weekly and a stale number is worse than a category.
 	PricingHint string `json:"pricing_hint,omitempty"`
-	Status      string `json:"status"`
+	// ReasoningEffort is present only when the provider advertises
+	// configurable thinking levels for this model.
+	ReasoningEffort *ReasoningEffort `json:"reasoning_effort,omitempty"`
+	Status          string           `json:"status"`
 	// Details is a short human note ("deployment", "preview build").
 	Details string `json:"details,omitempty"`
 }

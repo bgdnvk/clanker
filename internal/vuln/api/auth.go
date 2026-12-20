@@ -102,9 +102,10 @@ func (s *Server) authenticate(r *http.Request) (authMethod, auth.Session) {
 
 func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	resp := authSessionResponse{
-		Required:   s.authRequired(),
-		Methods:    map[string]bool{"password": s.auth != nil, "token": s.opts.Token != ""},
-		SessionTTL: s.opts.SessionTTL.String(),
+		Required:       s.authRequired(),
+		Methods:        map[string]bool{"password": s.auth != nil, "token": s.opts.Token != ""},
+		SessionTTL:     s.opts.SessionTTL.String(),
+		SessionIdleTTL: s.opts.SessionIdleTTL.String(),
 	}
 	method, sess := s.authenticate(r)
 	switch method {
@@ -159,7 +160,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, user.Username, "auth.login", user.Username, "role="+string(user.Role))
-	value, expires, err := s.auth.SignSessionFor(user.Username, now, s.opts.SessionTTL)
+	value, expires, err := s.auth.SignSessionTTL(user.Username, now, s.opts.SessionTTL, s.opts.SessionIdleTTL)
 	if err != nil {
 		s.log.Error("sign a session", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not create a session")
@@ -170,13 +171,14 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("sign-in succeeded", "remote", ip, "user", user.Username, "role", user.Role,
 		"expires", expires.Format(time.RFC3339))
 	writeJSON(w, http.StatusOK, authSessionResponse{
-		Authenticated: true,
-		Required:      true,
-		Username:      user.Username,
-		Role:          string(user.Role),
-		ExpiresAt:     expires.Format(time.RFC3339),
-		Methods:       map[string]bool{"password": true, "token": s.opts.Token != ""},
-		SessionTTL:    s.opts.SessionTTL.String(),
+		Authenticated:  true,
+		Required:       true,
+		Username:       user.Username,
+		Role:           string(user.Role),
+		ExpiresAt:      expires.Format(time.RFC3339),
+		Methods:        map[string]bool{"password": true, "token": s.opts.Token != ""},
+		SessionTTL:     s.opts.SessionTTL.String(),
+		SessionIdleTTL: s.opts.SessionIdleTTL.String(),
 	})
 }
 
@@ -199,8 +201,79 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	// Deliberately unauthenticated and idempotent: signing out of an already
 	// expired session must not fail, or the UI would trap the user.
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" && s.auth != nil {
+		if _, rerr := s.auth.RevokeSession(c.Value, s.opts.Now()); rerr != nil {
+			s.log.Warn("could not persist session revocation", "err", rerr)
+		}
+	}
 	s.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
+}
+
+// handleAuthSessions lists active sessions. A password session sees its own
+// sessions; the shared deployment token acts as an administrator and may list
+// all sessions (optionally filtered by ?username=).
+func (s *Server) handleAuthSessions(w http.ResponseWriter, r *http.Request) {
+	type sessionView struct {
+		ID         string `json:"id"`
+		Username   string `json:"username,omitempty"`
+		IssuedAt   string `json:"issued_at"`
+		LastSeenAt string `json:"last_seen_at"`
+		ExpiresAt  string `json:"expires_at"`
+		Current    bool   `json:"current"`
+	}
+	method, sess := s.authenticate(r)
+	username := ""
+	if method == authViaCookie {
+		username = sess.Username
+	} else if method == authViaToken || !s.authRequired() {
+		username = strings.TrimSpace(r.URL.Query().Get("username"))
+	} else {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "sign in to list sessions")
+		return
+	}
+	views := make([]sessionView, 0)
+	if s.auth != nil {
+		for _, info := range s.auth.SessionsFor(username, s.opts.Now()) {
+			views = append(views, sessionView{
+				ID: info.ID, Username: info.Username,
+				IssuedAt: info.IssuedAt.Format(time.RFC3339), LastSeenAt: info.LastSeenAt.Format(time.RFC3339),
+				ExpiresAt: info.ExpiresAt.Format(time.RFC3339),
+				Current:   method == authViaCookie && info.ID == sess.SessionID,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions":         views,
+		"session_ttl":      s.opts.SessionTTL.String(),
+		"session_idle_ttl": s.opts.SessionIdleTTL.String(),
+	})
+}
+
+// handleAuthLogoutAll revokes every session for the signed-in account. It is
+// available to every authenticated role because ending one's own sessions is
+// not an administrative privilege.
+func (s *Server) handleAuthLogoutAll(w http.ResponseWriter, r *http.Request) {
+	method, sess := s.authenticate(r)
+	if s.auth != nil && method == authViaCookie && sess.Username != "" {
+		revoked, err := s.auth.RevokeAllSessions(sess.Username)
+		if err != nil {
+			s.log.Warn("could not persist revoking all sessions", "user", sess.Username, "err", err)
+			writeError(w, http.StatusInternalServerError, "session_error", "could not revoke sessions")
+			return
+		}
+		s.auditAs(r, sess.Username, "auth.logout_all", sess.Username, fmt.Sprintf("revoked=%d", revoked))
+		s.clearSessionCookie(w, r)
+		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false, "revoked": revoked})
+		return
+	}
+	if !s.authRequired() {
+		s.clearSessionCookie(w, r)
+		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false, "revoked": 0})
+		return
+	}
+	writeError(w, http.StatusBadRequest, "password_session_required",
+		"use an administrator session to revoke another account's sessions")
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time) {
@@ -212,7 +285,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, value 
 		MaxAge:   int(expires.Sub(s.opts.Now()).Seconds()),
 		HttpOnly: true, // unreadable from JavaScript, so XSS cannot exfiltrate it
 		SameSite: http.SameSiteStrictMode,
-		Secure:   requestIsHTTPS(r),
+		Secure:   s.requestIsHTTPS(r),
 	})
 }
 
@@ -225,7 +298,7 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 		Expires:  time.Unix(0, 0),
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		Secure:   requestIsHTTPS(r),
+		Secure:   s.requestIsHTTPS(r),
 	})
 }
 
@@ -235,10 +308,11 @@ type authSessionResponse struct {
 	Username      string `json:"username,omitempty"`
 	// Role is the caller's current role, read from the store on every request so a
 	// demotion applies to a live session instead of when the cookie expires.
-	Role       string          `json:"role,omitempty"`
-	ExpiresAt  string          `json:"expires_at,omitempty"`
-	SessionTTL string          `json:"session_ttl,omitempty"`
-	Methods    map[string]bool `json:"methods"`
+	Role           string          `json:"role,omitempty"`
+	ExpiresAt      string          `json:"expires_at,omitempty"`
+	SessionTTL     string          `json:"session_ttl,omitempty"`
+	SessionIdleTTL string          `json:"session_idle_ttl,omitempty"`
+	Methods        map[string]bool `json:"methods"`
 }
 
 // cookieMutationAllowed blocks cross-site state changes that ride on a session
@@ -269,11 +343,20 @@ func cookieMutationAllowed(r *http.Request) bool {
 	}
 }
 
-func requestIsHTTPS(r *http.Request) bool {
+// requestIsHTTPS reports whether the browser-facing request arrived over HTTPS.
+// Behind a TLS-terminating proxy the forwarded scheme is only believed when the
+// immediate peer is in the configured trusted-proxy list; any client can send
+// X-Forwarded-Proto, so trusting it unconditionally would let an HTTP request
+// spoof Secure cookies, HSTS, and install-command URLs.
+func (s *Server) requestIsHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	// Behind a TLS-terminating proxy the cookie still needs the Secure flag.
+	peer := hostOnly(r.RemoteAddr)
+	ip := net.ParseIP(peer)
+	if ip == nil || s == nil || !s.isTrustedProxy(ip) {
+		return false
+	}
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
 }
 

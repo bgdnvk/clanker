@@ -172,20 +172,39 @@ func TestStoreRoundTrip(t *testing.T) {
 		t.Fatalf("count excluding rejected = %d, %v", n, err)
 	}
 
-	if _, ok, err := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519"); ok || err != nil {
+	now := time.Now().UTC()
+	if _, ok, err := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "scope-a", now, 24*time.Hour); ok || err != nil {
 		t.Fatalf("empty cache: ok=%v err=%v", ok, err)
 	}
-	if err := s.EvalCachePut(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "vulnerable", "", time.Now().UTC()); err != nil {
+	if err := s.EvalCachePut(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "scope-a", "vulnerable", "", now); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok, err := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519"); err != nil || !ok || v != "vulnerable" {
+	if v, ok, err := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "scope-a", now, 24*time.Hour); err != nil || !ok || v != "vulnerable" {
 		t.Fatalf("cache: %q %v %v", v, ok, err)
+	}
+	// A different evaluation scope must not reuse the cached verdict.
+	if _, ok, err := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "scope-b", now, 24*time.Hour); err != nil || ok {
+		t.Fatalf("scope b must miss: ok=%v err=%v", ok, err)
+	}
+	// Entries expire once checked_at is older than the TTL.
+	if _, ok, err := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "scope-a", now.Add(25*time.Hour), 24*time.Hour); err != nil || ok {
+		t.Fatalf("expired entry must miss: ok=%v err=%v", ok, err)
 	}
 	if err := s.InvalidateEvalCache(ctx, "CVE-2024-0519"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519"); ok {
+	if _, ok, _ := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "scope-a", now, 24*time.Hour); ok {
 		t.Fatal("cache must be invalidated for the updated CVE")
+	}
+	// A CVE sync must invalidate cached verdicts for every record it writes.
+	if err := s.EvalCachePut(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "scope-a", "vulnerable", "", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SaveCVEs(ctx, []Record{{ID: "CVE-2024-0519", Status: "Rejected"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.EvalCacheGet(ctx, "google", "chrome", "120.0.6099.109", "CVE-2024-0519", "scope-a", now, 24*time.Hour); err != nil || ok {
+		t.Fatalf("SaveCVEs must invalidate cached verdicts: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -596,6 +615,9 @@ func TestEnsureSchemaMigratesLegacyKeyTables(t *testing.T) {
 	}
 	if err := EnsureSchema(db); err != nil {
 		t.Fatalf("EnsureSchema legacy: %v", err)
+	}
+	if ok, err := tableHasColumn(db, "nvd_eval_cache", "scope"); err != nil || !ok {
+		t.Fatalf("legacy eval cache must be recreated with a scope column: ok=%v err=%v", ok, err)
 	}
 	ctx := context.Background()
 	st := NewStore(db)

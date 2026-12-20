@@ -11,8 +11,8 @@ func TestNormalizePriorityApplications(t *testing.T) {
 	}{
 		{"Google Chrome (64-bit)", "Google LLC", "120.0.6099.109", "x64", "google", "chrome"},
 		{"Google Chrome", "Google Inc.", "119.0.6045.105", "", "google", "chrome"},
-		{"Microsoft Edge", "Microsoft Corporation", "127.0.2651.74", "x64", "microsoft", "edge"},
-		{"Microsoft Edge Stable", "Microsoft Corporation", "127.0.2651.74", "", "microsoft", "edge"},
+		{"Microsoft Edge", "Microsoft Corporation", "127.0.2651.74", "x64", "microsoft", "edge_chromium"},
+		{"Microsoft Edge Stable", "Microsoft Corporation", "127.0.2651.74", "", "microsoft", "edge_chromium"},
 		{"Mozilla Firefox (x64 en-US)", "Mozilla", "128.0", "x64", "mozilla", "firefox"},
 		{"Mozilla Firefox ESR", "Mozilla Corporation", "115.13.0", "", "mozilla", "firefox"},
 		{"Brave", "Brave Software Inc.", "1.67.123", "x64", "brave", "brave"},
@@ -166,5 +166,46 @@ func TestFuzzyMustNotEstablishVulnerability(t *testing.T) {
 	}
 	if got.Method != "unmapped" && got.Confidence >= 0.9 {
 		t.Fatalf("non-deterministic mapping must not carry high confidence: %+v", got)
+	}
+}
+
+func TestEdgeLineageByVersionAndAppxName(t *testing.T) {
+	modern := Default.Normalize("Microsoft.MicrosoftEdge.Stable", "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US", "159.0.4402.55", "")
+	if modern.Method != "pattern" || modern.Vendor != "microsoft" || modern.Product != "edge_chromium" || modern.Channel != "stable" {
+		t.Fatalf("modern Edge appx: %+v", modern)
+	}
+	registryModern := Default.Normalize("Microsoft Edge", "Microsoft Corporation", "159.0.4402.55", "x64")
+	if registryModern.Vendor != "microsoft" || registryModern.Product != "edge_chromium" {
+		t.Fatalf("modern registry Edge: %+v", registryModern)
+	}
+	legacy := Default.Normalize("Microsoft Edge", "Microsoft Corporation", "44.18362.449.0", "x64")
+	if legacy.Vendor != "microsoft" || legacy.Product != "edge" {
+		t.Fatalf("legacy EdgeHTML must remain edge: %+v", legacy)
+	}
+	// Missing/malformed versions must not be silently promoted to Chromium.
+	for _, v := range []string{"", "not-a-version"} {
+		got := Default.Normalize("Microsoft Edge", "Microsoft Corporation", v, "")
+		if got.Product != "edge" {
+			t.Fatalf("version %q product = %q, want conservative edge", v, got.Product)
+		}
+	}
+}
+
+func TestEdgeWebView2AndSystemComponentsAreNotEdge(t *testing.T) {
+	wv := Default.Normalize("Microsoft Edge WebView2 Runtime", "Microsoft Corporation", "159.0.4402.55", "x64")
+	if wv.Vendor != "microsoft" || wv.Product != "edge_webview2" {
+		t.Fatalf("WebView2 runtime: %+v", wv)
+	}
+	for _, name := range []string{"Microsoft.Win32WebViewHost", "Microsoft.MicrosoftEdgeDevToolsClient"} {
+		got := Default.Normalize(name, "CN=Microsoft Corporation", "10.0.22621.1.0", "")
+		if got.Product == "edge" || got.Product == "edge_chromium" || got.Product == "edge_webview2" {
+			t.Fatalf("%s must not be attributed to Edge: %+v", name, got)
+		}
+		cands := Default.Candidates(name, 5)
+		for _, c := range cands {
+			if c.Product == "edge" || c.Product == "edge_chromium" || c.Product == "edge_webview2" {
+				t.Fatalf("%s fuzzy candidate attributed to Edge: %+v", name, cands)
+			}
+		}
 	}
 }

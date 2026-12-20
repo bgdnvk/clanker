@@ -80,23 +80,52 @@ func EnsureSchema(db *sql.DB) error {
 		  product   TEXT NOT NULL,
 		  version   TEXT NOT NULL,
 		  cve_id    TEXT NOT NULL,
+		  scope     TEXT NOT NULL DEFAULT '',
 		  verdict   TEXT NOT NULL,
 		  details   TEXT,
 		  checked_at TEXT NOT NULL,
-		  PRIMARY KEY (vendor, product, version, cve_id)
+		  PRIMARY KEY (vendor, product, version, cve_id, scope)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_nvd_eval_cve ON nvd_eval_cache(cve_id)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
 			return fmt.Errorf("nvd schema: %w", err)
 		}
 	}
-	// The evaluation cache is written during scans, so its legacy key migration
-	// must be ready before the first assessment. The large NVD dictionary/CVE
-	// tables are migrated lazily on their write paths below so a scan does not
-	// block on rebuilding multi-million-row indexes.
+	// The original eval cache had no scope column and cached verdicts without a
+	// TTL or invalidation. It is a derived table, so a legacy cache is discarded
+	// and recreated rather than migrated row by row. That guarantees no stale or
+	// unscoped verdict survives an upgrade.
+	hasScope, err := tableHasColumn(db, "nvd_eval_cache", "scope")
+	if err != nil {
+		return fmt.Errorf("inspect nvd eval cache: %w", err)
+	}
+	if !hasScope {
+		if _, err := db.Exec(`DROP TABLE nvd_eval_cache`); err != nil {
+			return fmt.Errorf("drop legacy nvd eval cache: %w", err)
+		}
+		if _, err := db.Exec(`CREATE TABLE nvd_eval_cache (
+		  vendor    TEXT NOT NULL,
+		  product   TEXT NOT NULL,
+		  version   TEXT NOT NULL,
+		  cve_id    TEXT NOT NULL,
+		  scope     TEXT NOT NULL DEFAULT '',
+		  verdict   TEXT NOT NULL,
+		  details   TEXT,
+		  checked_at TEXT NOT NULL,
+		  PRIMARY KEY (vendor, product, version, cve_id, scope)
+		)`); err != nil {
+			return fmt.Errorf("recreate nvd eval cache: %w", err)
+		}
+		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_nvd_eval_cve ON nvd_eval_cache(cve_id)`); err != nil {
+			return fmt.Errorf("index nvd eval cache: %w", err)
+		}
+	}
+	// The large NVD dictionary/CVE tables are migrated lazily on their write
+	// paths below so a scan does not block on rebuilding multi-million-row
+	// indexes.
 	if err := migrateUniqueKeys(db, []keyMigration{
-		{"nvd_eval_cache", "idx_nvd_eval_pk", []string{"vendor", "product", "version", "cve_id"}},
 		{"nvd_cves", "idx_nvd_cves_pk", []string{"id"}},
 		// ResolveDeprecated looks up cpe23 for each evaluated application; without
 		// this key on a legacy cache every lookup scans the whole 1.8M-row table.
@@ -161,6 +190,12 @@ func (s *Store) SaveCVEs(ctx context.Context, records []Record, fetchedAt time.T
 	}
 	defer insMatch.Close()
 
+	delEval, err := tx.PrepareContext(ctx, `DELETE FROM nvd_eval_cache WHERE cve_id = ?`)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer delEval.Close()
+
 	now := fetchedAt.UTC().Format(time.RFC3339)
 	insCVE, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO nvd_cves
 		(id, published, modified, vuln_status, description, cvss_score, cvss_vector,
@@ -213,6 +248,9 @@ func (s *Store) SaveCVEs(ctx context.Context, records []Record, fetchedAt time.T
 				m.version, m.vulnerable, m.startIncl, m.startExcl, m.endIncl, m.endExcl); err != nil {
 				return 0, 0, err
 			}
+		}
+		if _, err := delEval.ExecContext(ctx, r.ID); err != nil {
+			return 0, 0, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -406,6 +444,32 @@ func (s *Store) CVEsForProduct(ctx context.Context, vendor, product string) ([]s
 	return out, rows.Err()
 }
 
+// BoundedCVEsForProduct returns CVEs whose configurations mention vendor+product
+// with a version-scoped or range-scoped criterion. It is used for compatibility
+// aliases (microsoft:edge -> edge_chromium) where an unbounded legacy wildcard
+// must never be pulled into the modern product's candidate set.
+func (s *Store) BoundedCVEsForProduct(ctx context.Context, vendor, product string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT cve_id FROM nvd_cpe_matches
+		WHERE vendor = ? AND product = ? AND (
+			(version <> '' AND version <> '*' AND version <> '-') OR
+			COALESCE(start_incl,'') <> '' OR COALESCE(start_excl,'') <> '' OR
+			COALESCE(end_incl,'') <> '' OR COALESCE(end_excl,'') <> ''
+		)`, strings.ToLower(vendor), strings.ToLower(product))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // DictionaryFor returns non-deprecated dictionary entries for vendor+product,
 // plus any deprecated ones (with their replacement), so callers can resolve
 // deprecations explicitly.
@@ -500,11 +564,21 @@ func (s *Store) CVECount(ctx context.Context, excludeRejected bool) (int, error)
 	return n, err
 }
 
-// EvalCacheGet returns a cached (product, version, CVE) verdict.
-func (s *Store) EvalCacheGet(ctx context.Context, vendor, product, version, cve string) (verdict string, ok bool, err error) {
+// EvalCacheGet returns a cached verdict for the exact evaluation scope when it
+// is younger than ttl. Scope captures every input that can change the verdict
+// (mapping method, edition/channel/arch, OS targets); checked_at bounds reuse
+// when no sync has invalidated the row yet.
+func (s *Store) EvalCacheGet(ctx context.Context, vendor, product, version, cve, scope string, now time.Time, ttl time.Duration) (verdict string, ok bool, err error) {
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	cutoff := now.Add(-ttl).UTC().Format(time.RFC3339)
 	err = s.db.QueryRowContext(ctx, `SELECT verdict FROM nvd_eval_cache
-		WHERE vendor=? AND product=? AND version=? AND cve_id=?`,
-		strings.ToLower(vendor), strings.ToLower(product), version, strings.ToUpper(cve)).Scan(&verdict)
+		WHERE vendor=? AND product=? AND version=? AND cve_id=? AND scope=? AND checked_at >= ?`,
+		strings.ToLower(vendor), strings.ToLower(product), version, strings.ToUpper(cve), scope, cutoff).Scan(&verdict)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}
@@ -514,16 +588,16 @@ func (s *Store) EvalCacheGet(ctx context.Context, vendor, product, version, cve 
 	return verdict, true, nil
 }
 
-// EvalCachePut stores a (product, version, CVE) verdict. The verdict is only
-// valid while the underlying CVE data is unchanged, so callers invalidate by
-// CVE id when a sync updates it.
-func (s *Store) EvalCachePut(ctx context.Context, vendor, product, version, cve, verdict, details string, now time.Time) error {
+// EvalCachePut stores a scoped (product, version, CVE) verdict. SaveCVEs
+// invalidates rows for every CVE it writes, and EvalCacheGet expires them by
+// checked_at regardless.
+func (s *Store) EvalCachePut(ctx context.Context, vendor, product, version, cve, scope, verdict, details string, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO nvd_eval_cache
-		(vendor, product, version, cve_id, verdict, details, checked_at)
-		VALUES (?,?,?,?,?,?,?)
-		ON CONFLICT(vendor, product, version, cve_id) DO UPDATE SET
+		(vendor, product, version, cve_id, scope, verdict, details, checked_at)
+		VALUES (?,?,?,?,?,?,?,?)
+		ON CONFLICT(vendor, product, version, cve_id, scope) DO UPDATE SET
 		  verdict=excluded.verdict, details=excluded.details, checked_at=excluded.checked_at`,
-		strings.ToLower(vendor), strings.ToLower(product), version, strings.ToUpper(cve), verdict, nullable(details), now.UTC().Format(time.RFC3339))
+		strings.ToLower(vendor), strings.ToLower(product), version, strings.ToUpper(cve), scope, verdict, nullable(details), now.UTC().Format(time.RFC3339))
 	return err
 }
 
@@ -536,6 +610,29 @@ func (s *Store) InvalidateEvalCache(ctx context.Context, cveID string) error {
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM nvd_eval_cache WHERE cve_id = ?`, strings.ToUpper(cveID))
 	return err
+}
+
+// tableHasColumn reports whether a table has a column. Used to detect the
+// legacy evaluation-cache shape before recreating it.
+func tableHasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notNull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 const vendorsForProductSQL = `SELECT DISTINCT vendor FROM nvd_cpes WHERE product = ?

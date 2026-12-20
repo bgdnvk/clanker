@@ -12,6 +12,7 @@ func findingFingerprint(f findingDoc) string {
 		Product:          f.Product,
 		InstalledVersion: f.InstalledVersion,
 		VulnerabilityID:  f.VulnerabilityID,
+		IdentityKey:      f.IdentityKey,
 	})
 }
 
@@ -23,5 +24,6 @@ func findingIdentity(host string, f findingDoc) string {
 		Product:          f.Product,
 		InstalledVersion: f.InstalledVersion,
 		VulnerabilityID:  f.VulnerabilityID,
+		IdentityKey:      f.IdentityKey,
 	})
 }

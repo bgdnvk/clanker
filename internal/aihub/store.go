@@ -64,8 +64,14 @@ type Settings struct {
 	Provider string `json:"provider"`
 	// Model is the selected model id (or Azure deployment name).
 	Model string `json:"model"`
-	// Endpoint overrides the provider base URL (Azure, self-hosted Ollama).
-	Endpoint string `json:"endpoint,omitempty"`
+	// ReasoningEffort is the selected thinking/reasoning level for the model.
+	// Empty means the provider default.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// Endpoint is the active provider's override, kept for the UI and older
+	// clients. Endpoints stores overrides per provider so one provider's URL
+	// can never be reused for another provider.
+	Endpoint  string            `json:"endpoint,omitempty"`
+	Endpoints map[string]string `json:"endpoints,omitempty"`
 	// APIVersion is used by Azure.
 	APIVersion string `json:"api_version,omitempty"`
 	// AllowPreview lets preview/experimental models appear in the picker.
@@ -85,6 +91,28 @@ func (s *Store) LoadSettings() (Settings, error) {
 	if err := readJSON(s.settingsPath(), &out); err != nil {
 		return Settings{}, err
 	}
+	out.Provider = strings.ToLower(strings.TrimSpace(out.Provider))
+	out.Model = strings.TrimSpace(out.Model)
+	out.ReasoningEffort = NormalizeReasoningEffort(out.ReasoningEffort)
+	out.Endpoint = strings.TrimRight(strings.TrimSpace(out.Endpoint), "/")
+	out.APIVersion = strings.TrimSpace(out.APIVersion)
+	cleanEndpoints := map[string]string{}
+	for prov, ep := range out.Endpoints {
+		prov = strings.ToLower(strings.TrimSpace(prov))
+		ep = strings.TrimRight(strings.TrimSpace(ep), "/")
+		if prov == "" || ep == "" {
+			continue
+		}
+		cleanEndpoints[prov] = ep
+	}
+	out.Endpoints = cleanEndpoints
+	// Migrate the legacy single Endpoint field to the provider that owned it.
+	if len(out.Endpoints) == 0 && out.Provider != "" && out.Endpoint != "" {
+		out.Endpoints[out.Provider] = out.Endpoint
+	}
+	if out.Provider != "" {
+		out.Endpoint = out.Endpoints[out.Provider]
+	}
 	return out, nil
 }
 
@@ -92,8 +120,28 @@ func (s *Store) LoadSettings() (Settings, error) {
 func (s *Store) SaveSettings(in Settings) (Settings, error) {
 	in.Provider = strings.ToLower(strings.TrimSpace(in.Provider))
 	in.Model = strings.TrimSpace(in.Model)
+	in.ReasoningEffort = NormalizeReasoningEffort(in.ReasoningEffort)
 	in.Endpoint = strings.TrimRight(strings.TrimSpace(in.Endpoint), "/")
 	in.APIVersion = strings.TrimSpace(in.APIVersion)
+	cleanEndpoints := map[string]string{}
+	for prov, ep := range in.Endpoints {
+		prov = strings.ToLower(strings.TrimSpace(prov))
+		ep = strings.TrimRight(strings.TrimSpace(ep), "/")
+		if prov == "" || ep == "" {
+			continue
+		}
+		cleanEndpoints[prov] = ep
+	}
+	in.Endpoints = cleanEndpoints
+	// Legacy callers that only send Endpoint attach it to the selected
+	// provider. Once an Endpoints map is present it is authoritative, so a
+	// stale Endpoint cannot leak into a newly selected provider.
+	if len(in.Endpoints) == 0 && in.Provider != "" && in.Endpoint != "" {
+		in.Endpoints[in.Provider] = in.Endpoint
+	}
+	if in.Provider != "" {
+		in.Endpoint = in.Endpoints[in.Provider]
+	}
 
 	if in.Provider != "" {
 		p, ok := Lookup(in.Provider)
@@ -105,6 +153,32 @@ func (s *Store) SaveSettings(in Settings) (Settings, error) {
 		}
 		if p.NeedsEndpoint && in.Endpoint == "" {
 			return Settings{}, fmt.Errorf("%s needs an endpoint URL", p.Label)
+		}
+	}
+	for prov, ep := range in.Endpoints {
+		if _, ok := Lookup(prov); !ok {
+			return Settings{}, fmt.Errorf("endpoint configured for unknown provider %q", prov)
+		}
+		if err := validateEndpointConfig(ep, prov); err != nil {
+			return Settings{}, err
+		}
+	}
+	if len(in.Endpoints) == 0 && in.Endpoint != "" {
+		if err := validateEndpointConfig(in.Endpoint, in.Provider); err != nil {
+			return Settings{}, err
+		}
+	}
+	if in.ReasoningEffort != "" && in.Provider != "" && in.Model != "" {
+		if cat, ok, err := s.LoadCatalog(in.Provider); err == nil && ok {
+			if m, found := Find(cat.Models, in.Model); found {
+				if m.ReasoningEffort == nil || len(m.ReasoningEffort.SupportedLevels) == 0 {
+					return Settings{}, fmt.Errorf("model %q does not advertise configurable reasoning levels", in.Model)
+				}
+				if !m.SupportsReasoningEffort(in.ReasoningEffort) {
+					return Settings{}, fmt.Errorf("reasoning level %q is not supported by %s (supported: %s)",
+						in.ReasoningEffort, in.Model, strings.Join(m.ReasoningEffort.SupportedLevels, ", "))
+				}
+			}
 		}
 	}
 	now := time.Now().UTC()

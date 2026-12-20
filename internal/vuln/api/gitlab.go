@@ -442,7 +442,7 @@ func (s *Server) gitlabFindingFromRequest(w http.ResponseWriter, r *http.Request
 	}
 	ds, err := s.buildDataset(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+		s.writeDatasetError(w, err)
 		return ticketing.Finding{}, settings, false
 	}
 	row, ok := ds.ByID[strings.TrimSpace(body.FindingID)]
@@ -504,7 +504,7 @@ func (s *Server) handleGitLabCreateTicket(w http.ResponseWriter, r *http.Request
 
 	ds, err := s.buildDataset(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+		s.writeDatasetError(w, err)
 		return
 	}
 	row, ok := ds.ByID[strings.TrimSpace(body.FindingID)]
@@ -659,6 +659,8 @@ func gitlabStatus(err error) int {
 		return http.StatusGatewayTimeout
 	case errors.Is(err, ticketing.ErrTicketNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, ticketing.ErrRateLimited):
+		return http.StatusTooManyRequests
 	default:
 		return http.StatusInternalServerError
 	}
@@ -716,6 +718,7 @@ func modelFindingFor(row *vulnRow) model.Finding {
 		Product:          row.Product,
 		InstalledVersion: row.InstalledVersion,
 		VulnerabilityID:  row.CVE,
+		IdentityKey:      row.IdentityKey,
 	}
 }
 

@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AppShell } from "../components/AppShell";
+import { getToken } from "../lib/api";
 
 const TOKEN = "s3cret-token";
 
@@ -34,7 +35,8 @@ describe("authentication gate", () => {
     await userEvent.type(tokenInput, TOKEN);
     await userEvent.click(screen.getByRole("button", { name: /Unlock/i }));
 
-    await waitFor(() => expect(localStorage.getItem("clanker-guard.token")).toBe(TOKEN));
+    await waitFor(() => expect(getToken()).toBe(TOKEN));
+    expect(localStorage.getItem("clanker-guard.token")).toBeNull();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.getByText("protected content")).toBeInTheDocument();
   });

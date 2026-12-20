@@ -79,8 +79,8 @@ export function AuthGate({
             aria-describedby="auth-hint"
           />
           <p id="auth-hint" className="mt-1 text-xs text-muted">
-            Printed when the server starts, or set via <span className="mono">CLANKER_GUARD_TOKEN</span>. Stored in this
-            browser only.
+            Printed when the server starts, or set via <span className="mono">CLANKER_GUARD_TOKEN</span>. Kept in
+            memory for this tab only; automation should send it as <span className="mono">X-Guard-Token</span>.
           </p>
         </div>
         {error ? (

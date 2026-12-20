@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,6 +47,14 @@ func (m *jobManager) forget(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.cancels, id)
+}
+
+// has reports whether a job is registered in this server process.
+func (m *jobManager) has(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.cancels[id]
+	return ok
 }
 
 // cancel stops a running job. It reports whether the job was running.
@@ -154,6 +163,11 @@ type vulnRow struct {
 	CVSS             *float64 `json:"cvss"`
 	CVSSVector       string   `json:"cvss_vector,omitempty"`
 	FixedVersion     string   `json:"fixed_version,omitempty"`
+	RequiredBuild    string   `json:"required_build,omitempty"`
+	DetectedOS       string   `json:"detected_os,omitempty"`
+	DetectionMethod  string   `json:"detection_method,omitempty"`
+	Supersedes       []string `json:"supersedes,omitempty"`
+	IdentityKey      string   `json:"-"`
 	Remediation      string   `json:"remediation"`
 	Source           string   `json:"source"`
 	AdvisoryID       string   `json:"advisory_id"`
@@ -252,167 +266,11 @@ type policyView struct {
 	FailOnKEV bool   `json:"fail_on_kev"`
 }
 
-// buildDataset projects the stored reports into the views the UI needs.
+// buildDataset returns the materialized host/finding view. The projection is
+// rebuilt incrementally from stored reports by ensureReadModel; this function
+// no longer walks or decodes every historical report JSON per request.
 func (s *Server) buildDataset(ctx context.Context) (*dataset, error) {
-	ds := &dataset{Hosts: map[string]*hostView{}, ByID: map[string]*vulnRow{}}
-	// Activity is bounded. Host visibility and evidence retention are independent
-	// of how frequently other hosts scan. Stop carrying evidence at the newest
-	// complete assessment, and keep the originating report for each positive.
-	latest := map[string]intel.RunSummary{}
-	prior := map[string][]string{}
-	covered := map[string]bool{}
-	firstSeen := map[string]map[string]time.Time{}
-	err := s.store.WalkRunSummaries(ctx, func(run intel.RunSummary) {
-		if len(ds.Runs) < 200 {
-			ds.Runs = append(ds.Runs, run)
-		}
-		m := firstSeen[run.Host]
-		newest := m == nil
-		if newest {
-			latest[run.Host] = run
-			m = map[string]time.Time{}
-			firstSeen[run.Host] = m
-		}
-		needed := false
-		for _, fp := range run.FindingIDs {
-			_, exists := m[fp]
-			if !exists && !covered[run.Host] {
-				needed = true
-			}
-			if exists || !covered[run.Host] {
-				m[fp] = run.FinishedAt
-			}
-		}
-		if !newest && needed {
-			prior[run.Host] = append(prior[run.Host], run.ID)
-		}
-		if !run.Incomplete {
-			covered[run.Host] = true
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	feeds, _ := s.feedRows(ctx)
-	for _, run := range latest {
-		rep, err := s.readDatasetReport(ctx, run.ID)
-		if err != nil {
-			return nil, err
-		}
-		hv := &hostView{
-			Complete: run.Complete, IncompleteReasons: run.IncompleteReasons,
-			EvidenceCompleteness: rep.Metadata.EvidenceCompleteness,
-			Host:                 rep.Metadata.Host,
-			ReportID:             rep.ReportID,
-			StartedAt:            rep.Metadata.StartedAt,
-			Offline:              rep.Metadata.Offline,
-			ToolVersion:          rep.Metadata.ToolVersion,
-			Mode:                 rep.Metadata.Mode,
-			Feeds:                feeds,
-			Policy:               policyView{FailOn: rep.Metadata.Policy.FailOnSeverity, FailOnKEV: rep.Metadata.Policy.FailOnKEV},
-			Errors:               rep.Metadata.Errors,
-			Asset: assetInfo{
-				Hostname: rep.Inventory.Asset.Hostname, OS: rep.Inventory.Asset.OS,
-				OSVersion: rep.Inventory.Asset.OSVersion, OSCodename: rep.Inventory.Asset.OSCodename,
-				Kernel: rep.Inventory.Asset.Kernel, Arch: rep.Inventory.Asset.Arch,
-				DistroID: rep.Inventory.Asset.DistroID, IsContainer: rep.Inventory.Asset.IsContainer,
-			},
-			Coverage: coverageView{
-				PackagesInspected: rep.Metadata.Coverage.PackagesInspected,
-				PackagesMatched:   rep.Metadata.Coverage.PackagesMatched,
-				AdvisoriesChecked: rep.Metadata.Coverage.AdvisoriesChecked,
-				Sources:           rep.Metadata.Coverage.Sources,
-				NotCovered:        rep.Metadata.Coverage.NotCovered,
-				Limitations:       rep.Metadata.Coverage.Limitations,
-				Notes:             rep.Metadata.Coverage.Notes,
-				Apps:              rep.Metadata.Coverage.Apps,
-			},
-		}
-		declared := model.ScanMetadata{
-			Complete:             rep.Metadata.Complete,
-			IncompleteReasons:    rep.Metadata.IncompleteReasons,
-			Errors:               rep.Metadata.Errors,
-			EvidenceCompleteness: rep.Metadata.EvidenceCompleteness,
-		}
-		if rep.Metadata.Complete == nil || !*rep.Metadata.Complete || len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 || !declared.AllScopesComplete() {
-			hv.Complete = rep.Metadata.Complete
-			if len(rep.Metadata.Errors) > 0 || len(rep.Metadata.IncompleteReasons) > 0 || !declared.AllScopesComplete() {
-				v := false
-				hv.Complete = &v
-			}
-		}
-		if len(hv.IncompleteReasons) == 0 {
-			hv.IncompleteReasons = rep.Metadata.IncompleteReasons
-			if len(hv.IncompleteReasons) == 0 {
-				for _, scope := range model.OrderedScopes() {
-					if rec, ok := rep.Metadata.EvidenceCompleteness[string(scope)]; ok && !rec.Complete {
-						hv.IncompleteReasons = append(hv.IncompleteReasons, rec.Reasons...)
-					}
-				}
-			}
-		}
-		if hv.ReportID == "" {
-			hv.ReportID = run.ID
-		}
-		if hv.Host == "" {
-			hv.Host = run.Host
-			hv.Asset.Hostname = run.Host
-		}
-		if rep.Metadata.FinishedAt != nil {
-			hv.FinishedAt = *rep.Metadata.FinishedAt
-		} else {
-			hv.FinishedAt = run.FinishedAt
-		}
-		hv.Packages = append(hv.Packages, rep.Inventory.Packages...)
-		for _, sk := range rep.Metadata.SkippedChecks {
-			hv.Skipped = append(hv.Skipped, skippedRow{Check: sk.Check, Reason: sk.Reason})
-		}
-		addFindings := func(doc reportDoc, previous bool) {
-			suppressed, reasons := suppressDistroPythonDuplicates(doc)
-			if !previous {
-				hv.Suppressed = append(hv.Suppressed, reasons...)
-			}
-			for _, f := range doc.Findings {
-				if suppressed[f.FindingID] {
-					continue
-				}
-				row := toVulnRow(hv.Host, doc.ReportID, f)
-				if _, exists := ds.ByID[row.ID]; exists {
-					continue
-				}
-				if previous {
-					if row.Affected == string(model.ApplicabilityNotAffected) {
-						continue
-					}
-					row.Unverified = true
-					row.Validation = "unverified"
-					row.Affected = string(model.ApplicabilityNeedsInvestigation)
-				}
-				if fs := firstSeen[run.Host][row.Fingerprint]; !fs.IsZero() {
-					row.FirstSeen = fs.UTC().Format(time.RFC3339)
-				}
-				hv.Findings = append(hv.Findings, row)
-				ds.ByID[row.ID] = &row
-				ds.Vulns = append(ds.Vulns, row)
-			}
-		}
-		addFindings(rep, false)
-		for _, id := range prior[run.Host] {
-			old, err := s.readDatasetReport(ctx, id)
-			if err != nil {
-				return nil, err
-			}
-			addFindings(old, true)
-		}
-		ds.Hosts[hv.Host] = hv
-	}
-
-	// Analyst-verified corrections are an overlay: stored reports are never
-	// rewritten, so the scanner verdict and the correction remain comparable.
-	if states, err := s.improve.States(ctx); err == nil && len(states) > 0 {
-		ds.applyAnalystStates(states)
-	}
-	return ds, nil
+	return s.loadDatasetFromReadModel(ctx)
 }
 
 func (s *Server) readDatasetReport(ctx context.Context, id string) (reportDoc, error) {
@@ -549,17 +407,22 @@ type findingDoc struct {
 		Score      float64 `json:"score"`
 		Percentile float64 `json:"percentile"`
 	} `json:"epss"`
-	CISAKEV        bool          `json:"cisa_kev"`
-	FixedVersion   string        `json:"fixed_version"`
-	Remediation    string        `json:"remediation"`
-	Explanation    string        `json:"explanation"`
-	Raise          []string      `json:"confidence_increase_evidence"`
-	Lower          []string      `json:"confidence_reduction_evidence"`
-	RiskScore      float64       `json:"risk_score"`
-	AdvisoryID     string        `json:"advisory_id"`
-	PackageRef     string        `json:"package_ref"`
-	Evidence       []evidenceRow `json:"evidence"`
-	VendorAdvisory *struct {
+	CISAKEV         bool          `json:"cisa_kev"`
+	FixedVersion    string        `json:"fixed_version"`
+	Remediation     string        `json:"remediation"`
+	Explanation     string        `json:"explanation"`
+	Raise           []string      `json:"confidence_increase_evidence"`
+	Lower           []string      `json:"confidence_reduction_evidence"`
+	RiskScore       float64       `json:"risk_score"`
+	AdvisoryID      string        `json:"advisory_id"`
+	PackageRef      string        `json:"package_ref"`
+	IdentityKey     string        `json:"identity_key,omitempty"`
+	DetectionMethod string        `json:"detection_method,omitempty"`
+	RequiredBuild   string        `json:"required_build,omitempty"`
+	DetectedOS      string        `json:"detected_os,omitempty"`
+	Supersedes      []string      `json:"supersedes,omitempty"`
+	Evidence        []evidenceRow `json:"evidence"`
+	VendorAdvisory  *struct {
 		Vendor       string `json:"vendor"`
 		ID           string `json:"id"`
 		URL          string `json:"url"`
@@ -572,15 +435,24 @@ type findingDoc struct {
 	RiskFactors []riskRow `json:"risk_factors"`
 }
 
-func toVulnRow(host, reportID string, f findingDoc) vulnRow {
+func toVulnRow(host, reportID, mode string, f findingDoc) vulnRow {
+	// Network reports cover multiple targets; use the finding's explicit target
+	// host so the displayed asset and URL identity match the remediation item's
+	// asset principal. Endpoint/SBOM rows belong to the report host.
+	asset := host
+	if strings.EqualFold(strings.TrimSpace(mode), "network") {
+		if a := strings.TrimSpace(f.Asset); a != "" {
+			asset = a
+		}
+	}
 	row := vulnRow{
-		ID:               findingIdentity(host, f),
+		ID:               findingIdentity(asset, f),
 		Fingerprint:      findingFingerprint(f),
 		Finding:          f.FindingID,
 		ReportID:         reportID,
 		CVE:              primaryCVE(f),
 		Aliases:          f.Aliases,
-		Asset:            host,
+		Asset:            asset,
 		Product:          f.Product,
 		InstalledVersion: f.InstalledVersion,
 		Ecosystem:        f.Ecosystem,
@@ -590,6 +462,11 @@ func toVulnRow(host, reportID string, f findingDoc) vulnRow {
 		Validation:       f.ValidationStatus,
 		KEV:              f.CISAKEV,
 		FixedVersion:     f.FixedVersion,
+		RequiredBuild:    f.RequiredBuild,
+		DetectedOS:       f.DetectedOS,
+		DetectionMethod:  f.DetectionMethod,
+		Supersedes:       f.Supersedes,
+		IdentityKey:      f.IdentityKey,
 		Remediation:      f.Remediation,
 		PackageRef:       f.PackageRef,
 		Source:           f.Source,

@@ -118,6 +118,9 @@ func TestWindowsProductMatch(t *testing.T) {
 		"Windows 11 Version 23H2 for x64-based Systems",   // wrong release
 		"Windows 11 Version 24H2 for ARM64-based Systems", // wrong architecture
 		"Windows Server 2022",
+		"Microsoft .NET Framework 3.5 AND 4.8.1 on Windows 11 Version 24H2 for x64-based Systems",
+		"HEVC Video Extensions from Device Manufacturer on Windows 11 Version 24H2 for x64-based Systems",
+		"Web Media Extensions on Windows 11 Version 24H2 for x64-based Systems",
 	}
 	for _, p := range negatives {
 		if match(p) {
@@ -126,6 +129,26 @@ func TestWindowsProductMatch(t *testing.T) {
 	}
 	if _, notes := WindowsProductMatch("AcmeOS", "1.0", "amd64"); len(notes) == 0 {
 		t.Fatal("an unsupported OS name must produce a coverage note")
+	}
+	serverMatch, _ := WindowsProductMatch("Windows Server 2022", "21H2", "amd64")
+	if !serverMatch("Windows Server 2022") || serverMatch("Windows Server 2025") {
+		t.Fatal("server product matching must use the year family, not the client release label")
+	}
+	legacyMatch, _ := WindowsProductMatch("Windows 8.1 Pro", "6.3", "amd64")
+	if !legacyMatch("Windows 8.1 for x64-based Systems") || legacyMatch("Windows 8 for x64-based Systems") {
+		t.Fatal("legacy Windows family matching is wrong")
+	}
+}
+
+func TestDocumentOrderHandlesBothIdForms(t *testing.T) {
+	if DocumentOrder("2025-Nov") != 202511 || DocumentOrder("Nov-2025") != 202511 {
+		t.Fatalf("orders = %d %d", DocumentOrder("2025-Nov"), DocumentOrder("Nov-2025"))
+	}
+	if DocumentOrder("Dec-2026") <= DocumentOrder("2025-Apr") {
+		t.Fatal("Dec-2026 must sort after 2025-Apr")
+	}
+	if DocumentOrder("garbage") != 0 || DocumentOrder("2025-Zzz") != 0 {
+		t.Fatal("unknown document ids must sort to zero")
 	}
 }
 
@@ -171,5 +194,166 @@ func TestEnsureSchemaMigratesLegacyKeyTables(t *testing.T) {
 		Fixes: []Fix{{KB: "KB1", ProductID: "p1"}}}}}
 	if err := StoreDocumentForTest(db, doc); err != nil {
 		t.Fatalf("store document after migration: %v", err)
+	}
+}
+
+func TestSyncStoresFixedBuildAndSkipsAlreadyImportedHistory(t *testing.T) {
+	fetches := map[string]int{}
+	sv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/updates") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"value": []map[string]string{
+				{"ID": "2026-Dec", "DocumentTitle": "December 2026 Security Updates", "CvrfUrl": sv_URL(r) + "/cvrf/2026-Dec"},
+				{"ID": "2026-Nov", "DocumentTitle": "November 2026 Security Updates", "CvrfUrl": sv_URL(r) + "/cvrf/2026-Nov"},
+				{"ID": "2026-Oct", "DocumentTitle": "October 2026 Security Updates", "CvrfUrl": sv_URL(r) + "/cvrf/2026-Oct"},
+				{"ID": "2026-Sep", "DocumentTitle": "September 2026 Security Updates", "CvrfUrl": sv_URL(r) + "/cvrf/2026-Sep"},
+			}})
+			return
+		}
+		id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		fetches[id]++
+		num := map[string]string{"2026-Dec": "1", "2026-Nov": "2", "2026-Oct": "3", "2026-Sep": "4"}[id]
+		body := strings.ReplaceAll(fixture, "2026-Dec", id)
+		body = strings.ReplaceAll(body, "CVE-2026-40001", "CVE-2026-9000"+num)
+		body = strings.ReplaceAll(body, "CVE-2026-40002", "CVE-2026-9001"+num)
+		body = strings.ReplaceAll(body, "5044284", "5044284"+num)
+		body = strings.ReplaceAll(body, "5044285", "5044285"+num)
+		body = strings.ReplaceAll(body, "<ProductID>12085</ProductID>", "<FixedBuild>10.0.26100.1742</FixedBuild><ProductID>12085</ProductID>")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer sv.Close()
+	db := testDB(t)
+	state, err := Sync(context.Background(), db, SyncOptions{Months: 4, IndexURL: sv.URL})
+	if err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	if state.Documents != 4 || state.Stored != 4 {
+		t.Fatalf("first sync documents=%d stored=%d", state.Documents, state.Stored)
+	}
+	var fixed string
+	if err := db.QueryRow(`SELECT fixed_build FROM msrc_fixes WHERE fixed_build <> '' LIMIT 1`).Scan(&fixed); err != nil || fixed != "10.0.26100.1742" {
+		t.Fatalf("fixed_build = %q err=%v", fixed, err)
+	}
+	// Second sync refreshes the newest two bundles but reuses older stored documents.
+	state2, err := Sync(context.Background(), db, SyncOptions{Months: 4, IndexURL: sv.URL})
+	if err != nil {
+		t.Fatalf("second sync: %v", err)
+	}
+	if state2.Documents != 2 || state2.Stored != 4 {
+		t.Fatalf("incremental sync documents=%d stored=%d", state2.Documents, state2.Stored)
+	}
+	if fetches["2026-Oct"] != 1 || fetches["2026-Sep"] != 1 {
+		t.Fatalf("older stored documents were re-fetched: %v", fetches)
+	}
+	if fetches["2026-Dec"] != 2 || fetches["2026-Nov"] != 2 {
+		t.Fatalf("newest documents should refresh: %v", fetches)
+	}
+}
+
+func TestEnsureSchemaAddsFixedBuildToLegacyFixes(t *testing.T) {
+	db := testDB(t)
+	if _, err := db.Exec(`
+		CREATE TABLE msrc_products(product_id TEXT, name TEXT, family TEXT);
+		CREATE TABLE msrc_cves(cve TEXT, title TEXT, severity TEXT, cvss REAL, document TEXT, updated TEXT);
+		CREATE TABLE msrc_fixes(cve TEXT, kb TEXT, product_id TEXT, supersedes TEXT, url TEXT, document TEXT);
+		CREATE TABLE msrc_sync(id INTEGER, synced_at TEXT, state TEXT);
+		INSERT INTO msrc_products VALUES ('p1','Windows 11 Version 24H2 for x64-based Systems','Microsoft/Windows');
+		INSERT INTO msrc_fixes VALUES ('CVE-1','KB5044284','p1','','','2026-Dec');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(db); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	if !tableHasColumn(db, "msrc_fixes", "fixed_build") || !tableHasColumn(db, "msrc_fixes", "restart_required") {
+		t.Fatal("legacy msrc_fixes table did not receive additive columns")
+	}
+	// A stored doc with empty fixed_build is not considered fully ingested, so the
+	// next sync refreshes it.
+	if storedDocuments(db)["2026-Dec"] {
+		t.Fatal("legacy document without FixedBuild must be refreshed")
+	}
+}
+
+func TestRefreshedDocumentRemovesStaleLowerFixedBuild(t *testing.T) {
+	db := testDB(t)
+	if err := EnsureSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	product := Product{ID: "p1", Name: "Windows 11 Version 23H2 for x64-based Systems", Family: []string{"Microsoft", "Windows"}}
+	doc := Document{
+		ID:       "2025-Nov",
+		Products: map[string]Product{"p1": product},
+		CVEs: []CVE{{ID: "CVE-2026-50001", Title: "Windows RCE", Severity: "Important", CVSS: 8.8, Fixes: []Fix{{
+			ProductID: "p1", ProductName: product.Name, KB: "KB5068865", FixedBuild: "10.0.22631.1000",
+		}}}},
+	}
+	if err := StoreDocumentForTest(db, doc); err != nil {
+		t.Fatal(err)
+	}
+	// The publisher refreshes the same document with a corrected KB/build.
+	doc.CVEs[0].Fixes[0].KB = "KB5068866"
+	doc.CVEs[0].Fixes[0].FixedBuild = "10.0.22631.2000"
+	if err := StoreDocumentForTest(db, doc); err != nil {
+		t.Fatal(err)
+	}
+	var kb, fixed string
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM msrc_fixes WHERE cve = 'CVE-2026-50001'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("refresh left %d fix rows, want 1", count)
+	}
+	if err := db.QueryRow(`SELECT kb, fixed_build FROM msrc_fixes WHERE cve = 'CVE-2026-50001'`).Scan(&kb, &fixed); err != nil {
+		t.Fatal(err)
+	}
+	if kb != "KB5068866" || fixed != "10.0.22631.2000" {
+		t.Fatalf("stale fix survived refresh: kb=%s fixed=%s", kb, fixed)
+	}
+}
+
+func TestNewerDocumentSupersedesOlderFixRegardlessOfOrder(t *testing.T) {
+	product := Product{ID: "p1", Name: "Windows 11 Version 24H2 for x64-based Systems", Family: []string{"Microsoft", "Windows"}}
+	makeDoc := func(id, kb, build string) Document {
+		return Document{
+			ID:       id,
+			Products: map[string]Product{"p1": product},
+			CVEs: []CVE{{ID: "CVE-2026-50002", Title: "Windows RCE", Severity: "Critical", CVSS: 9.0, Fixes: []Fix{{
+				ProductID: "p1", ProductName: product.Name, KB: kb, FixedBuild: build,
+			}}}},
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		order []Document
+	}{
+		{"old then new", []Document{makeDoc("2025-Nov", "KB5068865", "10.0.26100.1000"), makeDoc("2025-Dec", "KB5070000", "10.0.26100.2000")}},
+		{"new then old", []Document{makeDoc("2025-Dec", "KB5070000", "10.0.26100.2000"), makeDoc("2025-Nov", "KB5068865", "10.0.26100.1000")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testDB(t)
+			if err := EnsureSchema(db); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range tc.order {
+				if err := StoreDocumentForTest(db, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var kb, fixed string
+			var count int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM msrc_fixes WHERE cve = 'CVE-2026-50002'`).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 {
+				t.Fatalf("fix rows = %d, want only the newer document", count)
+			}
+			if err := db.QueryRow(`SELECT kb, fixed_build FROM msrc_fixes WHERE cve = 'CVE-2026-50002'`).Scan(&kb, &fixed); err != nil {
+				t.Fatal(err)
+			}
+			if kb != "KB5070000" || fixed != "10.0.26100.2000" {
+				t.Fatalf("authoritative fix = %s %s", kb, fixed)
+			}
+		})
 	}
 }

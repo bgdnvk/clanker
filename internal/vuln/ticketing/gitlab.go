@@ -56,12 +56,17 @@ var (
 
 // APIError is a non-2xx answer from GitLab.
 type APIError struct {
-	Status  int
-	Message string
+	Status   int
+	Message  string
+	Provider string
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("gitlab returned %d: %s", e.Status, e.Message)
+	provider := e.Provider
+	if provider == "" {
+		provider = ProviderGitLab
+	}
+	return fmt.Sprintf("%s returned %d: %s", provider, e.Status, e.Message)
 }
 
 // Project is the subset of a GitLab project the dashboard needs.
@@ -71,6 +76,7 @@ type Project struct {
 	PathWithNamespace string `json:"path_with_namespace"`
 	WebURL            string `json:"web_url"`
 	IssuesEnabled     bool   `json:"issues_enabled"`
+	Provider          string `json:"provider,omitempty"`
 	// Access level of the token's user in this project (GitLab >= 11.4). Zero when the
 	// instance does not report it, which is why it is not used as the only signal.
 	Permissions struct {
@@ -102,19 +108,24 @@ type IssueInput struct {
 	// AssigneeIDs is deprecated upstream but still accepted by the versions this
 	// deployment targets; empty means "nobody", not "the token owner".
 	AssigneeIDs []int `json:"assignee_ids,omitempty"`
+	// AssigneeNames carries usernames for providers (GitHub) that assign by login.
+	AssigneeNames []string `json:"-"`
 }
 
 // Issue is the subset of a created/read issue that gets stored.
 type Issue struct {
-	ID          int      `json:"id"`
-	IID         int      `json:"iid"`
-	ProjectID   int      `json:"project_id"`
-	Title       string   `json:"title"`
-	State       string   `json:"state"`
-	WebURL      string   `json:"web_url"`
-	Description string   `json:"description"`
-	Labels      []string `json:"labels"`
-	Assignees   []struct {
+	ID            int      `json:"id"`
+	IID           int      `json:"iid"`
+	ProjectID     int      `json:"project_id"`
+	Provider      string   `json:"provider,omitempty"`
+	ProviderState string   `json:"provider_state,omitempty"`
+	TargetID      string   `json:"target_id,omitempty"`
+	Title         string   `json:"title"`
+	State         string   `json:"state"`
+	WebURL        string   `json:"web_url"`
+	Description   string   `json:"description"`
+	Labels        []string `json:"labels"`
+	Assignees     []struct {
 		ID       int    `json:"id"`
 		Username string `json:"username"`
 		Name     string `json:"name"`
@@ -321,7 +332,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 // classify maps GitLab's status and message onto the sentinels the API reports.
 func classify(status int, payload []byte) error {
 	msg := gitlabMessage(payload)
-	apiErr := &APIError{Status: status, Message: msg}
+	apiErr := &APIError{Status: status, Message: msg, Provider: ProviderGitLab}
 	switch status {
 	case http.StatusUnauthorized:
 		return fmt.Errorf("%w: %w", ErrUnauthorized, apiErr)
@@ -541,4 +552,30 @@ func (c *Client) UpdateIssue(ctx context.Context, projectID, iid int, in IssueIn
 	}
 	err := c.do(ctx, http.MethodPut, "/projects/"+strconv.Itoa(projectID)+"/issues/"+strconv.Itoa(iid), body, &out)
 	return out, err
+}
+
+// CloseIssue closes an issue (state_event=close).
+func (c *Client) CloseIssue(ctx context.Context, projectID, iid int) (Issue, error) {
+	return c.setIssueState(ctx, projectID, iid, "close")
+}
+
+// ReopenIssue reopens a closed issue (state_event=reopen).
+func (c *Client) ReopenIssue(ctx context.Context, projectID, iid int) (Issue, error) {
+	return c.setIssueState(ctx, projectID, iid, "reopen")
+}
+
+func (c *Client) setIssueState(ctx context.Context, projectID, iid int, event string) (Issue, error) {
+	var out Issue
+	err := c.do(ctx, http.MethodPut, "/projects/"+strconv.Itoa(projectID)+"/issues/"+strconv.Itoa(iid),
+		map[string]string{"state_event": event}, &out)
+	return out, err
+}
+
+// AddComment posts a note on an issue.
+func (c *Client) AddComment(ctx context.Context, projectID, iid int, body string) error {
+	if strings.TrimSpace(body) == "" {
+		return errors.New("a comment needs a body")
+	}
+	return c.do(ctx, http.MethodPost, "/projects/"+strconv.Itoa(projectID)+"/issues/"+strconv.Itoa(iid)+"/notes",
+		map[string]string{"body": body}, nil)
 }

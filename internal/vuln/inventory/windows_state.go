@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
@@ -49,11 +52,30 @@ $pending=@()
 if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $pending += 'CBS reboot pending' }
 if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $pending += 'Windows Update reboot required' }
 if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\PendingFileRenameOperations') { $pending += 'pending file renames' }
+$cbs=@()
+$cbsRoot='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages'
+if (Test-Path $cbsRoot) {
+  foreach ($p in Get-ChildItem $cbsRoot | Where-Object { $_.PSChildName -match '^(Package_for_|Package_[0-9]+_for_KB|Microsoft-Windows-.*(RollupFix|ServicingStack))' }) {
+    $props=Get-ItemProperty $p.PSPath
+    $state=[int]$props.CurrentState
+    $stateName=switch ($state) { 112 {'installed'} 64 {'install_pending'} 80 {'uninstall_pending'} 96 {'uninstall_pending'} 32 {'staged'} default {('state_' + $state)} }
+    $ver=''
+    if ($p.PSChildName -match '~([0-9]+\.[0-9]+(\.[0-9]+)*)$') { $ver=$Matches[1] }
+    $cbs += [pscustomobject]@{name=$p.PSChildName; version=$ver; state=$stateName; release_type=''; source='cbs'}
+  }
+}
+$channel=''
+$au='HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
+if ((Get-ItemProperty $au -ErrorAction SilentlyContinue).UseWUServer -eq 1) { $channel='WSUS' }
+elseif ($k.ServicingBranch) { $channel=[string]$k.ServicingBranch }
+$arch=[string]$env:PROCESSOR_ARCHITECTURE
+$installType=[string]$k.InstallationType
 [pscustomobject]@{
-  product=$k.ProductName; display=$k.DisplayVersion; build=$k.CurrentBuild;
+  product=$k.ProductName; display=$k.DisplayVersion; build=$k.CurrentBuild; build_number=$k.CurrentBuildNumber;
   major=$k.CurrentMajorVersionNumber; minor=$k.CurrentMinorVersionNumber; ubr=$k.UBR;
-  installed_kbs=$kbs; dotnet=$dotnet; pending_reboot=$pending
-} | ConvertTo-Json -Compress -Depth 4`
+  edition=$k.EditionID; installation_type=$installType; servicing_channel=$channel; architecture=$arch;
+  installed_kbs=$kbs; dotnet=$dotnet; pending_reboot=$pending; cbs_packages=$cbs
+} | ConvertTo-Json -Compress -Depth 5`
 
 // windowsUpdateScript asks the Windows Update Agent what is applicable and missing.
 //
@@ -80,6 +102,66 @@ try {
   [pscustomobject]@{ status='unavailable'; error=$_.Exception.Message } | ConvertTo-Json -Compress
 }`
 
+// windowsDismScript asks DISM for servicing package state. CBS registry is read
+// separately as a fast fallback; DISM adds release type and servicing state when
+// it is available to the scanner account. Read-only: /Get-Packages only.
+const windowsDismScript = `$ErrorActionPreference='SilentlyContinue'
+try {
+  $out = & dism.exe /online /Get-Packages 2>&1
+  $code = $LASTEXITCODE
+  $list = @()
+  $cur = $null
+  foreach ($line in $out) {
+    $text = [string]$line
+    if ($text -match 'Package Identity\s*:\s*(\S+)') {
+      if ($cur) { $list += $cur }
+      $cur = [pscustomobject]@{name=$Matches[1]; state=''; release_type=''; version=''; source='dism'}
+      if ($Matches[1] -match '~([0-9]+\.[0-9]+(\.[0-9]+)*)$') { $cur.version=$Matches[1] }
+    } elseif ($cur -and $text -match 'State\s*:\s*(.+)') {
+      $cur.state=$Matches[1].Trim()
+    } elseif ($cur -and $text -match 'Release Type\s*:\s*(.+)') {
+      $cur.release_type=$Matches[1].Trim()
+    }
+  }
+  if ($cur) { $list += $cur }
+  $filtered = @($list | Where-Object { $_.name -match '^(Package_for_|Package_[0-9]+_for_KB|Microsoft-Windows-.*(RollupFix|ServicingStack))' })
+  if ($code -eq 0) {
+    [pscustomobject]@{ status='ok'; packages=$filtered } | ConvertTo-Json -Compress -Depth 4
+  } else {
+    [pscustomobject]@{ status='unavailable'; error=('dism exited ' + $code); packages=@() } | ConvertTo-Json -Compress -Depth 4
+  }
+} catch {
+  [pscustomobject]@{ status='unavailable'; error=$_.Exception.Message; packages=@() } | ConvertTo-Json -Compress -Depth 4
+}`
+
+// windowsHistoryScript reads supplemental Windows Update history (install and
+// uninstall events). It is read-only and bounded to the most recent 200 entries.
+const windowsHistoryScript = `$ErrorActionPreference='Stop'
+try {
+  $session = New-Object -ComObject Microsoft.Update.Session
+  $searcher = $session.CreateUpdateSearcher()
+  $total = [int]$searcher.GetTotalHistoryCount()
+  $limit = [Math]::Min($total, 200)
+  $entries = @()
+  if ($limit -gt 0) {
+    foreach ($h in $searcher.QueryHistory(0, $limit)) {
+      $kbs = @()
+      foreach ($m in [regex]::Matches([string]$h.Title, 'KB[0-9]{6,}')) { $kbs += $m.Value }
+      $op = 'unknown'
+      switch ([int]$h.Operation) { 1 { $op='install' } 2 { $op='uninstall' } }
+      $res = 'unknown'
+      switch ([int]$h.ResultCode) { 2 { $res='succeeded' } 3 { $res='succeeded_with_errors' } 4 { $res='failed' } 5 { $res='aborted' } }
+      $entries += [pscustomobject]@{
+        date=$h.Date.ToUniversalTime().ToString('o'); title=[string]$h.Title; kb_ids=$kbs;
+        operation=$op; result=$res
+      }
+    }
+  }
+  [pscustomobject]@{ status='ok'; entries=$entries } | ConvertTo-Json -Compress -Depth 5
+} catch {
+  [pscustomobject]@{ status='unavailable'; error=$_.Exception.Message; entries=@() } | ConvertTo-Json -Compress -Depth 5
+}`
+
 // windowsAppxScript lists packages installed for the user running the scan.
 const windowsAppxScript = `$ErrorActionPreference='SilentlyContinue'
 @(Get-AppxPackage | Where-Object { $_.Name -and $_.Version } | ForEach-Object {
@@ -99,15 +181,21 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 		return state, nil
 	}
 	var raw struct {
-		Product   string   `json:"product"`
-		Display   string   `json:"display"`
-		Build     string   `json:"build"`
-		Major     any      `json:"major"`
-		Minor     any      `json:"minor"`
-		UBR       any      `json:"ubr"`
-		Installed []string `json:"installed_kbs"`
-		DotNet    []string `json:"dotnet"`
-		Pending   []string `json:"pending_reboot"`
+		Product       string                `json:"product"`
+		Display       string                `json:"display"`
+		Build         string                `json:"build"`
+		BuildNumber   string                `json:"build_number"`
+		Major         any                   `json:"major"`
+		Minor         any                   `json:"minor"`
+		UBR           any                   `json:"ubr"`
+		Edition       string                `json:"edition"`
+		InstallType   string                `json:"installation_type"`
+		ServicingChan string                `json:"servicing_channel"`
+		Architecture  string                `json:"architecture"`
+		Installed     []string              `json:"installed_kbs"`
+		DotNet        []string              `json:"dotnet"`
+		Pending       []string              `json:"pending_reboot"`
+		CBSPackages   []rawServicingPackage `json:"cbs_packages"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
 		state.CollectorStatus["identity"] = "failed: unreadable output"
@@ -116,6 +204,17 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 	state.Product = strings.TrimSpace(raw.Product)
 	state.DisplayVersion = strings.TrimSpace(raw.Display)
 	state.Build = windowsBuild(raw.Build, raw.Major, raw.Minor, raw.UBR)
+	state.BuildNumber = strings.TrimSpace(raw.BuildNumber)
+	if state.BuildNumber == "" {
+		state.BuildNumber = strings.TrimSpace(raw.Build)
+	}
+	state.Edition = strings.TrimSpace(raw.Edition)
+	state.InstallationType = strings.TrimSpace(raw.InstallType)
+	state.ServicingChannel = strings.TrimSpace(raw.ServicingChan)
+	state.Architecture = strings.TrimSpace(raw.Architecture)
+	state.Major, _ = strconv.Atoi(jsonNumber(raw.Major))
+	state.Minor, _ = strconv.Atoi(jsonNumber(raw.Minor))
+	state.UBR, _ = strconv.Atoi(jsonNumber(raw.UBR))
 	// The registry calls many Windows 11 machines "Windows 10 Pro"; the build decides. The
 	// correction is recorded so the report shows what the registry actually said.
 	if corrected, changed := WindowsMarketingName(state.Product, state.Build); changed {
@@ -123,6 +222,12 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 		state.Product = corrected
 	}
 	state.InstalledUpdates = raw.Installed
+	state.ServicingPackages = append(state.ServicingPackages, convertServicingPackages(raw.CBSPackages)...)
+	if len(state.ServicingPackages) > 0 {
+		state.CollectorStatus["cbs"] = fmt.Sprintf("ok (%d servicing packages)", len(state.ServicingPackages))
+	} else {
+		state.CollectorStatus["cbs"] = "no matching servicing packages reported"
+	}
 	state.DotNet = raw.DotNet
 	state.PendingReasons = raw.Pending
 	state.PendingReboot = len(raw.Pending) > 0
@@ -170,7 +275,233 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 		state.WUAStatus = "unavailable: " + trimErr(err)
 		state.CollectorStatus["windows_update"] = state.WUAStatus
 	}
+
+	// Windows Update history is supplemental: it captures install/uninstall events
+	// and helps explain contradictions with Get-HotFix / CBS / DISM.
+	if histRaw, err := c.exec(ctx, windowsHistoryScript); err == nil {
+		var hist struct {
+			Status  string `json:"status"`
+			Error   string `json:"error"`
+			Entries []struct {
+				Date      string   `json:"date"`
+				Title     string   `json:"title"`
+				KBs       []string `json:"kb_ids"`
+				Operation string   `json:"operation"`
+				Result    string   `json:"result"`
+			} `json:"entries"`
+		}
+		if json.Unmarshal(histRaw, &hist) == nil && hist.Status == "ok" {
+			for _, e := range hist.Entries {
+				state.UpdateHistory = append(state.UpdateHistory, model.WindowsUpdateHistory{
+					Date: e.Date, Title: e.Title, KBs: e.KBs, Operation: e.Operation, Result: e.Result,
+				})
+			}
+			state.CollectorStatus["wua_history"] = fmt.Sprintf("ok (%d entries)", len(state.UpdateHistory))
+		} else {
+			reason := "unavailable"
+			if hist.Error != "" {
+				reason = "unavailable: " + hist.Error
+			}
+			state.CollectorStatus["wua_history"] = reason
+		}
+	} else {
+		state.CollectorStatus["wua_history"] = "unavailable: " + trimErr(err)
+	}
+
+	// DISM supplements CBS with release type and servicing state.
+	if dismRaw, err := c.exec(ctx, windowsDismScript); err == nil {
+		var dism struct {
+			Status   string                `json:"status"`
+			Error    string                `json:"error"`
+			Packages []rawServicingPackage `json:"packages"`
+		}
+		if json.Unmarshal(dismRaw, &dism) == nil && dism.Status == "ok" {
+			dismPkgs := convertServicingPackages(dism.Packages)
+			state.ServicingPackages = mergeServicingPackages(state.ServicingPackages, dismPkgs)
+			state.CollectorStatus["dism"] = fmt.Sprintf("ok (%d servicing packages)", len(dismPkgs))
+		} else {
+			reason := "unavailable"
+			if dism.Error != "" {
+				reason = "unavailable: " + dism.Error
+			}
+			state.CollectorStatus["dism"] = reason
+		}
+	} else {
+		state.CollectorStatus["dism"] = "unavailable: " + trimErr(err)
+	}
+
+	normalizeWindowsInstalledUpdates(&state)
 	return state, nil
+}
+
+// rawServicingPackage is the JSON shape shared by CBS and DISM package probes.
+type rawServicingPackage struct {
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	State       string `json:"state"`
+	ReleaseType string `json:"release_type"`
+	Source      string `json:"source"`
+}
+
+var kbPattern = regexp.MustCompile(`(?i)KB[0-9]{6,}`)
+
+func convertServicingPackages(in []rawServicingPackage) []model.WindowsServicingPackage {
+	out := make([]model.WindowsServicingPackage, 0, len(in))
+	seen := map[string]bool{}
+	for _, p := range in {
+		name := strings.TrimSpace(p.Name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, model.WindowsServicingPackage{
+			Name: name, Version: strings.TrimSpace(p.Version), State: strings.TrimSpace(p.State),
+			ReleaseType: strings.TrimSpace(p.ReleaseType), Source: strings.TrimSpace(p.Source),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func mergeServicingPackages(cbs, dism []model.WindowsServicingPackage) []model.WindowsServicingPackage {
+	byName := map[string]model.WindowsServicingPackage{}
+	for _, p := range cbs {
+		byName[p.Name] = p
+	}
+	for _, p := range dism {
+		if existing, ok := byName[p.Name]; ok {
+			if p.State != "" {
+				existing.State = p.State
+			}
+			if p.ReleaseType != "" {
+				existing.ReleaseType = p.ReleaseType
+			}
+			if p.Version == "" {
+				p.Version = existing.Version
+			}
+			existing.Source = "cbs+dism"
+			byName[p.Name] = existing
+		} else {
+			byName[p.Name] = p
+		}
+	}
+	out := make([]model.WindowsServicingPackage, 0, len(byName))
+	for _, p := range byName {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// normalizeWindowsInstalledUpdates merges KB evidence from Get-HotFix, CBS, DISM
+// and Windows Update history. Uninstall history events are kept as evidence but
+// only successfully installed/active KBs enter InstalledUpdates; the OS build
+// remains authoritative for cumulative updates.
+func normalizeWindowsInstalledUpdates(state *model.WindowsState) {
+	type detailKey struct{ kb, source, state string }
+	details := map[detailKey]model.InstalledUpdate{}
+	addDetail := func(kb, title, source, st string) {
+		kb = strings.ToUpper(strings.TrimSpace(kb))
+		if !kbPattern.MatchString(kb) {
+			return
+		}
+		kb = strings.ToUpper(kbPattern.FindString(kb))
+		key := detailKey{kb, source, st}
+		if _, ok := details[key]; !ok {
+			details[key] = model.InstalledUpdate{KB: kb, Title: title, Source: source, State: st}
+		}
+	}
+	// Preserve existing details passed by tests or future collectors.
+	for _, d := range state.InstalledUpdateDetails {
+		if d.KB != "" {
+			addDetail(d.KB, d.Title, firstNonEmpty(d.Source, "registry"), d.State)
+		}
+	}
+	for _, kb := range state.InstalledUpdates {
+		addDetail(kb, "", "hotfix", "installed")
+	}
+	for _, p := range state.ServicingPackages {
+		if kb := kbPattern.FindString(p.Name); kb != "" {
+			st := p.State
+			if st == "" {
+				st = "installed"
+			}
+			addDetail(kb, p.Name, firstNonEmpty(p.Source, "cbs"), st)
+		}
+	}
+	// WU history chronological: last successful operation per KB wins for the
+	// history-derived state, but hotfix/CBS entries are kept separately.
+	hist := append([]model.WindowsUpdateHistory(nil), state.UpdateHistory...)
+	sort.SliceStable(hist, func(i, j int) bool { return hist[i].Date < hist[j].Date })
+	finalHistory := map[string]string{}
+	for _, h := range hist {
+		if h.Result != "succeeded" && h.Result != "succeeded_with_errors" {
+			continue
+		}
+		if h.Operation != "install" && h.Operation != "uninstall" {
+			continue
+		}
+		for _, kb := range h.KBs {
+			if !kbPattern.MatchString(kb) {
+				continue
+			}
+			kb = strings.ToUpper(kbPattern.FindString(kb))
+			if h.Operation == "install" {
+				finalHistory[kb] = "installed"
+			} else {
+				finalHistory[kb] = "uninstalled"
+			}
+			addDetail(kb, h.Title, "wua_history", h.Operation+"_"+h.Result)
+		}
+	}
+	state.InstalledUpdateDetails = make([]model.InstalledUpdate, 0, len(details))
+	for _, d := range details {
+		state.InstalledUpdateDetails = append(state.InstalledUpdateDetails, d)
+	}
+	sort.Slice(state.InstalledUpdateDetails, func(i, j int) bool {
+		a, b := state.InstalledUpdateDetails[i], state.InstalledUpdateDetails[j]
+		if a.KB != b.KB {
+			return a.KB < b.KB
+		}
+		if a.Source != b.Source {
+			return a.Source < b.Source
+		}
+		return a.State < b.State
+	})
+	// Union active KBs from HotFix and CBS/DISM evidence only.
+	active := map[string]bool{}
+	for _, kb := range state.InstalledUpdates {
+		if k := strings.ToUpper(kbPattern.FindString(kb)); k != "" {
+			active[k] = true
+		}
+	}
+	for _, d := range state.InstalledUpdateDetails {
+		// WUA history is supplemental evidence: it can be stale and must not
+		// mask a KB that WUA currently reports as missing. Active installed KBs
+		// come from Get-HotFix and active CBS/DISM package evidence.
+		if d.Source == "wua_history" {
+			continue
+		}
+		if d.State == "uninstalled" || d.State == "uninstall_pending" {
+			continue
+		}
+		active[d.KB] = true
+	}
+	state.InstalledUpdates = state.InstalledUpdates[:0]
+	for kb := range active {
+		state.InstalledUpdates = append(state.InstalledUpdates, kb)
+	}
+	sort.Strings(state.InstalledUpdates)
+	_ = finalHistory
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // Collect returns MSIX/Store packages, which the registry collector cannot see.

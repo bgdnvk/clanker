@@ -40,6 +40,7 @@ const AI_STATE = {
   settings: {
     provider: "openai",
     model: "gpt-4o-mini",
+    reasoning_effort: "high",
     allow_preview: false,
     last_test_ok: true,
     last_test_detail: "OpenAI answered (gpt-4o-mini, ok)",
@@ -48,7 +49,15 @@ const AI_STATE = {
   credential: { provider: "openai", configured: true, mask: "••••cdef", source: "file" },
   catalog: {
     models: [
-      { id: "gpt-4o-mini", name: "gpt-4o-mini", provider: "openai", status: "production", pricing_hint: "low", context_window: 128000 },
+      {
+        id: "gpt-4o-mini",
+        name: "gpt-4o-mini",
+        provider: "openai",
+        status: "production",
+        pricing_hint: "low",
+        context_window: 128000,
+        reasoning_effort: { supported_levels: ["low", "high", "max"], default_level: "high" },
+      },
       { id: "gpt-4o", name: "gpt-4o", provider: "openai", status: "production", pricing_hint: "medium" },
     ],
     stale: false,
@@ -167,6 +176,46 @@ describe("AI settings", () => {
       const select = screen.getByLabelText("AI model") as HTMLSelectElement;
       expect(Array.from(select.options).map((o) => o.value)).toContain("gpt-5.2");
     });
+  });
+
+  it("offers only the reasoning levels advertised by the selected model and saves the choice", async () => {
+    const fetchMock = mockApi([["/api/settings/ai", AI_STATE]]);
+    render(
+      <ToastProvider>
+        <AISettings />
+      </ToastProvider>,
+    );
+
+    const effort = (await screen.findByLabelText("Reasoning effort")) as HTMLSelectElement;
+    expect(Array.from(effort.options).map((o) => o.value)).toEqual(["low", "high", "max"]);
+    expect(effort.value).toBe("high");
+    expect(Array.from(effort.options).map((o) => o.value)).not.toContain("medium");
+
+    fireEvent.change(effort, { target: { value: "low" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save settings/i }));
+
+    await waitFor(() => {
+      const calls = fetchMock.mock.calls as unknown as Array<[unknown, RequestInit | undefined]>;
+      const put = calls.find(([, init]) => init?.method === "PUT");
+      expect(put).toBeTruthy();
+      const body = JSON.parse(String(put?.[1]?.body));
+      expect(body.reasoning_effort).toBe("low");
+    });
+  });
+
+  it("hides the reasoning control for a model that advertises no levels", async () => {
+    mockApi([["/api/settings/ai", AI_STATE]]);
+    render(
+      <ToastProvider>
+        <AISettings />
+      </ToastProvider>,
+    );
+
+    const modelSelect = (await screen.findByLabelText("AI model")) as HTMLSelectElement;
+    expect(screen.getByLabelText("Reasoning effort")).toBeInTheDocument();
+    fireEvent.change(modelSelect, { target: { value: "gpt-4o" } });
+    await waitFor(() => expect(screen.queryByLabelText("Reasoning effort")).not.toBeInTheDocument());
+    expect(screen.getByText(/does not advertise configurable reasoning levels/)).toBeInTheDocument();
   });
 
   it("explains an empty model list instead of showing a silent dropdown", async () => {

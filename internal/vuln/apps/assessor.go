@@ -21,8 +21,10 @@ package apps
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -33,6 +35,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/cpe"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/msrc"
 	"github.com/bgdnvk/clanker/internal/vuln/norm"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	"github.com/bgdnvk/clanker/internal/vuln/version"
@@ -306,9 +309,18 @@ func (a *Assessor) Assess(ctx context.Context, inv model.Inventory) (Result, err
 	if err := ctx.Err(); err != nil {
 		return res, fmt.Errorf("application assessment cancelled: %w", err)
 	}
+	res.Findings = dedupeAppFindings(res.Findings)
 
 	// Coverage accounting is monotonic per application; recompute from the
 	// per-app counts to keep the aggregate honest.
+	// Findings belong to the scanned asset, not the Appx package that happened
+	// to be inventoried there. Leaving Asset=pkg.Name split remediation work by
+	// package and made older reports unreconcilable when the inventory changed.
+	if host := strings.TrimSpace(inv.Asset.Hostname); host != "" {
+		for i := range res.Findings {
+			res.Findings[i].Asset = host
+		}
+	}
 	res.Coverage.DurationMillis = a.now().Sub(started).Milliseconds()
 	res.Notes = append(res.Notes, fmt.Sprintf(
 		"%d installed applications discovered; %d evaluated against the local NVD dataset (synced %s); %d unrecognized; %d confirmed and %d potential vulnerability matches",
@@ -377,6 +389,28 @@ func (a *Assessor) correlateApp(ctx context.Context, store *nvd.Store, pkg model
 		cov.Errors++
 		errs = append(errs, fmt.Sprintf("%s: candidate CVE lookup failed: %v", app.Name, err))
 		return nil, cov, errs
+	}
+	if strings.EqualFold(mapping.vendor, "microsoft") && strings.EqualFold(mapping.product, "edge_chromium") {
+		// Some NVD records still describe Chromium Edge under the legacy
+		// microsoft:edge product. Pull only bounded (version/range-scoped)
+		// alias records; the evaluator's legacyEdgeAlias still rejects any
+		// unbounded EdgeHTML wildcard that slips through.
+		aliasIDs, aerr := store.BoundedCVEsForProduct(ctx, "microsoft", "edge")
+		if aerr != nil {
+			cov.Errors++
+			errs = append(errs, fmt.Sprintf("%s: edge alias candidate lookup failed: %v", app.Name, aerr))
+			return nil, cov, errs
+		}
+		seen := make(map[string]bool, len(cveIDs)+len(aliasIDs))
+		for _, id := range cveIDs {
+			seen[id] = true
+		}
+		for _, id := range aliasIDs {
+			if !seen[id] {
+				seen[id] = true
+				cveIDs = append(cveIDs, id)
+			}
+		}
 	}
 	cov.CandidateCVEs += len(cveIDs)
 	sort.Strings(cveIDs)
@@ -520,23 +554,32 @@ func (a *Assessor) dictionaryIdentity(ctx context.Context, store *nvd.Store, dis
 	}, true
 }
 
+// evalCacheScope fingerprints every input besides the CVE record that can
+// change a cached verdict: mapping method, edition/channel/architecture, and the
+// OS/hardware targets used for NVD configuration prerequisites.
+func evalCacheScope(m mapping, app norm.App, targets cpe.Targets) string {
+	var b strings.Builder
+	b.WriteString(m.method)
+	b.WriteByte('\x1f')
+	b.WriteString(app.Edition)
+	b.WriteByte('\x1f')
+	b.WriteString(app.Channel)
+	b.WriteByte('\x1f')
+	b.WriteString(app.Arch)
+	for _, os := range targets.OS {
+		b.WriteByte('\x1f')
+		b.WriteString(os.String())
+	}
+	b.WriteByte('\x1f')
+	b.WriteString(targets.Hardware.String())
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
 // evaluateCVE decides one CVE against one application and builds the finding.
 func (a *Assessor) evaluateCVE(ctx context.Context, store *nvd.Store, pkg model.Package, app norm.App, m mapping, targets cpe.Targets, cveID string, cmp cpe.CompareFunc) (model.Finding, outcome, error) {
-	// Reuse a previous evaluation when the CVE data has not changed since.
-	if verdict, ok, _ := store.EvalCacheGet(ctx, m.vendor, m.product, app.Version, cveID); ok {
-		if verdict == "vulnerable" || verdict == "not_affected" {
-			rec, _, err := store.CVEByID(ctx, cveID)
-			if err != nil {
-				return model.Finding{}, 0, err
-			}
-			if verdict == "vulnerable" {
-				f, _ := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, true)
-				return f, outcomeVulnerable, nil
-			}
-			f, _ := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, false)
-			return f, outcomeNotAffected, nil
-		}
-	}
+	now := a.now()
+	scope := evalCacheScope(m, app, targets)
 
 	rec, ok, err := store.CVEByID(ctx, cveID)
 	if err != nil {
@@ -547,9 +590,37 @@ func (a *Assessor) evaluateCVE(ctx context.Context, store *nvd.Store, pkg model.
 		// never a silent pass.
 		return model.Finding{}, 0, fmt.Errorf("candidate CVE %s is missing from the NVD dataset; re-synchronize", cveID)
 	}
+	// Rejected status is authoritative and is checked before any cache reuse;
+	// a legacy or raced cache row must never resurrect a rejected CVE.
 	if nvd.Rejected(rec.Status) {
-		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, "excluded", "CVE rejected by NVD", a.now())
+		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, scope, "excluded", "CVE rejected by NVD", now)
 		return model.Finding{}, outcomeExcluded, nil
+	}
+
+	// Reuse a scoped, unexpired verdict when the CVE data has not been updated.
+	// Cache hits still rebuild the finding from current data and apply the
+	// vendor-advisory override, so safety overrides cannot be bypassed.
+	if verdict, ok, err := store.EvalCacheGet(ctx, m.vendor, m.product, app.Version, cveID, scope, now, a.CacheTTL); err != nil {
+		return model.Finding{}, 0, fmt.Errorf("read evaluation cache: %w", err)
+	} else if ok {
+		switch verdict {
+		case "vulnerable":
+			f, err := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, true)
+			if err != nil {
+				return model.Finding{}, 0, err
+			}
+			f = a.applyVendorAdvisory(f, app, m, rec)
+			if f.Affected == model.ApplicabilityNotAffected {
+				return f, outcomeNotAffected, nil
+			}
+			return f, outcomeVulnerable, nil
+		case "not_affected":
+			f, err := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, false)
+			if err != nil {
+				return model.Finding{}, 0, err
+			}
+			return f, outcomeNotAffected, nil
+		}
 	}
 
 	tree := cpe.EvaluateConfigs(rec.Configs, targets, cmp)
@@ -566,19 +637,19 @@ func (a *Assessor) evaluateCVE(ctx context.Context, store *nvd.Store, pkg model.
 		if f.Affected == model.ApplicabilityNotAffected {
 			verdict, out = "not_affected", outcomeNotAffected
 		}
-		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, verdict, f.Explanation, a.now())
+		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, scope, verdict, f.Explanation, now)
 		return f, out, nil
 	case tree.MatchedNotVulnerable:
 		f, err := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, false)
 		if err != nil {
 			return model.Finding{}, 0, err
 		}
-		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, "not_affected", f.Explanation, a.now())
+		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, scope, "not_affected", f.Explanation, now)
 		return f, outcomeNotAffected, nil
 	default:
 		// The CVE mentions the product but no configuration matches the
 		// installed version: not applicable, excluded from findings.
-		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, "excluded", "no configuration matched", a.now())
+		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, scope, "excluded", "no configuration matched", now)
 		return model.Finding{}, outcomeExcluded, nil
 	}
 }
@@ -608,7 +679,7 @@ func (a *Assessor) buildFinding(ctx context.Context, rec nvd.Record, pkg model.P
 	}
 
 	f := model.Finding{
-		Asset:            pkg.Name, // overwritten by the scan pipeline with the host
+		Asset:            pkg.Name, // replaced with inv.Asset.Hostname by Assess()
 		Product:          fmt.Sprintf("%s/%s", m.vendor, m.product),
 		InstalledVersion: app.Version,
 		Ecosystem:        pkg.Ecosystem,
@@ -711,51 +782,106 @@ func comparatorFor(app norm.App) cpe.CompareFunc {
 func OSIdentities(inv model.Inventory) []cpe.CPE {
 	asset := inv.Asset
 	var out []cpe.CPE
-	os := strings.ToLower(asset.OS)
-	if os == "" {
-		os = strings.ToLower(asset.DistroID)
+	osName := strings.ToLower(asset.OS)
+	if osName == "" {
+		osName = strings.ToLower(asset.DistroID)
 	}
-	if os == "" {
+	if osName == "" {
 		return nil
 	}
 	switch {
-	case strings.Contains(os, "windows"):
+	case strings.Contains(osName, "windows"):
 		product := "windows"
-		if inv.Windows != nil && inv.Windows.Build != "" {
-			// Build numbers decide the product family NVD knows:
-			// 10.0.22000+ is Windows 11, 10.0.10240..19045 is Windows 10.
-			build := inv.Windows.Build
-			base := build
-			if i := strings.IndexByte(base, '.'); i > 0 {
-				base = base[:i]
+		release := ""
+		buildNum := 0
+		ws := inv.Windows
+		if ws != nil {
+			release = strings.ToLower(strings.TrimSpace(ws.DisplayVersion))
+			if b, err := model.ParseWindowsBuild(ws.EffectiveBuild()); err == nil {
+				buildNum = b.Build
 			}
+			if release == "" && buildNum > 0 {
+				release = strings.ToLower(msrc.ReleaseFromBuild(buildNum))
+			}
+		}
+		combined := osName
+		if ws != nil {
+			combined += " " + strings.ToLower(ws.Product)
+		}
+		if strings.Contains(combined, "server") {
+			product = windowsServerProduct(combined, buildNum)
+		} else {
 			switch {
-			case strings.HasPrefix(build, "10.0.26"), strings.HasPrefix(build, "10.0.25"),
-				strings.HasPrefix(build, "10.0.24"), strings.HasPrefix(build, "10.0.23"),
-				strings.HasPrefix(build, "10.0.22"):
+			case buildNum >= 22000:
 				product = "windows_11"
-			case strings.HasPrefix(build, "10.0.2"), strings.HasPrefix(build, "10.0.1"):
+			case buildNum >= 10240:
+				product = "windows_10"
+			case strings.Contains(combined, "windows 11"):
+				product = "windows_11"
+			case strings.Contains(combined, "windows 10"):
 				product = "windows_10"
 			}
 		}
-		if inv.Windows != nil && strings.Contains(strings.ToLower(inv.Windows.Product), "server") {
-			product = "windows_server"
+		version := cpe.Any
+		if release != "" {
+			version = release
 		}
-		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: product, Version: cpe.Any})
-		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: "windows", Version: cpe.Any})
-	case strings.Contains(os, "darwin") || strings.Contains(os, "mac"):
+		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: product, Version: version})
+		if product != "windows_server" && strings.HasPrefix(product, "windows_server_") {
+			out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: "windows_server", Version: version})
+		}
+		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: "windows", Version: version})
+	case strings.Contains(osName, "darwin") || strings.Contains(osName, "mac"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "apple", Product: "macos", Version: cpe.Any})
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "apple", Product: "mac_os_x", Version: cpe.Any})
-	case strings.Contains(os, "ubuntu"):
+	case strings.Contains(osName, "ubuntu"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "canonical", Product: "ubuntu_linux", Version: cpe.Any})
-	case strings.Contains(os, "debian"):
+	case strings.Contains(osName, "debian"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "debian", Product: "debian_linux", Version: cpe.Any})
-	case strings.Contains(os, "alpine"):
+	case strings.Contains(osName, "alpine"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "alpinelinux", Product: "alpine_linux", Version: cpe.Any})
-	case strings.Contains(os, "centos"), strings.Contains(os, "red hat"), strings.Contains(os, "rhel"):
+	case strings.Contains(osName, "centos"), strings.Contains(osName, "red hat"), strings.Contains(osName, "rhel"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "redhat", Product: "enterprise_linux", Version: cpe.Any})
 	}
 	return out
+}
+
+// windowsServerProduct maps a server product name/build to the year-specific
+// NVD product alias, falling back to the generic windows_server target.
+func windowsServerProduct(combined string, build int) string {
+	for _, m := range []struct{ needle, product string }{
+		{"server 2025", "windows_server_2025"},
+		{"server 2022", "windows_server_2022"},
+		{"server 2019", "windows_server_2019"},
+		{"server 2016", "windows_server_2016"},
+		{"server 2012 r2", "windows_server_2012_r2"},
+		{"server 2012", "windows_server_2012"},
+		{"server 2008 r2", "windows_server_2008_r2"},
+		{"server 2008", "windows_server_2008"},
+	} {
+		if strings.Contains(combined, m.needle) {
+			return m.product
+		}
+	}
+	switch build {
+	case 26100, 26200:
+		return "windows_server_2025"
+	case 20348:
+		return "windows_server_2022"
+	case 17763:
+		return "windows_server_2019"
+	case 14393:
+		return "windows_server_2016"
+	case 9600:
+		return "windows_server_2012_r2"
+	case 9200:
+		return "windows_server_2012"
+	case 7601:
+		return "windows_server_2008_r2"
+	case 7600:
+		return "windows_server_2008"
+	}
+	return "windows_server"
 }
 
 // dotnetFrameworks converts WindowsState .NET records into app packages.
@@ -796,6 +922,43 @@ func publisherDetail(publisher string) string {
 }
 
 func timePtr(t time.Time) *time.Time { return &t }
+
+// dedupeAppFindings collapses findings for the same normalized product,
+// installed version and advisory. Two inventory records for one application
+// (for example Appx and registry) must not create two active findings.
+func dedupeAppFindings(in []model.Finding) []model.Finding {
+	seen := map[string]int{}
+	out := make([]model.Finding, 0, len(in))
+	for _, f := range in {
+		advisory := strings.TrimSpace(f.VulnerabilityID)
+		if advisory == "" {
+			advisory = strings.TrimSpace(f.AdvisoryID)
+		}
+		key := strings.ToLower(f.Product) + "\x00" + f.InstalledVersion + "\x00" + strings.ToUpper(advisory)
+		if idx, ok := seen[key]; ok {
+			existing := &out[idx]
+			for _, e := range f.Evidence {
+				dup := false
+				for _, cur := range existing.Evidence {
+					if cur.Kind == e.Kind && cur.Source == e.Source && cur.Detail == e.Detail {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					existing.Evidence = append(existing.Evidence, e)
+				}
+			}
+			if existing.PackageRef == "" {
+				existing.PackageRef = f.PackageRef
+			}
+			continue
+		}
+		seen[key] = len(out)
+		out = append(out, f)
+	}
+	return out
+}
 
 func mergeCoverage(dst *model.AppCoverage, src model.AppCoverage) {
 	dst.Normalized += src.Normalized

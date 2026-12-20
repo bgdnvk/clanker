@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
 )
@@ -36,7 +37,10 @@ func (s *Server) handleIntelSyncStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := s.actorName(r)
-	jobID, started, err := s.syncOneSource(r.Context(), source, "manual", actor)
+	// The sync outlives this HTTP response: net/http cancels r.Context() as soon
+	// as the handler returns, which previously killed every manual sync right
+	// after it was accepted. The registry/shutdown contexts own cancellation.
+	jobID, started, err := s.syncOneSource(context.WithoutCancel(r.Context()), source, "manual", actor)
 	if err != nil {
 		if strings.Contains(err.Error(), "already running") {
 			writeError(w, http.StatusConflict, "already_running", err.Error())

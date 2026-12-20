@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -462,6 +463,76 @@ func TestPasswordAuthenticationSatisfiesTheListenGuard(t *testing.T) {
 // TLS proxy every request arrives from one address, so rate limits and logs must see
 // the real client — but only when the peer really is the proxy, or any client could
 // forge X-Forwarded-For and escape the login limiter.
+func TestHTTPSDetectionRequiresTrustedProxy(t *testing.T) {
+	clk := newClock()
+	srv, _ := newAuthedServer(t, clk, func(o *Options) {
+		o.TrustedProxies = []string{"127.0.0.1/32"}
+	})
+	cases := []struct {
+		name      string
+		remote    string
+		proto     string
+		tls       bool
+		wantHTTPS bool
+	}{
+		{"trusted proxy https", "127.0.0.1:41000", "https", false, true},
+		{"trusted proxy http", "127.0.0.1:41000", "http", false, false},
+		{"untrusted peer spoofed https", "192.0.2.50:41000", "https", false, false},
+		{"direct tls", "192.0.2.50:41000", "", true, true},
+		{"direct http", "192.0.2.50:41000", "", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "http://example.com/", nil)
+			req.RemoteAddr = tc.remote
+			if tc.proto != "" {
+				req.Header.Set("X-Forwarded-Proto", tc.proto)
+			}
+			if tc.tls {
+				req.TLS = &tls.ConnectionState{}
+			}
+			if got := srv.requestIsHTTPS(req); got != tc.wantHTTPS {
+				t.Fatalf("requestIsHTTPS = %v, want %v", got, tc.wantHTTPS)
+			}
+		})
+	}
+
+	// A spoofed forwarded proto from an untrusted peer must not mark the
+	// session cookie Secure or emit HSTS. A trusted proxy still gets both.
+	loginReq := func(remote string) *http.Request {
+		req := httptest.NewRequest("POST", "http://example.com/api/auth/login",
+			strings.NewReader(`{"username":"admin","password":"`+testPassword+`"}`))
+		req.RemoteAddr = remote
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		return req
+	}
+	spoofed := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(spoofed, loginReq("192.0.2.50:41000"))
+	if spoofed.Code != http.StatusOK {
+		t.Fatalf("untrusted login = %d: %s", spoofed.Code, spoofed.Body.String())
+	}
+	if cookie := sessionCookie(t, spoofed); cookie.Secure {
+		t.Fatal("untrusted X-Forwarded-Proto must not set Secure on the cookie")
+	}
+	if hsts := spoofed.Header().Get("Strict-Transport-Security"); hsts != "" {
+		t.Fatalf("untrusted X-Forwarded-Proto must not emit HSTS: %q", hsts)
+	}
+
+	clk.Advance(time.Second)
+	trusted := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(trusted, loginReq("127.0.0.1:41000"))
+	if trusted.Code != http.StatusOK {
+		t.Fatalf("trusted login = %d: %s", trusted.Code, trusted.Body.String())
+	}
+	if cookie := sessionCookie(t, trusted); !cookie.Secure {
+		t.Fatal("trusted proxy HTTPS must set Secure on the cookie")
+	}
+	if hsts := trusted.Header().Get("Strict-Transport-Security"); hsts == "" {
+		t.Fatal("trusted proxy HTTPS must emit HSTS")
+	}
+}
+
 func TestClientIPBehindATrustedProxy(t *testing.T) {
 	srv, err := New(Options{DisableBackgroundJobs: true,
 		CachePath:      filepath.Join(t.TempDir(), "intel.db"),
@@ -501,5 +572,129 @@ func TestClientIPBehindATrustedProxy(t *testing.T) {
 func TestInvalidTrustedProxyIsRejected(t *testing.T) {
 	if _, err := New(Options{DisableBackgroundJobs: true, CachePath: filepath.Join(t.TempDir(), "intel.db"), TrustedProxies: []string{"nonsense"}}); err == nil {
 		t.Fatal("an invalid trusted-proxy entry must fail startup, not be ignored")
+	}
+}
+
+func TestLogoutInvalidatesReplayedCookie(t *testing.T) {
+	clk := newClock()
+	srv, _ := newAuthedServer(t, clk)
+	h := srv.Handler()
+	cookie := sessionCookie(t, login(t, h, "admin", testPassword))
+
+	rec := request(t, h, "POST", "/api/auth/logout", "", map[string]string{
+		"Cookie": cookie.String(), "Origin": "http://example.com",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout = %d: %s", rec.Code, rec.Body.String())
+	}
+	replay := request(t, h, "GET", "/api/overview", "", map[string]string{"Cookie": cookie.String()})
+	if replay.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed logged-out cookie = %d, want 401", replay.Code)
+	}
+}
+
+func TestLogoutAllRevokesEverySessionForTheAccount(t *testing.T) {
+	clk := newClock()
+	srv, _ := newAuthedServer(t, clk)
+	h := srv.Handler()
+	first := sessionCookie(t, login(t, h, "admin", testPassword))
+	second := sessionCookie(t, login(t, h, "admin", testPassword))
+	if first.Value == second.Value {
+		t.Fatal("two logins must create distinct sessions")
+	}
+
+	rec := request(t, h, "POST", "/api/auth/logout-all", "", map[string]string{
+		"Cookie": first.String(), "Origin": "http://example.com",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("logout-all = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Revoked int `json:"revoked"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Revoked < 2 {
+		t.Fatalf("revoked = %d, want at least 2", body.Revoked)
+	}
+	for name, c := range map[string]*http.Cookie{"first": first, "second": second} {
+		if code := request(t, h, "GET", "/api/overview", "", map[string]string{"Cookie": c.String()}).Code; code != http.StatusUnauthorized {
+			t.Fatalf("%s session after logout-all = %d, want 401", name, code)
+		}
+	}
+}
+
+func TestIdleTimeoutEndsInactiveSession(t *testing.T) {
+	clk := newClock()
+	srv, _ := newAuthedServer(t, clk, func(o *Options) {
+		o.SessionTTL = 2 * time.Hour
+		o.SessionIdleTTL = 30 * time.Minute
+	})
+	h := srv.Handler()
+	cookie := sessionCookie(t, login(t, h, "admin", testPassword))
+	headers := map[string]string{"Cookie": cookie.String()}
+
+	clk.Advance(20 * time.Minute)
+	if code := request(t, h, "GET", "/api/overview", "", headers).Code; code != http.StatusOK {
+		t.Fatalf("first active request = %d, want 200", code)
+	}
+	clk.Advance(20 * time.Minute)
+	if code := request(t, h, "GET", "/api/overview", "", headers).Code; code != http.StatusOK {
+		t.Fatalf("activity did not refresh idle timeout: %d", code)
+	}
+	clk.Advance(31 * time.Minute)
+	if code := request(t, h, "GET", "/api/overview", "", headers).Code; code != http.StatusUnauthorized {
+		t.Fatalf("idle session = %d, want 401", code)
+	}
+}
+
+func TestSessionListingAndAdminRevoke(t *testing.T) {
+	clk := newClock()
+	srv, _ := newAuthedServer(t, clk)
+	h := srv.Handler()
+	if _, err := srv.auth.AddUser("dana", "another-long-password", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.auth.AddUser("victor", "another-long-password", "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	admin := signIn(t, h, "admin", testPassword)
+	dana := signIn(t, h, "dana", "another-long-password")
+	victor := signIn(t, h, "victor", "another-long-password")
+
+	var list struct {
+		Sessions []struct {
+			ID       string `json:"id"`
+			Username string `json:"username"`
+			Current  bool   `json:"current"`
+		} `json:"sessions"`
+	}
+	rec := request(t, h, "GET", "/api/auth/sessions", "", map[string]string{"Cookie": dana.Name + "=" + dana.Value})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sessions list = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Sessions) != 1 || list.Sessions[0].Username != "dana" || !list.Sessions[0].Current {
+		t.Fatalf("dana sessions = %+v", list.Sessions)
+	}
+
+	if code := withCookie(t, h, "POST", "/api/users/dana/sessions/revoke", "", dana); code != http.StatusForbidden {
+		t.Fatalf("operator admin revoke = %d, want 403", code)
+	}
+	if code := withCookie(t, h, "POST", "/api/users/dana/sessions/revoke", "", admin); code != http.StatusOK {
+		t.Fatalf("admin revoke dana sessions = %d", code)
+	}
+	if code := withCookie(t, h, "GET", "/api/auth/sessions", "", dana); code != http.StatusUnauthorized {
+		t.Fatalf("dana after admin revoke = %d, want 401", code)
+	}
+	// Viewers may end their own sessions.
+	if code := withCookie(t, h, "POST", "/api/auth/logout-all", "", victor); code != http.StatusOK {
+		t.Fatalf("viewer logout-all = %d", code)
+	}
+	if code := withCookie(t, h, "GET", "/api/auth/sessions", "", victor); code != http.StatusUnauthorized {
+		t.Fatalf("viewer after logout-all = %d, want 401", code)
 	}
 }

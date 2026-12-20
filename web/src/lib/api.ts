@@ -27,6 +27,8 @@ export interface Meta {
     agent_push: boolean;
   };
   release: { published: boolean; base_url: string };
+  derivations?: { pending: number; failed: number; last_error?: string };
+  read_model?: { ready: boolean; pending: number; last_error?: string };
 }
 
 export interface Overview {
@@ -453,6 +455,63 @@ export interface AssetDetail {
   history: RunSummary[];
 }
 
+export type TrendRange = "7d" | "30d" | "90d" | "180d" | "1y" | "all";
+
+export interface AssetTrendPoint {
+  scan_id: string;
+  report_id: string;
+  completed_at: string;
+  total: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  informational: number;
+  unknown: number;
+  kev_count: number;
+  newly_detected: number | null;
+  remediated: number | null;
+  reopened: number | null;
+  net_change: number | null;
+  scan_status: string;
+  assessment_complete: boolean;
+  tool_version?: string;
+  advisory_version?: string;
+  advisory_changed: boolean;
+  detection_changed: boolean;
+  source: string;
+  incomplete_reasons?: string[];
+}
+
+export interface AssetTrendSummary {
+  current_total: number;
+  period_start_total: number;
+  net_change: number;
+  percent_change: number | null;
+  newly_detected: number | null;
+  remediated: number | null;
+  reopened: number | null;
+  trend: "improving" | "worsening" | "unchanged" | string;
+  advisory_changed: boolean;
+  detection_changed: boolean;
+  start_scan_id?: string;
+  current_scan_id?: string;
+}
+
+export interface AssetTrendsResponse {
+  asset: string;
+  range: TrendRange | string;
+  from?: string;
+  to?: string;
+  points: AssetTrendPoint[];
+  summary: AssetTrendSummary | null;
+  available: {
+    total_snapshots: number;
+    first_scan_at?: string;
+    last_scan_at?: string;
+  };
+}
+
 export interface Coverage {
   packages_inspected: number;
   packages_matched: number;
@@ -514,6 +573,57 @@ export interface ScanDetail {
   report?: ReportDoc;
 }
 
+export interface WindowsCVEExclusion {
+  cve: string;
+  status: string;
+  reason: string;
+  fixed_build?: string;
+  kb?: string;
+  document?: string;
+  method?: string;
+}
+
+export interface WindowsDiagnostics {
+  assessed_at: string;
+  product?: string;
+  edition?: string;
+  display_version?: string;
+  architecture?: string;
+  installation_type?: string;
+  servicing_channel?: string;
+  support_status?: string;
+  support_notes?: string[];
+  major?: number;
+  minor?: number;
+  build_number?: string;
+  ubr?: number;
+  full_build?: string;
+  build_valid: boolean;
+  installed_update_count: number;
+  installed_update_sources?: Record<string, number>;
+  missing_update_count: number;
+  wua_status?: string;
+  collector_status?: Record<string, string>;
+  advisory_synced_at?: string;
+  advisory_freshness?: string;
+  advisory_documents: number;
+  advisory_oldest?: string;
+  advisory_newest?: string;
+  fixed_build_fixes: number;
+  cves_evaluated: number;
+  cves_excluded: number;
+  confirmed_vulnerable: number;
+  wua_findings: number;
+  build_findings: number;
+  duplicate_evidence: number;
+  uncertain_assessments: number;
+  excluded?: WindowsCVEExclusion[];
+  reopened: number;
+  remediated: number;
+  warnings?: string[];
+  build_confidence?: string;
+}
+
 export interface ReportDoc {
   schema_version: string;
   report_id: string;
@@ -542,6 +652,7 @@ export interface ReportDoc {
     actionable: number;
     not_affected: number;
   };
+  windows_diagnostics?: WindowsDiagnostics;
 }
 
 export type IntelSyncStatus =
@@ -694,7 +805,8 @@ export interface Settings {
   tool_version: string;
   token_required: boolean;
   password_required?: boolean;
-  auth?: { required: boolean; session_ttl: string; auth_file: string };
+  webhook_secret_set?: boolean;
+  auth?: { required: boolean; session_ttl: string; session_idle_ttl?: string; auth_file: string };
   capabilities: Record<string, boolean>;
 }
 
@@ -711,7 +823,17 @@ export interface AuthSession {
   role?: "viewer" | "operator" | "admin" | "";
   expires_at?: string;
   session_ttl?: string;
+  session_idle_ttl?: string;
   methods: { password: boolean; token: boolean };
+}
+
+export interface AuthSessionInfo {
+  id: string;
+  username?: string;
+  issued_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
 }
 
 export interface AskResponse {
@@ -730,22 +852,29 @@ export class ApiError extends Error {
   }
 }
 
-const TOKEN_KEY = "clanker-guard.token";
+// The legacy browser token key is removed on load. Admin tokens are kept in
+// memory only for the current tab, never persisted in localStorage where any
+// XSS payload could read them. Password sign-in (HttpOnly cookie) is the
+// browser path; scripts and agents use X-Guard-Token directly.
+const LEGACY_TOKEN_KEY = "clanker-guard.token";
+try {
+  globalThis.localStorage?.removeItem(LEGACY_TOKEN_KEY);
+} catch {
+  /* storage unavailable */
+}
+let memoryToken = "";
 
 export function getToken(): string {
-  try {
-    return localStorage.getItem(TOKEN_KEY) ?? "";
-  } catch {
-    return "";
-  }
+  return memoryToken;
 }
 
 export function setToken(token: string): void {
+  memoryToken = token;
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
+    // Ensure a token left by an older build never lingers in browser storage.
+    globalThis.localStorage?.removeItem(LEGACY_TOKEN_KEY);
   } catch {
-    /* storage disabled: token stays in memory for this session only */
+    /* storage unavailable */
   }
 }
 
@@ -889,9 +1018,20 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () => request<{ authenticated: boolean }>("/api/auth/logout", { method: "POST" }),
+  sessions: () =>
+    request<{ sessions: AuthSessionInfo[]; session_ttl: string; session_idle_ttl: string }>("/api/auth/sessions"),
+  logoutAll: () =>
+    request<{ authenticated: boolean; revoked: number }>("/api/auth/logout-all", { method: "POST" }),
+  revokeUserSessions: (username: string) =>
+    request<{ username: string; revoked: number }>(
+      `/api/users/${encodeURIComponent(username)}/sessions/revoke`,
+      { method: "POST" },
+    ),
   overview: () => request<Overview>("/api/overview"),
   assets: () => request<{ items: Asset[]; total: number }>("/api/assets"),
   asset: (host: string) => request<AssetDetail>(`/api/assets/${encodeURIComponent(host)}`),
+  assetTrends: (host: string, range: TrendRange = "30d") =>
+    request<AssetTrendsResponse>(`/api/assets/${encodeURIComponent(host)}/vulnerability-trends?range=${encodeURIComponent(range)}`),
   vulnerabilities: (params: {
     q?: string;
     severity?: string;
@@ -950,7 +1090,7 @@ export const api = {
   // AI providers, credentials and issue automation. Credentials are write-only from the
   // browser's point of view: the API returns a mask, never the key.
   aiSettings: () => request<AIState>("/api/settings/ai"),
-  saveAISettings: (body: Partial<Pick<AISettings, "provider" | "model" | "endpoint" | "api_version" | "allow_preview">>) =>
+  saveAISettings: (body: Partial<Pick<AISettings, "provider" | "model" | "reasoning_effort" | "endpoint" | "api_version" | "allow_preview">>) =>
     request<{ settings: AISettings; credential: AICredential }>("/api/settings/ai", {
       method: "PUT",
       body: JSON.stringify(body),
@@ -966,9 +1106,16 @@ export const api = {
     }),
   testAI: () =>
     request<{ connected: boolean; detail: string; settings: AISettings }>("/api/settings/ai/test", { method: "POST" }),
-  aiModels: (provider: string, refresh = false) =>
+  // GET is cache-only and side-effect free. Refreshing the provider catalog is an
+  // explicit admin POST.
+  aiModels: (provider: string) =>
     request<{ provider: string; models: AIModel[]; total: number; stale: boolean; source: string; warning?: string; fetched_at?: string }>(
-      `/api/settings/ai/models?provider=${encodeURIComponent(provider)}${refresh ? "&refresh=1" : ""}`,
+      `/api/settings/ai/models?provider=${encodeURIComponent(provider)}`,
+    ),
+  refreshAIModels: (provider: string) =>
+    request<{ provider: string; models: AIModel[]; total: number; stale: boolean; source: string; warning?: string; fetched_at?: string }>(
+      "/api/settings/ai/models/refresh",
+      { method: "POST", body: JSON.stringify({ provider }) },
     ),
   automation: () =>
     request<{ config: AutomationConfig; modes: AutomationMode[]; store_dir: string; gitlab_project: number }>(
@@ -1083,6 +1230,90 @@ export const api = {
     request<{ ticket: GitLabTicket }>(`/api/integrations/gitlab/tickets/${encodeURIComponent(id)}/refresh`, {
       method: "POST",
     }),
+  // Provider-neutral ticketing API (GitLab and GitHub Issues adapters).
+  ticketingProviders: () =>
+    request<{ items: TicketingProviderInfo[]; total: number }>("/api/integrations/ticketing/providers"),
+  ticketingConfig: (provider: string) =>
+    request<GitLabConfig>(`/api/integrations/ticketing/${encodeURIComponent(provider)}`),
+  saveTicketing: (provider: string, body: TicketingUpdate) =>
+    request<GitLabConfig>(`/api/integrations/ticketing/${encodeURIComponent(provider)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  testTicketing: (
+    provider: string,
+    body: { url?: string; token?: string; project_id?: number; repository?: string; allow_insecure_http?: boolean } = {},
+  ) =>
+    request<GitLabVerifyResult>(`/api/integrations/ticketing/${encodeURIComponent(provider)}/test`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ticketingProjects: (provider: string, search?: string) =>
+    request<{ items: GitLabProject[]; total: number }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/projects${qs({ search })}`,
+    ),
+  ticketingUsers: (provider: string, search?: string) =>
+    request<{ items: { id: number; username: string; name: string }[]; total: number }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/users${qs({ search })}`,
+    ),
+  ticketingPreview: (provider: string, findingId: string) =>
+    request<{
+      provider?: string;
+      title: string;
+      description: string;
+      plan: RemediationPlan;
+      labels: string[];
+      label_field: string;
+      project_id: number;
+      repository?: string;
+      target_id?: string;
+      finding_key: string;
+    }>(`/api/integrations/ticketing/${encodeURIComponent(provider)}/preview`, {
+      method: "POST",
+      body: JSON.stringify({ finding_id: findingId }),
+    }),
+  createTicketingTicket: (
+    provider: string,
+    body: {
+      finding_id: string;
+      project_id?: number;
+      repository?: string;
+      target_id?: string;
+      title?: string;
+      description?: string;
+      labels?: string[];
+      assignee_id?: number;
+      assignee?: string;
+    },
+  ) =>
+    request<{ ticket: GitLabTicket; created: boolean; reused: boolean; message: string }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  ticketingTickets: (provider: string, findingKey?: string) =>
+    request<{ items: GitLabTicket[]; total: number }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets${qs({ finding_key: findingKey })}`,
+    ),
+  refreshTicketingTicket: (provider: string, id: string) =>
+    request<{ ticket: GitLabTicket }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets/${encodeURIComponent(id)}/refresh`,
+      { method: "POST" },
+    ),
+  closeTicketingTicket: (provider: string, id: string) =>
+    request<{ ticket: GitLabTicket }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets/${encodeURIComponent(id)}/close`,
+      { method: "POST" },
+    ),
+  reopenTicketingTicket: (provider: string, id: string) =>
+    request<{ ticket: GitLabTicket }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets/${encodeURIComponent(id)}/reopen`,
+      { method: "POST" },
+    ),
+  commentTicketingTicket: (provider: string, id: string, body: string) =>
+    request<{ ok: boolean }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/tickets/${encodeURIComponent(id)}/comments`,
+      { method: "POST", body: JSON.stringify({ body }) },
+    ),
   ownershipOverview: (opts: { triage?: boolean } = {}) =>
     request<{ items: AssetOwnershipRow[]; total: number }>(`/api/ownership${qs({ triage: opts.triage })}`),
   bulkOwnership: (body: {
@@ -1134,6 +1365,7 @@ export const api = {
     offline_default?: boolean;
     release_base?: string;
     operations?: Record<string, string>;
+    clear_webhook_secret?: boolean;
   }) => request<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(body) }),
   feedback: (id: string, body: { verdict: Verdict; reason_code?: ReasonCode; reason_text?: string; analyst?: string }) =>
     request<FeedbackResponse>(`/api/vulnerabilities/${encodeURIComponent(id)}/feedback`, {
@@ -1286,13 +1518,22 @@ export interface GitLabTicket {
   finding_key: string;
   asset: string;
   vulnerability_id: string;
+  /** Provider-neutral identity; issue_iid/issue_url remain for compatibility. */
+  provider?: "gitlab" | "github" | string;
+  integration_id?: string;
+  target_id?: string;
+  external_id?: string;
+  external_number?: number;
+  external_url?: string;
+  provider_state?: string;
+  sync_error?: string;
   project_id: number;
   project_path?: string;
   issue_iid: number;
   issue_url: string;
   title: string;
   labels?: string;
-  /** "opened" | "closed" as last read from GitLab. */
+  /** "opened" | "closed" as last read from the provider. */
   state: string;
   assignee?: string;
   created_by?: string;
@@ -1330,9 +1571,11 @@ export interface GitLabVerifyResult {
 }
 
 export interface GitLabConfig {
+  provider?: string;
   enabled: boolean;
   url: string;
   project_id: number;
+  repository?: string;
   labels: string[] | null;
   assignee: string;
   timeout_seconds: number;
@@ -1346,6 +1589,29 @@ export interface GitLabConfig {
   verify_ok: boolean;
   verify_note: string;
   config_file: string;
+}
+
+export interface TicketingProviderInfo {
+  id: string;
+  name: string;
+  capabilities: Record<string, boolean>;
+  ready: boolean;
+  blocked?: string;
+}
+
+export type TicketingProviderId = "gitlab" | "github";
+
+export interface TicketingUpdate {
+  enabled?: boolean;
+  url?: string;
+  token?: string;
+  clear_token?: boolean;
+  project_id?: number;
+  repository?: string;
+  labels?: string[];
+  assignee?: string;
+  timeout_seconds?: number;
+  allow_insecure_http?: boolean;
 }
 
 export interface AssetOwnershipRow {
@@ -1483,6 +1749,8 @@ export interface AIModel {
   supports_tools?: boolean;
   supports_json?: boolean;
   pricing_hint?: string;
+  /** Present only when the provider advertises configurable reasoning levels. */
+  reasoning_effort?: { supported_levels: string[]; default_level?: string };
   status: "production" | "preview" | "retired" | "inaccessible" | string;
   details?: string;
 }
@@ -1490,6 +1758,7 @@ export interface AIModel {
 export interface AISettings {
   provider: string;
   model: string;
+  reasoning_effort?: string;
   endpoint?: string;
   api_version?: string;
   allow_preview: boolean;

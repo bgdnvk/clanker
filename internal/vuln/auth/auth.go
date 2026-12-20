@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -46,8 +47,11 @@ const (
 	MaxUsernameLength = 64
 	// MaxUsers bounds the account list; this is a dashboard, not a directory.
 	MaxUsers = 100
-	// DefaultSessionTTL is how long a browser stays signed in.
+	// DefaultSessionTTL is the absolute lifetime of a browser session.
 	DefaultSessionTTL = 30 * 24 * time.Hour
+	// DefaultSessionIdleTTL ends a session after inactivity even when its
+	// absolute lifetime has not elapsed.
+	DefaultSessionIdleTTL = 2 * time.Hour
 
 	sessionVersion = "v1"
 	fileVersion    = 2
@@ -151,17 +155,39 @@ func (u User) public() PublicUser {
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt}
 }
 
+// SessionRecord is a server-side session registry entry. The raw session id is
+// never stored: only its SHA-256 digest, so a leaked auth file cannot be used
+// to forge a cookie that resolves to a live session.
+type SessionRecord struct {
+	IDHash         string    `json:"id_hash"`
+	Username       string    `json:"username"`
+	IssuedAt       time.Time `json:"issued_at"`
+	LastSeenAt     time.Time `json:"last_seen_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	IdleTTLSeconds int64     `json:"idle_ttl_seconds,omitempty"`
+}
+
+// SessionInfo is the public view of a live session for the owning account.
+type SessionInfo struct {
+	ID         string    `json:"id"`
+	Username   string    `json:"username"`
+	IssuedAt   time.Time `json:"issued_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
 // Credentials is the on-disk document.
 //
 // Version 1 held a single Username/PasswordHash. Those fields are still read so an existing
 // deployment migrates instead of losing its login; they are never written again.
 type Credentials struct {
-	Version      int       `json:"version,omitempty"`
-	SessionKey   string    `json:"session_key"`
-	Users        []User    `json:"users,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at,omitempty"`
-	Username     string    `json:"username,omitempty"`      // v1 only
-	PasswordHash string    `json:"password_hash,omitempty"` // v1 only
+	Version      int             `json:"version,omitempty"`
+	SessionKey   string          `json:"session_key"`
+	Users        []User          `json:"users,omitempty"`
+	Sessions     []SessionRecord `json:"sessions,omitempty"`
+	UpdatedAt    time.Time       `json:"updated_at,omitempty"`
+	Username     string          `json:"username,omitempty"`      // v1 only
+	PasswordHash string          `json:"password_hash,omitempty"` // v1 only
 }
 
 // Session is a verified cookie payload.
@@ -175,9 +201,11 @@ type Session struct {
 
 // Store holds the accounts plus the signing key.
 type Store struct {
+	mu         sync.RWMutex
 	path       string
 	key        []byte
 	users      map[string]User
+	sessions   map[string]SessionRecord
 	order      []string
 	insecurePF os.FileMode
 	legacy     bool
@@ -219,7 +247,7 @@ func Load(path string) (*Store, error) {
 	if err != nil || len(key) < 32 {
 		return nil, fmt.Errorf("%s has a missing or too-short session_key", path)
 	}
-	st := &Store{path: path, key: key, users: map[string]User{}}
+	st := &Store{path: path, key: key, users: map[string]User{}, sessions: map[string]SessionRecord{}}
 	if len(doc.Users) > 0 {
 		for _, u := range doc.Users {
 			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
@@ -249,6 +277,12 @@ func Load(path string) (*Store, error) {
 		st.order = []string{strings.ToLower(u.Username)}
 		st.legacy = true
 	}
+	for _, rec := range doc.Sessions {
+		if rec.IDHash == "" || strings.TrimSpace(rec.Username) == "" {
+			continue
+		}
+		st.sessions[rec.IDHash] = rec
+	}
 	// A credential file readable by other accounts is a standing risk; the server keeps
 	// working but says so loudly rather than failing at startup.
 	if mode := info.Mode().Perm(); mode&0o077 != 0 {
@@ -257,20 +291,22 @@ func Load(path string) (*Store, error) {
 	if st.legacy {
 		// Write the migrated shape immediately: leaving it in the old form keeps a second
 		// code path alive for no reason, and the next role change would need it.
-		if err := st.persist(); err != nil {
+		if err := st.persistLocked(); err != nil {
 			return nil, fmt.Errorf("migrate %s to version %d: %w", path, fileVersion, err)
 		}
 	}
 	return st, nil
 }
 
-// persist writes the current accounts, atomically and with 0600.
-func (s *Store) persist() error {
+// persistLocked writes the current accounts and sessions atomically with
+// 0600. The caller must hold s.mu for writing.
+func (s *Store) persistLocked() error {
 	doc := Credentials{
 		Version:    fileVersion,
 		SessionKey: base64.RawURLEncoding.EncodeToString(s.key),
 		UpdatedAt:  time.Now().UTC(),
 		Users:      make([]User, 0, len(s.users)),
+		Sessions:   make([]SessionRecord, 0, len(s.sessions)),
 	}
 	for _, key := range s.order {
 		if u, ok := s.users[key]; ok {
@@ -280,6 +316,18 @@ func (s *Store) persist() error {
 	if len(doc.Users) == 0 {
 		return errors.New("refusing to write a credential file with no users")
 	}
+	for _, rec := range s.sessions {
+		doc.Sessions = append(doc.Sessions, rec)
+	}
+	sort.Slice(doc.Sessions, func(i, j int) bool {
+		if doc.Sessions[i].Username != doc.Sessions[j].Username {
+			return doc.Sessions[i].Username < doc.Sessions[j].Username
+		}
+		if !doc.Sessions[i].IssuedAt.Equal(doc.Sessions[j].IssuedAt) {
+			return doc.Sessions[i].IssuedAt.Before(doc.Sessions[j].IssuedAt)
+		}
+		return doc.Sessions[i].IDHash < doc.Sessions[j].IDHash
+	})
 	encoded, err := json.MarshalIndent(doc, "", "  ") // #nosec G117 -- credential document is deliberately written to a 0600 auth file; never returned by the API
 	if err != nil {
 		return err
@@ -293,6 +341,8 @@ func (s *Store) Path() string { return s.path }
 
 // Username is the first account name, for callers that still assume one user.
 func (s *Store) Username() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for _, key := range s.order {
 		if u, ok := s.users[key]; ok {
 			return u.Username
@@ -303,6 +353,8 @@ func (s *Store) Username() string {
 
 // UpdatedAt is when any account last changed.
 func (s *Store) UpdatedAt() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var newest time.Time
 	for _, u := range s.users {
 		if u.UpdatedAt.After(newest) {
@@ -318,6 +370,8 @@ func (s *Store) InsecurePerms() (os.FileMode, bool) { return s.insecurePF, s.ins
 
 // Users lists accounts in creation order, without password hashes.
 func (s *Store) Users() []PublicUser {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	out := make([]PublicUser, 0, len(s.users))
 	for _, key := range s.order {
 		if u, ok := s.users[key]; ok {
@@ -348,6 +402,8 @@ func roleRank(r Role) int {
 // role and the session epoch. A disabled account is refused, and a wrong username costs the
 // same bcrypt work as a wrong password.
 func (s *Store) Verify(username, password string) (User, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	u, ok := s.users[strings.ToLower(strings.TrimSpace(username))]
 	if !ok {
 		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
@@ -369,6 +425,8 @@ func (s *Store) Verify(username, password string) (User, bool) {
 // Role returns the account's current role, or "" when the account is gone or disabled.
 // Reading it per request is what makes a demotion immediate.
 func (s *Store) Role(username string) Role {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	u, ok := s.users[strings.ToLower(strings.TrimSpace(username))]
 	if !ok || u.Disabled {
 		return ""
@@ -378,6 +436,8 @@ func (s *Store) Role(username string) Role {
 
 // Epoch returns the account's session epoch, which invalidates old cookies when it changes.
 func (s *Store) Epoch(username string) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	u, ok := s.users[strings.ToLower(strings.TrimSpace(username))]
 	if !ok {
 		return -1
@@ -387,6 +447,8 @@ func (s *Store) Epoch(username string) int {
 
 // AddUser creates an account.
 func (s *Store) AddUser(username, password string, role Role) (PublicUser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	username = strings.TrimSpace(username)
 	if err := ValidateCredentials(username, password); err != nil {
 		return PublicUser{}, err
@@ -409,7 +471,7 @@ func (s *Store) AddUser(username, password string, role Role) (PublicUser, error
 	u := User{Username: username, PasswordHash: string(hash), Role: role, CreatedAt: now, UpdatedAt: now}
 	s.users[key] = u
 	s.order = append(s.order, key)
-	if err := s.persist(); err != nil {
+	if err := s.persistLocked(); err != nil {
 		delete(s.users, key)
 		s.order = s.order[:len(s.order)-1]
 		return PublicUser{}, err
@@ -419,6 +481,8 @@ func (s *Store) AddUser(username, password string, role Role) (PublicUser, error
 
 // SetPassword changes one account's password and invalidates that account's sessions only.
 func (s *Store) SetPassword(username, password string) (PublicUser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	key := strings.ToLower(strings.TrimSpace(username))
 	u, ok := s.users[key]
 	if !ok {
@@ -436,8 +500,10 @@ func (s *Store) SetPassword(username, password string) (PublicUser, error) {
 	u.SessionEpoch++
 	u.UpdatedAt = time.Now().UTC()
 	s.users[key] = u
-	if err := s.persist(); err != nil {
+	removed := s.removeSessionsForUserLocked(key)
+	if err := s.persistLocked(); err != nil {
 		s.users[key] = prev
+		s.restoreSessionsLocked(removed)
 		return PublicUser{}, err
 	}
 	return u.public(), nil
@@ -446,6 +512,8 @@ func (s *Store) SetPassword(username, password string) (PublicUser, error) {
 // SetRole changes an account's role. The last active admin cannot be demoted: that is the
 // difference between a permission change and locking the organisation out of its own tool.
 func (s *Store) SetRole(username string, role Role) (PublicUser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	key := strings.ToLower(strings.TrimSpace(username))
 	u, ok := s.users[key]
 	if !ok {
@@ -460,7 +528,7 @@ func (s *Store) SetRole(username string, role Role) (PublicUser, error) {
 	u.Role = role
 	u.UpdatedAt = time.Now().UTC()
 	s.users[key] = u
-	if err := s.persist(); err != nil {
+	if err := s.persistLocked(); err != nil {
 		return PublicUser{}, err
 	}
 	return u.public(), nil
@@ -469,6 +537,8 @@ func (s *Store) SetRole(username string, role Role) (PublicUser, error) {
 // SetDisabled disables or re-enables an account. Disabling bumps the session epoch, so the
 // account's existing cookies stop working at once.
 func (s *Store) SetDisabled(username string, disabled bool) (PublicUser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	key := strings.ToLower(strings.TrimSpace(username))
 	u, ok := s.users[key]
 	if !ok {
@@ -477,13 +547,18 @@ func (s *Store) SetDisabled(username string, disabled bool) (PublicUser, error) 
 	if disabled && u.Role == RoleAdmin && s.activeAdmins() <= 1 {
 		return PublicUser{}, ErrLastAdmin
 	}
+	prev := u
 	u.Disabled = disabled
+	var removed []SessionRecord
 	if disabled {
 		u.SessionEpoch++
+		removed = s.removeSessionsForUserLocked(key)
 	}
 	u.UpdatedAt = time.Now().UTC()
 	s.users[key] = u
-	if err := s.persist(); err != nil {
+	if err := s.persistLocked(); err != nil {
+		s.users[key] = prev
+		s.restoreSessionsLocked(removed)
 		return PublicUser{}, err
 	}
 	return u.public(), nil
@@ -491,6 +566,8 @@ func (s *Store) SetDisabled(username string, disabled bool) (PublicUser, error) 
 
 // DeleteUser removes an account, refusing when it would leave no administrator.
 func (s *Store) DeleteUser(username string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	key := strings.ToLower(strings.TrimSpace(username))
 	u, ok := s.users[key]
 	if !ok {
@@ -507,12 +584,31 @@ func (s *Store) DeleteUser(username string) error {
 		}
 	}
 	s.order = trimmed
-	if err := s.persist(); err != nil {
+	removed := s.removeSessionsForUserLocked(key)
+	if err := s.persistLocked(); err != nil {
 		s.users[key] = u
 		s.order = append(s.order, key)
+		s.restoreSessionsLocked(removed)
 		return err
 	}
 	return nil
+}
+
+func (s *Store) removeSessionsForUserLocked(usernameKey string) []SessionRecord {
+	var removed []SessionRecord
+	for id, rec := range s.sessions {
+		if strings.EqualFold(rec.Username, usernameKey) {
+			removed = append(removed, rec)
+			delete(s.sessions, id)
+		}
+	}
+	return removed
+}
+
+func (s *Store) restoreSessionsLocked(records []SessionRecord) {
+	for _, rec := range records {
+		s.sessions[rec.IDHash] = rec
+	}
 }
 
 func (s *Store) activeAdmins() int {
@@ -602,9 +698,10 @@ func Write(path, username, password string) (*Store, error) {
 			Username: username, PasswordHash: string(hash), Role: RoleAdmin,
 			CreatedAt: now, UpdatedAt: now,
 		}},
-		order: []string{strings.ToLower(username)},
+		sessions: map[string]SessionRecord{},
+		order:    []string{strings.ToLower(username)},
 	}
-	if err := st.persist(); err != nil {
+	if err := st.persistLocked(); err != nil {
 		return nil, err
 	}
 	return st, nil
@@ -618,11 +715,26 @@ type sessionPayload struct {
 	Epo int    `json:"epo,omitempty"`
 }
 
-// SignSessionFor returns a cookie value for one account and its expiry.
+// SignSessionFor returns a cookie value for one account and its expiry. It is
+// kept for callers/tests that do not configure a separate idle timeout.
 func (s *Store) SignSessionFor(username string, now time.Time, ttl time.Duration) (string, time.Time, error) {
+	return s.SignSessionTTL(username, now, ttl, ttl)
+}
+
+// SignSessionTTL signs a cookie and records the session server-side with both
+// an absolute lifetime and an inactivity timeout.
+func (s *Store) SignSessionTTL(username string, now time.Time, ttl, idleTTL time.Duration) (string, time.Time, error) {
 	if ttl <= 0 {
 		ttl = DefaultSessionTTL
 	}
+	if idleTTL <= 0 {
+		idleTTL = ttl
+	}
+	if idleTTL > ttl {
+		idleTTL = ttl
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	u, ok := s.users[strings.ToLower(strings.TrimSpace(username))]
 	if !ok {
 		return "", time.Time{}, ErrUserMissing
@@ -631,15 +743,33 @@ func (s *Store) SignSessionFor(username string, now time.Time, ttl time.Duration
 	if _, err := rand.Read(sid); err != nil {
 		return "", time.Time{}, fmt.Errorf("generate session id: %w", err)
 	}
+	sidText := base64.RawURLEncoding.EncodeToString(sid)
 	expires := now.Add(ttl).UTC()
 	payload, err := json.Marshal(sessionPayload{
 		Sub: u.Username,
-		SID: base64.RawURLEncoding.EncodeToString(sid),
+		SID: sidText,
 		Iat: now.UTC().Unix(),
 		Exp: expires.Unix(),
 		Epo: u.SessionEpoch,
 	})
 	if err != nil {
+		return "", time.Time{}, err
+	}
+	record := SessionRecord{
+		IDHash:         hashSessionID(sidText),
+		Username:       u.Username,
+		IssuedAt:       now.UTC(),
+		LastSeenAt:     now.UTC(),
+		ExpiresAt:      expires,
+		IdleTTLSeconds: int64(idleTTL / time.Second),
+	}
+	if record.IdleTTLSeconds <= 0 {
+		record.IdleTTLSeconds = 1
+	}
+	s.pruneSessionsLocked(now)
+	s.sessions[record.IDHash] = record
+	if err := s.persistLocked(); err != nil {
+		delete(s.sessions, record.IDHash)
 		return "", time.Time{}, err
 	}
 	body := base64.RawURLEncoding.EncodeToString(payload)
@@ -652,46 +782,188 @@ func (s *Store) SignSession(now time.Time, ttl time.Duration) (string, time.Time
 	return s.SignSessionFor(s.Username(), now, ttl)
 }
 
-// Session verifies a cookie value and returns its payload.
-func (s *Store) Session(value string, now time.Time) (Session, error) {
+func hashSessionID(sid string) string {
+	sum := sha256.Sum256([]byte(sid))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func sessionFingerprint(idHash string) string {
+	if len(idHash) > 16 {
+		return idHash[:16]
+	}
+	return idHash
+}
+
+func (s *Store) sessionIdle(rec SessionRecord) time.Duration {
+	idle := time.Duration(rec.IdleTTLSeconds) * time.Second
+	if idle <= 0 {
+		idle = rec.ExpiresAt.Sub(rec.IssuedAt)
+	}
+	if idle <= 0 {
+		idle = DefaultSessionIdleTTL
+	}
+	return idle
+}
+
+func (s *Store) pruneSessionsLocked(now time.Time) {
+	for id, rec := range s.sessions {
+		if !now.Before(rec.ExpiresAt) {
+			delete(s.sessions, id)
+			continue
+		}
+		last := rec.LastSeenAt
+		if last.IsZero() {
+			last = rec.IssuedAt
+		}
+		if !last.IsZero() && now.After(last.Add(s.sessionIdle(rec))) {
+			delete(s.sessions, id)
+		}
+	}
+}
+
+func (s *Store) parseSessionPayload(value string) (sessionPayload, error) {
 	parts := strings.Split(value, ".")
 	if len(parts) != 3 || parts[0] != sessionVersion {
-		return Session{}, ErrInvalidSession
+		return sessionPayload{}, ErrInvalidSession
 	}
 	body := parts[1]
 	got, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return Session{}, ErrInvalidSession
+		return sessionPayload{}, ErrInvalidSession
 	}
 	// The signature is checked before the payload is parsed: unsigned input is
 	// never deserialised.
 	if !hmac.Equal(got, s.mac(body)) {
-		return Session{}, ErrInvalidSession
+		return sessionPayload{}, ErrInvalidSession
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(body)
 	if err != nil {
-		return Session{}, ErrInvalidSession
+		return sessionPayload{}, ErrInvalidSession
 	}
 	var p sessionPayload
 	if err := json.Unmarshal(raw, &p); err != nil {
+		return sessionPayload{}, ErrInvalidSession
+	}
+	if p.Sub == "" || p.SID == "" || p.Exp <= 0 {
+		return sessionPayload{}, ErrInvalidSession
+	}
+	return p, nil
+}
+
+// Session verifies a cookie value, requires a live server-side session record,
+// and enforces both absolute and idle expiry. Every request refreshes the
+// record's last-seen time.
+func (s *Store) Session(value string, now time.Time) (Session, error) {
+	p, err := s.parseSessionPayload(value)
+	if err != nil {
+		return Session{}, err
+	}
+	if p.Exp <= now.UTC().Unix() {
 		return Session{}, ErrInvalidSession
 	}
-	if p.Sub == "" || p.Exp <= now.UTC().Unix() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idHash := hashSessionID(p.SID)
+	rec, ok := s.sessions[idHash]
+	if !ok {
+		return Session{}, ErrInvalidSession
+	}
+	if !now.Before(rec.ExpiresAt) {
+		delete(s.sessions, idHash)
+		_ = s.persistLocked()
+		return Session{}, ErrInvalidSession
+	}
+	last := rec.LastSeenAt
+	if last.IsZero() {
+		last = rec.IssuedAt
+	}
+	if last.IsZero() || now.After(last.Add(s.sessionIdle(rec))) {
+		delete(s.sessions, idHash)
+		_ = s.persistLocked()
 		return Session{}, ErrInvalidSession
 	}
 	// A disabled account, a deleted account or a changed password ends the session here:
 	// the epoch is compared against the account's current value, not the one in the cookie.
-	u, ok := s.users[strings.ToLower(p.Sub)]
-	if !ok || u.Disabled || u.SessionEpoch != p.Epo {
+	u, ok := s.users[strings.ToLower(rec.Username)]
+	if !ok || u.Disabled || u.SessionEpoch != p.Epo || !strings.EqualFold(u.Username, p.Sub) {
+		delete(s.sessions, idHash)
+		_ = s.persistLocked()
 		return Session{}, ErrInvalidSession
 	}
+	rec.LastSeenAt = now.UTC()
+	s.sessions[idHash] = rec
+	_ = s.persistLocked()
 	return Session{
 		Username:  u.Username,
-		SessionID: p.SID,
-		IssuedAt:  time.Unix(p.Iat, 0).UTC(),
-		ExpiresAt: time.Unix(p.Exp, 0).UTC(),
+		SessionID: sessionFingerprint(idHash),
+		IssuedAt:  rec.IssuedAt.UTC(),
+		ExpiresAt: rec.ExpiresAt.UTC(),
 		Role:      u.Role,
 	}, nil
+}
+
+// RevokeSession removes one server-side session record by its cookie value.
+// Invalid or already-revoked cookies are a no-op.
+func (s *Store) RevokeSession(value string, now time.Time) (bool, error) {
+	p, err := s.parseSessionPayload(value)
+	if err != nil {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idHash := hashSessionID(p.SID)
+	if _, ok := s.sessions[idHash]; !ok {
+		return false, nil
+	}
+	delete(s.sessions, idHash)
+	if err := s.persistLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// RevokeAllSessions removes every live session for an account and returns the
+// number of revoked sessions.
+func (s *Store) RevokeAllSessions(username string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := s.removeSessionsForUserLocked(strings.TrimSpace(username))
+	if len(removed) == 0 {
+		return 0, nil
+	}
+	if err := s.persistLocked(); err != nil {
+		s.restoreSessionsLocked(removed)
+		return 0, err
+	}
+	return len(removed), nil
+}
+
+// SessionsFor lists active sessions for one account. If username is empty it
+// lists active sessions for every account (used by administrators).
+func (s *Store) SessionsFor(username string, now time.Time) []SessionInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneSessionsLocked(now)
+	var out []SessionInfo
+	for id, rec := range s.sessions {
+		if username != "" && !strings.EqualFold(rec.Username, strings.TrimSpace(username)) {
+			continue
+		}
+		out = append(out, SessionInfo{
+			ID:         sessionFingerprint(id),
+			Username:   rec.Username,
+			IssuedAt:   rec.IssuedAt.UTC(),
+			LastSeenAt: rec.LastSeenAt.UTC(),
+			ExpiresAt:  rec.ExpiresAt.UTC(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LastSeenAt.Equal(out[j].LastSeenAt) {
+			return out[i].LastSeenAt.After(out[j].LastSeenAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 func (s *Store) mac(body string) []byte {

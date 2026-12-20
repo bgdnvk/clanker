@@ -24,6 +24,9 @@ interface ReportFinding {
   cisa_kev: boolean;
   epss?: { score: number } | null;
   fixed_version?: string;
+  required_build?: string;
+  detected_os?: string;
+  detection_method?: string;
   risk_score: number;
   source: string;
 }
@@ -55,6 +58,8 @@ export default function ReportView({ id }: { id: string }) {
 
   const findings = ((data.findings ?? []) as unknown as ReportFinding[]).filter((f) => f.affected !== "not_affected");
   const summary = data.summary;
+  const windows = data.windows_diagnostics;
+  const excludedWindows = windows?.excluded ?? [];
 
   return (
     <div className="space-y-4">
@@ -150,6 +155,97 @@ export default function ReportView({ id }: { id: string }) {
         </CardBody>
       </Card>
 
+      {windows ? (
+        <Card>
+          <CardHeader
+            title="Windows scan diagnostics"
+            description="How the installed OS build, update inventory, Windows Update Agent and Microsoft advisories were correlated"
+          />
+          <CardBody className="space-y-4 text-sm">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="space-y-2">
+                <Row label="Detected OS" value={[windows.product, windows.display_version, windows.edition].filter(Boolean).join(" ") || "unknown"} />
+                <Row label="Architecture" value={windows.architecture || "unknown"} />
+                <Row label="Full build" value={windows.full_build || "unknown"} />
+                <Row label="Build / UBR" value={`${windows.build_number || "?"} / ${windows.ubr ?? "?"}`} />
+                <Row label="Support lifecycle" value={windows.support_status || "unknown"} />
+              </div>
+              <div className="space-y-2">
+                <Row label="Installed updates" value={String(windows.installed_update_count)} />
+                <Row label="Missing updates" value={String(windows.missing_update_count)} />
+                <Row label="WUA query status" value={windows.wua_status || "not reported"} />
+                <Row label="Advisory freshness" value={windows.advisory_freshness || "unknown"} />
+                <Row label="Advisory window" value={windows.advisory_oldest && windows.advisory_newest ? `${windows.advisory_oldest} → ${windows.advisory_newest} (${windows.advisory_documents})` : `${windows.advisory_documents} documents`} />
+                <Row label="Fixed-build fixes" value={String(windows.fixed_build_fixes)} />
+              </div>
+              <div className="space-y-2">
+                <Row label="CVEs evaluated" value={String(windows.cves_evaluated)} />
+                <Row label="CVEs excluded" value={String(windows.cves_excluded)} />
+                <Row label="Confirmed vulnerable" value={String(windows.confirmed_vulnerable)} />
+                <Row label="Build-confirmed findings" value={String(windows.build_findings)} />
+                <Row label="WUA-confirmed findings" value={String(windows.wua_findings)} />
+                <Row label="Multi-source duplicates merged" value={String(windows.duplicate_evidence)} />
+                <Row label="Uncertain assessments" value={String(windows.uncertain_assessments)} />
+              </div>
+              <div className="space-y-2">
+                <Row label="Reopened findings" value={String(windows.reopened)} />
+                <Row label="Remediated findings" value={String(windows.remediated)} />
+                <Row label="Build detection confidence" value={windows.build_confidence || "unavailable"} />
+                {windows.installation_type ? <Row label="Installation type" value={windows.installation_type} /> : null}
+                {windows.servicing_channel ? <Row label="Servicing channel" value={windows.servicing_channel} /> : null}
+                {windows.advisory_synced_at ? <Row label="Advisories synced" value={formatDate(windows.advisory_synced_at)} /> : null}
+              </div>
+            </div>
+            {(windows.warnings ?? []).length > 0 ? (
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted">Detection limitations</p>
+                <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted">
+                  {(windows.warnings ?? []).map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {(windows.support_notes ?? []).length > 0 ? (
+              <p className="text-xs text-muted">{windows.support_notes?.join(" · ")}</p>
+            ) : null}
+            {excludedWindows.length > 0 ? (
+              <details className="rounded-md border border-border p-3">
+                <summary className="cursor-pointer text-sm font-medium">
+                  Excluded CVEs ({excludedWindows.length}) — why they were not reported as vulnerable
+                </summary>
+                <div className="mt-3 max-h-96 overflow-auto">
+                  <Table>
+                    <thead>
+                      <tr>
+                        <Th>CVE</Th>
+                        <Th>Status</Th>
+                        <Th>Reason</Th>
+                        <Th>Fixed build</Th>
+                        <Th>KB</Th>
+                        <Th>Method</Th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {excludedWindows.map((ex, idx) => (
+                        <Tr key={`${ex.cve}-${ex.method ?? ""}-${ex.status}-${idx}`}>
+                          <Td className="mono text-xs">{ex.cve}</Td>
+                          <Td className="text-xs">{ex.status}</Td>
+                          <Td className="text-xs">{ex.reason}</Td>
+                          <Td className="mono text-xs">{ex.fixed_build || "—"}</Td>
+                          <Td className="mono text-xs">{ex.kb || "—"}</Td>
+                          <Td className="text-xs">{ex.method || "—"}</Td>
+                        </Tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                </div>
+              </details>
+            ) : null}
+          </CardBody>
+        </Card>
+      ) : null}
+
       {data.metadata.complete === false ? (
         <Banner tone="warn" title="Assessment incomplete">
           <p className="text-sm">
@@ -215,6 +311,12 @@ export default function ReportView({ id }: { id: string }) {
                     <Td>
                       {f.product}
                       <div className="mono text-xs text-muted">{f.installed_version}</div>
+                      {f.detection_method || f.required_build ? (
+                        <div className="text-xs text-muted">
+                          {f.detection_method ?? ""}
+                          {f.required_build ? ` · required build ${f.required_build}` : ""}
+                        </div>
+                      ) : null}
                     </Td>
                     <Td>
                       <SeverityBadge severity={f.severity} />

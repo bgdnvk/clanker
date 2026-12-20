@@ -23,6 +23,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/inventory"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/msrc"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	"github.com/bgdnvk/clanker/internal/vuln/sbom"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
@@ -337,7 +338,7 @@ func newVulnFeedsCmd() *cobra.Command {
 				return err
 			}
 			if withMSRC {
-				if err := scan.SyncMSRC(ctx, common.path(), 6, os.Stdout); err != nil {
+				if err := scan.SyncMSRC(ctx, common.path(), msrc.DefaultMonths, os.Stdout); err != nil {
 					return fmt.Errorf("msrc: %w", err)
 				}
 			}
@@ -584,6 +585,7 @@ func newVulnServeCmd() *cobra.Command {
 		releaseBase    string
 		authFile       string
 		gitlabFile     string
+		githubFile     string
 		retentionDays  int
 		backupDir      string
 		sessionTTL     time.Duration
@@ -633,6 +635,7 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 				ReleaseBase:           releaseBase,
 				AuthPath:              authFile,
 				GitLabPath:            gitlabFile,
+				GitHubPath:            githubFile,
 				RetentionDays:         retentionDays,
 				BackupDir:             backupDir,
 				SessionTTL:            sessionTTL,
@@ -675,17 +678,19 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 	cmd.Flags().StringVar(&webDir, "web-dir", "web/dist", "directory containing the built web UI")
 	cmd.Flags().StringVar(&releaseBase, "release-base", "", "published agent artifact base URL (or CLANKER_GUARD_RELEASE_BASE)")
 	cmd.Flags().StringVar(&authFile, "auth-file", auth.DefaultPath(), "password credential file (empty disables password sign-in)")
-	cmd.Flags().IntVar(&retentionDays, "retention-days", envInt("CLANKER_GUARD_RETENTION_DAYS", 0),
-		"delete stored assessments older than this many days (0 keeps everything; work items keep their evidence)")
+	cmd.Flags().IntVar(&retentionDays, "retention-days", envInt("CLANKER_GUARD_RETENTION_DAYS", api.DefaultRetentionDays),
+		"delete stored assessments older than this many days (default 365; -1 keeps everything; trend snapshots and work items keep their evidence)")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", os.Getenv("CLANKER_GUARD_BACKUP_DIR"),
 		"directory for POST /api/maintenance/backup snapshots (empty disables the endpoint)")
 	cmd.Flags().StringVar(&gitlabFile, "gitlab-config", ticketing.DefaultConfigPath(),
 		"GitLab integration file (0600; holds the access token) or CLANKER_GUARD_GITLAB_FILE")
+	cmd.Flags().StringVar(&githubFile, "github-config", ticketing.DefaultGitHubConfigPath(),
+		"GitHub integration file (0600; holds the access token) or CLANKER_GUARD_GITHUB_FILE")
 	cmd.Flags().DurationVar(&sessionTTL, "session-ttl", auth.DefaultSessionTTL, "how long a browser sign-in stays valid")
 	cmd.Flags().StringVar(&agentVersion, "agent-version", os.Getenv("CLANKER_GUARD_AGENT_VERSION"),
 		"agent release version advertised in install commands (default: the tag in --release-base, else this build's version)")
 	cmd.Flags().StringVar(&trustedProxies, "trusted-proxies", os.Getenv("CLANKER_GUARD_TRUSTED_PROXIES"),
-		"comma-separated proxy IPs/CIDRs whose X-Forwarded-For is trusted (needed behind a TLS-terminating proxy so rate limits and logs see real client addresses)")
+		"comma-separated proxy IPs/CIDRs whose X-Forwarded-For/Proto headers are trusted (required behind a TLS-terminating proxy for real client IPs, Secure cookies, HSTS and HTTPS install URLs)")
 	common.register(cmd)
 	return cmd
 }

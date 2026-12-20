@@ -84,6 +84,45 @@ describe("New scan workflow", () => {
     expect(body.fail_on).toBe("high");
   });
 
+  it("uses saved offline, fail_on and fail_on_kev defaults from Settings", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/settings") {
+        return new Response(
+          JSON.stringify({
+            policy: { fail_on: "medium", fail_on_kev: true },
+            offline_default: true,
+            release_base: "",
+            cache_path: "/data/intel.db",
+            tool_version: "test",
+            token_required: false,
+            capabilities: {},
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/scans" && init?.method === "POST") {
+        return new Response(JSON.stringify(runningJob), { status: 202 });
+      }
+      return new Response(JSON.stringify({ job: completedJob, report_available: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<NewScan />);
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === "/api/settings")).toBe(true));
+    await userEvent.click(screen.getByRole("button", { name: /^Continue$/ }));
+    await waitFor(() => expect(screen.getByLabelText(/Use cached intelligence only/)).toBeChecked());
+    await userEvent.click(await screen.findByRole("button", { name: /^Continue$/ }));
+    expect(await screen.findByText(/Fail on medium/)).toBeInTheDocument();
+    expect(screen.getByText(/Fail on known exploited/)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: /Start Scan/i }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    const body = JSON.parse(String(post?.[1]?.body));
+    expect(body.offline).toBe(true);
+    expect(body.fail_on).toBe("medium");
+    expect(body.fail_on_kev).toBe(true);
+  });
+
   it("shows a cancel action while the scan runs", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

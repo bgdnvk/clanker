@@ -112,11 +112,12 @@ func (s *Server) handleAISettingsGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAISettingsPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Provider     *string `json:"provider"`
-		Model        *string `json:"model"`
-		Endpoint     *string `json:"endpoint"`
-		APIVersion   *string `json:"api_version"`
-		AllowPreview *bool   `json:"allow_preview"`
+		Provider        *string `json:"provider"`
+		Model           *string `json:"model"`
+		Endpoint        *string `json:"endpoint"`
+		APIVersion      *string `json:"api_version"`
+		AllowPreview    *bool   `json:"allow_preview"`
+		ReasoningEffort *string `json:"reasoning_effort"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
@@ -133,17 +134,44 @@ func (s *Server) handleAISettingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	changed := false
+	providerChanged := false
+	modelChanged := false
 	if body.Provider != nil {
-		settings.Provider = *body.Provider
+		newProvider := strings.ToLower(strings.TrimSpace(*body.Provider))
+		providerChanged = settings.Provider != newProvider
+		settings.Provider = newProvider
 		changed = true
 	}
 	if body.Model != nil {
+		modelChanged = settings.Model != strings.TrimSpace(*body.Model)
 		settings.Model = *body.Model
 		changed = true
 	}
-	if body.Endpoint != nil {
-		settings.Endpoint = *body.Endpoint
+	if body.ReasoningEffort != nil {
+		settings.ReasoningEffort = strings.ToLower(strings.TrimSpace(*body.ReasoningEffort))
 		changed = true
+	}
+	if body.Endpoint != nil {
+		ep := strings.TrimRight(strings.TrimSpace(*body.Endpoint), "/")
+		if settings.Endpoints == nil {
+			settings.Endpoints = map[string]string{}
+		}
+		if settings.Provider == "" {
+			settings.Endpoint = ep
+		} else if ep == "" {
+			delete(settings.Endpoints, settings.Provider)
+			settings.Endpoint = ""
+		} else {
+			settings.Endpoints[settings.Provider] = ep
+			settings.Endpoint = ep
+		}
+		changed = true
+	} else if providerChanged {
+		// Never carry one provider's endpoint URL over to another provider.
+		settings.Endpoint = ""
+		if settings.Endpoints != nil {
+			settings.Endpoint = settings.Endpoints[settings.Provider]
+		}
 	}
 	if body.APIVersion != nil {
 		settings.APIVersion = *body.APIVersion
@@ -152,6 +180,20 @@ func (s *Server) handleAISettingsPut(w http.ResponseWriter, r *http.Request) {
 	if body.AllowPreview != nil {
 		settings.AllowPreview = *body.AllowPreview
 		changed = true
+	}
+	// Changing provider/model invalidates a reasoning level that belonged to the
+	// previous model. When the caller did not send a level explicitly, reset to
+	// the new model's advertised default (or clear it when the model has none).
+	if (providerChanged || modelChanged) && body.ReasoningEffort == nil {
+		settings.ReasoningEffort = ""
+		if cat, ok, err := store.LoadCatalog(strings.ToLower(strings.TrimSpace(settings.Provider))); err == nil && ok {
+			if m, found := aihub.Find(cat.Models, settings.Model); found && m.ReasoningEffort != nil {
+				def := aihub.NormalizeReasoningEffort(m.ReasoningEffort.DefaultLevel)
+				if m.SupportsReasoningEffort(def) {
+					settings.ReasoningEffort = def
+				}
+			}
+		}
 	}
 	if changed {
 		// A configuration change invalidates a previous "connected" badge.
@@ -287,10 +329,56 @@ func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "no_provider", "choose a provider first")
 		return
 	}
-	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
-
+	// GET is deliberately side-effect free: it serves only the cached
+	// catalog. Any query-string refresh flag is ignored so a viewer (or a
+	// crafted link) cannot trigger an outbound provider request.
 	manager := aihub.NewManager(store)
-	result, err := manager.Models(r.Context(), provider, refresh)
+	result, err := manager.CachedModels(provider)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "model_discovery_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider":   result.Provider,
+		"models":     aihub.Visible(result.Models, settings.AllowPreview),
+		"total":      len(result.Models),
+		"stale":      result.Stale,
+		"source":     result.Source,
+		"warning":    result.Warning,
+		"fetched_at": result.FetchedAt,
+	})
+}
+
+// handleAIModelsRefresh explicitly refreshes a provider's model catalog. It is
+// a POST under /api/settings/, so the central permission table requires admin.
+func (s *Server) handleAIModelsRefresh(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Provider string `json:"provider"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
+	store, err := s.aiStore()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "ai_store_error", err.Error())
+		return
+	}
+	settings, err := store.LoadSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "ai_settings_error", err.Error())
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(body.Provider))
+	if provider == "" {
+		provider = settings.Provider
+	}
+	if provider == "" {
+		writeError(w, http.StatusBadRequest, "no_provider", "choose a provider first")
+		return
+	}
+	manager := aihub.NewManager(store)
+	result, err := manager.Models(r.Context(), provider, true)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "model_discovery_failed", err.Error())
 		return

@@ -60,6 +60,28 @@ export default function NewScan() {
   const [queued, setQueued] = useState<EndpointBatch | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [defaultsLoaded, setDefaultsLoaded] = useState(false);
+
+  // New scans start from the saved Settings policy instead of hard-coded
+  // defaults. If settings cannot be read, the safe built-in defaults stay.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .settings()
+      .then((s) => {
+        if (cancelled) return;
+        setOffline(Boolean(s.offline_default));
+        setFailOn(s.policy?.fail_on ?? "high");
+        setFailOnKev(Boolean(s.policy?.fail_on_kev));
+        setDefaultsLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setDefaultsLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Poll the job while it runs. No fake percentages: values come from the server.
   useEffect(() => {
@@ -515,6 +537,11 @@ export default function NewScan() {
             <Row label="Failure threshold" value={failOn ? `Fail on ${failOn}` : "Never fail (report only)"} />
             <Row label="KEV policy" value={failOnKev ? "Fail on known exploited" : "Report only"} />
             <Row label="Not-affected records" value={includeNotAffected ? "Included" : "Hidden"} />
+            {defaultsLoaded ? (
+              <p className="text-xs text-muted">
+                Initial values came from the saved Settings policy; changes on the Configure step apply to this scan only.
+              </p>
+            ) : null}
             {error ? <ErrorState message={error} /> : null}
             {!canStart ? (
               <p className="text-xs text-high">

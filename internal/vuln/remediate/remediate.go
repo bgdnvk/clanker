@@ -390,10 +390,76 @@ func FindingKey(asset string, f model.Finding) string {
 	return model.FindingStableID(host, f)
 }
 
+// IsWindowsOSFinding reports whether a finding is a Windows OS servicing finding
+// (detected from build or WUA evidence) rather than a desktop application.
+func IsWindowsOSFinding(f model.Finding) bool {
+	if !strings.EqualFold(strings.TrimSpace(f.Ecosystem), "Windows") {
+		return false
+	}
+	for _, ev := range f.Evidence {
+		switch strings.ToLower(strings.TrimSpace(ev.Kind)) {
+		case "windows_build", "windows_update":
+			return true
+		}
+	}
+	return false
+}
+
+// SameLogicalFinding reports whether a stored remediation item represents this
+// finding even when the finding key changed (legacy Windows items keyed by build
+// before identity stabilisation).
+func SameLogicalFinding(item Item, asset string, f model.Finding) bool {
+	if FindingKey(asset, f) == item.FindingKey {
+		return true
+	}
+	if !IsWindowsOSFinding(f) {
+		return false
+	}
+	host := strings.TrimSpace(asset)
+	if host == "" {
+		host = strings.TrimSpace(f.Asset)
+	}
+	return strings.EqualFold(strings.TrimSpace(item.Asset), host) &&
+		strings.EqualFold(strings.TrimSpace(item.VulnerabilityID), strings.TrimSpace(f.VulnerabilityID)) &&
+		strings.EqualFold(strings.TrimSpace(item.Product), strings.TrimSpace(f.Product)) &&
+		strings.EqualFold(strings.TrimSpace(item.Ecosystem), strings.TrimSpace(f.Ecosystem))
+}
+
 // ItemID is the deterministic idempotency key for an item.
 func ItemID(findingKey string) string {
 	sum := sha256.Sum256([]byte(findingKey))
 	return "REM-" + hex.EncodeToString(sum[:8])
+}
+
+// FindingAsset returns the explicit remediation asset principal for a finding
+// in a report.
+//
+//   - Endpoint/local reports belong to report.metadata.host; a finding naming a
+//     different asset is a cross-host mismatch and must be rejected/quarantined.
+//   - Network reports cover multiple targets: each finding is attributed to its
+//     own discovered target host (or the report host when empty), and absence
+//     reconciliation is not run across those unrelated hosts.
+//   - SBOM/image reports belong to their single subject host.
+func FindingAsset(report model.Report, f model.Finding) (string, error) {
+	host := strings.TrimSpace(report.Metadata.Host)
+	mode := strings.ToLower(strings.TrimSpace(report.Metadata.Mode))
+	asset := strings.TrimSpace(f.Asset)
+	if mode == "network" {
+		if asset != "" {
+			return asset, nil
+		}
+		if host != "" {
+			return host, nil
+		}
+		return "", fmt.Errorf("network finding %s has no asset principal", strings.TrimSpace(f.VulnerabilityID))
+	}
+	if host == "" {
+		return "", fmt.Errorf("report metadata.host is required to attribute findings")
+	}
+	if asset != "" && !strings.EqualFold(asset, host) {
+		return "", fmt.Errorf("finding asset %q does not match report host %q", asset, host)
+	}
+	return host, nil
 }
 
 // relevant reports whether a finding should become work at all: "not affected" and
@@ -414,15 +480,25 @@ func relevant(f model.Finding) bool {
 // stays closed.
 func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated, reopened int, err error) {
 	now := s.now()
-	host := strings.TrimSpace(report.Metadata.Host)
-	for _, f := range report.Findings {
+	// Validate every relevant finding before mutating anything: a mismatched
+	// endpoint finding is quarantined (error) instead of creating or moving work
+	// on another host, and a partial reconcile is never left behind.
+	assetsByFinding := make([]string, len(report.Findings))
+	for i, f := range report.Findings {
 		if !relevant(f) {
 			continue
 		}
-		asset := strings.TrimSpace(f.Asset)
-		if asset == "" {
-			asset = host
+		asset, aerr := FindingAsset(report, f)
+		if aerr != nil {
+			return 0, 0, 0, aerr
 		}
+		assetsByFinding[i] = asset
+	}
+	for i, f := range report.Findings {
+		if !relevant(f) {
+			continue
+		}
+		asset := assetsByFinding[i]
 		own, ownErr := s.Ownership(asset)
 		if ownErr != nil {
 			return created, updated, reopened, ownErr
@@ -433,6 +509,20 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 		existing, getErr := s.Get(id)
 		if getErr != nil && !isNotFound(getErr) {
 			return created, updated, reopened, getErr
+		}
+		if existing == nil && IsWindowsOSFinding(f) {
+			// Reuse a legacy item whose key included a previous build number so a
+			// Windows update install/uninstall never creates a duplicate work item.
+			legacyID, lookupErr := s.windowsItemIDFor(asset, f)
+			if lookupErr != nil {
+				return created, updated, reopened, lookupErr
+			}
+			if legacyID != "" {
+				existing, getErr = s.Get(legacyID)
+				if getErr != nil && !isNotFound(getErr) {
+					return created, updated, reopened, getErr
+				}
+			}
 		}
 
 		team, category, triaged := policy.Route(f, own)
@@ -470,6 +560,10 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 		item.LastSeen = now
 		item.UpdatedAt = now
 		item.ReportID = report.ReportID
+		// Migrate a legacy build-keyed item to the stable logical key, and keep the
+		// latest detected build for display without changing its item id.
+		item.FindingKey = key
+		item.InstalledVersion = f.InstalledVersion
 		item.Severity = sev
 		item.Priority = priority
 		item.FixedVersion = f.FixedVersion

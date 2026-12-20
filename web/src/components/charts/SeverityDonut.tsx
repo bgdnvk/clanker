@@ -1,5 +1,6 @@
 import { severityLabel } from "../../lib/format";
 import { cn } from "../../lib/cn";
+import { severityColor } from "./chartTheme";
 
 /**
  * Severity distribution as a ring with the total in the middle.
@@ -10,14 +11,6 @@ import { cn } from "../../lib/cn";
  * are present as text for screen readers too.
  */
 export type SeverityRow = { key: string; count: number };
-
-const COLOURS: Record<string, string> = {
-  critical: "var(--ring-critical)",
-  high: "var(--ring-high)",
-  medium: "var(--ring-medium)",
-  low: "var(--ring-low)",
-  unknown: "var(--ring-unknown)",
-};
 
 export function SeverityDonut({
   rows,
@@ -57,7 +50,7 @@ export function SeverityDonut({
               cy="70"
               r={radius}
               fill="none"
-              stroke={COLOURS[arc.key] ?? "var(--ring-unknown)"}
+              stroke={severityColor[arc.key] ?? "var(--ring-unknown)"}
               strokeWidth={active && active !== arc.key ? 10 : 16}
               strokeDasharray={`${arc.dash} ${circumference - arc.dash}`}
               strokeDashoffset={-arc.offset}
@@ -80,7 +73,7 @@ export function SeverityDonut({
               <span className="flex items-center gap-2 truncate">
                 <span
                   className="size-2.5 shrink-0 rounded-full"
-                  style={{ background: COLOURS[r.key] ?? "var(--ring-unknown)" }}
+                  style={{ background: severityColor[r.key] ?? "var(--ring-unknown)" }}
                   aria-hidden="true"
                 />
                 {severityLabel[r.key as keyof typeof severityLabel] ?? r.key}

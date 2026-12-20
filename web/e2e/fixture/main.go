@@ -20,6 +20,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
+	"github.com/bgdnvk/clanker/internal/vuln/trends"
 )
 
 func main() {
@@ -86,17 +87,36 @@ func build(path string) error {
 	_ = ns.RecordSyncFinish(ctx, seq2, "ok", 1, 1, 0, 0, "", now)
 
 	// A vulnerable Ubuntu asset named "openclaw" (the route specs visit it).
-	ubuntu := report("openclaw", "SCAN-ubuntu-report", model.Inventory{
+	ubuntuInv := model.Inventory{
 		Asset: model.Asset{Hostname: "openclaw", OS: "Ubuntu", OSVersion: "24.04", Arch: "amd64", DistroID: "ubuntu"},
 		Packages: []model.Package{
 			{Name: "openssl", Version: "3.0.11-0ubuntu3.1", Ecosystem: "Ubuntu:24.04:LTS", Source: model.OriginDpkg, Manager: "dpkg"},
 		},
-	}, []model.Finding{
-		ubuntuFinding("openclaw", "CVE-2026-0001", "openssl", "3.0.11-0ubuntu3.1", "critical", 9.8, true),
-		ubuntuFinding("openclaw", "CVE-2026-0002", "openssl", "3.0.11-0ubuntu3.1", "high", 7.5, false),
-		ubuntuFinding("openclaw", "CVE-2023-48795", "openssl", "3.0.11-0ubuntu3.1", "medium", 5.9, false),
-	}, now)
-	// A clean Windows asset with application coverage.
+	}
+	crit := ubuntuFinding("openclaw", "CVE-2026-0001", "openssl", "3.0.11-0ubuntu3.1", "critical", 9.8, true)
+	high := ubuntuFinding("openclaw", "CVE-2026-0002", "openssl", "3.0.11-0ubuntu3.1", "high", 7.5, false)
+	high2 := ubuntuFinding("openclaw", "CVE-2026-0005", "openssl", "3.0.11-0ubuntu3.1", "high", 7.2, false)
+	med := ubuntuFinding("openclaw", "CVE-2023-48795", "openssl", "3.0.11-0ubuntu3.1", "medium", 5.9, false)
+	low := ubuntuFinding("openclaw", "CVE-2026-0006", "openssl", "3.0.11-0ubuntu3.1", "low", 3.1, false)
+	info := ubuntuFinding("openclaw", "CVE-2026-0007", "openssl", "3.0.11-0ubuntu3.1", "none", 0.1, false)
+	historySpecs := []struct {
+		id       string
+		at       time.Time
+		findings []model.Finding
+		reopened int
+	}{
+		{"SCAN-ubuntu-h1", now.AddDate(0, 0, -8), []model.Finding{crit, high, high2, med}, 0},
+		{"SCAN-ubuntu-h2", now.AddDate(0, 0, -6), []model.Finding{crit, high, med}, 0},
+		{"SCAN-ubuntu-h3", now.AddDate(0, 0, -4), []model.Finding{crit, high, high2, med}, 1},
+		{"SCAN-ubuntu-h4", now.AddDate(0, 0, -2), []model.Finding{crit, high, high2, low, med, info}, 0},
+	}
+	var ubuntuHistory []model.Report
+	for _, h := range historySpecs {
+		ubuntuHistory = append(ubuntuHistory, report("openclaw", h.id, ubuntuInv, h.findings, h.at))
+	}
+	ubuntu := report("openclaw", "SCAN-ubuntu-report", ubuntuInv, []model.Finding{crit, high, med}, now)
+	ubuntuHistory = append(ubuntuHistory, ubuntu)
+	// A clean Windows asset with application coverage and Windows scan diagnostics.
 	windows := report("guard-desktop", "SCAN-windows-report", model.Inventory{
 		Asset:   model.Asset{Hostname: "guard-desktop", OS: "Windows", OSVersion: "11", Arch: "x64"},
 		Windows: &model.WindowsState{Product: "Windows 11 Pro", DisplayVersion: "23H2", Build: "10.0.22631.6199", WUAStatus: "ok"},
@@ -104,15 +124,35 @@ func build(path string) error {
 			{Name: "Google Chrome (64-bit)", Version: "120.0.6099.224", Ecosystem: "Windows", Source: model.OriginManifest, Manager: "windows-registry", Vendor: "Google LLC"},
 		},
 	}, nil, now)
+	windows.WindowsDiagnostics = &model.WindowsDiagnostics{
+		AssessedAt: now, Product: "Windows 11 Pro", Edition: "Professional", DisplayVersion: "23H2",
+		Architecture: "amd64", SupportStatus: "end_of_servicing", BuildNumber: "22631", UBR: 6199,
+		FullBuild: "10.0.22631.6199", BuildValid: true, InstalledUpdateCount: 4, MissingUpdateCount: 0,
+		WUAStatus: "ok", AdvisoryFreshness: "fresh", AdvisoryDocuments: 24, AdvisoryOldest: "2025-Jan",
+		AdvisoryNewest: "2026-Dec", FixedBuildFixes: 900, CVEsEvaluated: 5, CVEsExcluded: 5,
+		ConfirmedVulnerable: 0, BuildFindings: 0, WUAFindings: 0, BuildConfidence: "high",
+		Warnings: []string{"Windows Update Agent reported missing update evidence that installed build 10.0.22631.6199 already supersedes (1 CVE/KB claim(s)); those claims were excluded"},
+		Excluded: []model.WindowsCVEExclusion{{
+			CVE: "CVE-2025-59505", Status: "superseded", Method: "windows_update",
+			Reason:     "Windows Update Agent reports KB5068865 missing, but installed build 10.0.22631.6199 already includes its fix (fixed build 10.0.22631.6199)",
+			FixedBuild: "10.0.22631.6199", KB: "KB5068865", Document: "2025-Nov",
+		}},
+	}
 
-	for _, rep := range []model.Report{ubuntu, windows} {
+	allReports := append(append([]model.Report{}, ubuntuHistory...), windows)
+	for _, rep := range allReports {
 		payload, err := json.Marshal(rep)
 		if err != nil {
 			return err
 		}
+		finished := now
+		if rep.Metadata.FinishedAt != nil {
+			finished = *rep.Metadata.FinishedAt
+		}
 		rec := model.RunRecord{
 			ID: rep.ReportID, Host: rep.Metadata.Host,
-			StartedAt: now.Add(-time.Minute), FinishedAt: now,
+			StartedAt: finished.Add(-time.Minute), FinishedAt: finished,
+			Complete:     rep.Metadata.Complete,
 			FindingIDs:   reportFindingIDs(rep.Findings),
 			FindingCount: rep.Summary.Total, Actionable: rep.Summary.Actionable,
 			KEVCount: rep.Summary.KEVCount,
@@ -121,8 +161,34 @@ func build(path string) error {
 			return err
 		}
 	}
+	// Seed immutable trend snapshots. The fixture sets reopened explicitly to
+	// exercise the reopen lifecycle; real servers capture it from reconciliation.
+	trendStore, err := trends.New(store.DB())
+	if err != nil {
+		return err
+	}
+	for _, rep := range allReports {
+		in, ok := trends.FromReport(rep, trends.BuildOptions{Source: trends.SourceScan})
+		if !ok {
+			return fmt.Errorf("fixture report %s is not complete", rep.ReportID)
+		}
+		reopened := 0
+		for _, h := range historySpecs {
+			if h.id == rep.ReportID {
+				reopened = h.reopened
+			}
+		}
+		in.Reopened = &reopened
+		if _, err := trendStore.Record(ctx, in); err != nil {
+			return fmt.Errorf("fixture trend %s: %w", rep.ReportID, err)
+		}
+	}
 	return nil
 }
+
+var fixtureFeedAt = time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
+
+func boolPtr(v bool) *bool { return &v }
 
 func report(host, id string, inv model.Inventory, findings []model.Finding, now time.Time) model.Report {
 	if findings == nil {
@@ -149,7 +215,8 @@ func report(host, id string, inv model.Inventory, findings []model.Finding, now 
 		ReportID:      id,
 		Metadata: model.ScanMetadata{
 			ToolVersion: "fixture", StartedAt: now.Add(-time.Minute), FinishedAt: &now,
-			Mode: "local", Host: host,
+			Mode: "local", Host: host, Complete: boolPtr(true),
+			FeedFreshness: []model.FeedState{{Source: "KEV", LastSync: &fixtureFeedAt, Records: 1}},
 			Coverage: model.Coverage{
 				PackagesInspected: len(inv.Packages),
 				PackagesMatched:   len(findings),

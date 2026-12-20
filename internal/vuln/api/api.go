@@ -29,7 +29,12 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 	"github.com/bgdnvk/clanker/internal/vuln/ticketing"
+	"github.com/bgdnvk/clanker/internal/vuln/trends"
 )
+
+// DefaultRetentionDays bounds raw historical assessment storage by default.
+// Trend snapshots and remediation work items are separate and survive pruning.
+const DefaultRetentionDays = 365
 
 // Options configures the HTTP server.
 type Options struct {
@@ -46,8 +51,10 @@ type Options struct {
 	AuthPath string
 	// Auth overrides AuthPath (tests). When nil, AuthPath is loaded.
 	Auth *auth.Store
-	// SessionTTL is how long a sign-in lasts. Defaults to auth.DefaultSessionTTL.
+	// SessionTTL is the absolute lifetime of a sign-in. Defaults to auth.DefaultSessionTTL.
 	SessionTTL time.Duration
+	// SessionIdleTTL ends a session after inactivity. Defaults to auth.DefaultSessionIdleTTL.
+	SessionIdleTTL time.Duration
 	// TrustedProxies lists the addresses of reverse proxies (IPs or CIDRs) whose
 	// X-Forwarded-For header is trusted. Empty means "no proxy": the header is
 	// ignored and rate limits key on the real peer address.
@@ -66,12 +73,17 @@ type Options struct {
 	// GitLabPath is the GitLab integration file (0600, holds the access token).
 	// Empty means the per-user default; tests set it to a temp dir.
 	GitLabPath string
+	// GitHubPath is the GitHub integration file (0600, holds the access token).
+	GitHubPath string
 	// Getenv overrides os.Getenv for integration credentials (tests).
 	Getenv func(string) string
-	// RetentionDays prunes stored assessments older than this. Zero keeps everything.
+	// RetentionDays prunes stored assessments older than this. Zero uses
+	// DefaultRetentionDays (365); a negative value keeps everything.
 	RetentionDays int
 	// BackupDir is where POST /api/maintenance/backup writes a snapshot. Empty disables it.
 	BackupDir string
+	// MaxConcurrentScans bounds how many assessments execute at once. Zero uses 4.
+	MaxConcurrentScans int
 	// DisableBackgroundJobs stops the maintenance ticker (tests and one-shot CLIs).
 	DisableBackgroundJobs bool
 	// Logger receives request and job logs.
@@ -88,6 +100,7 @@ type Server struct {
 	store   *intel.Store
 	improve *improve.Engine
 	jobs    *jobManager
+	scanSem chan struct{}
 	mux     *http.ServeMux
 	// syncMu serialises scheduled and manual intelligence syncs so two runs
 	// never double-spend the NVD rate limit.
@@ -95,10 +108,17 @@ type Server struct {
 	// syncWG tracks sync goroutines so tests can wait for completion
 	// deterministically instead of polling. Production never waits on it.
 	syncWG sync.WaitGroup
+	// bgCtx is the server-owned lifetime for background work. Close cancels it
+	// so detached syncs still stop promptly on shutdown.
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
 	// registry tracks running intelligence sync jobs for the dashboard.
 	registry *syncRegistry
 	// snapshot caches the filtered intelligence snapshot agents pull.
 	snapshot snapshotCache
+	// readModelMu serializes projection/allocation of pending read-model hosts.
+	readModelMu  sync.Mutex
+	derivationMu sync.Mutex
 	// syncViewCached memoizes the intelligence status view between polls.
 	syncViewCached *intelSyncView
 	syncViewAt     time.Time
@@ -118,6 +138,8 @@ type Server struct {
 	remediate *remediate.Store
 	// tickets links findings to GitLab issues.
 	tickets *ticketing.Store
+	// trends owns immutable per-asset vulnerability snapshots.
+	trends *trends.Store
 	// ai holds provider settings and encrypted credentials (lazy: the directory may not
 	// exist until an operator configures a provider).
 	ai   *aihub.Store
@@ -144,8 +166,19 @@ func New(opts Options) (*Server, error) {
 	if opts.RunScan == nil {
 		opts.RunScan = scan.Run
 	}
+	if opts.MaxConcurrentScans <= 0 {
+		opts.MaxConcurrentScans = 4
+	}
+	if opts.RetentionDays == 0 {
+		opts.RetentionDays = DefaultRetentionDays
+	} else if opts.RetentionDays < 0 {
+		opts.RetentionDays = 0
+	}
 	if opts.SessionTTL <= 0 {
 		opts.SessionTTL = auth.DefaultSessionTTL
+	}
+	if opts.SessionIdleTTL <= 0 {
+		opts.SessionIdleTTL = auth.DefaultSessionIdleTTL
 	}
 	trustedProxies, err := parseTrustedProxies(opts.TrustedProxies)
 	if err != nil {
@@ -185,6 +218,8 @@ func New(opts Options) (*Server, error) {
 		store:          store,
 		improve:        improveEngine,
 		jobs:           newJobManager(),
+		scanSem:        make(chan struct{}, opts.MaxConcurrentScans),
+		getenv:         opts.Getenv,
 		mux:            http.NewServeMux(),
 		log:            opts.Logger,
 		started:        opts.Now(),
@@ -194,6 +229,7 @@ func New(opts Options) (*Server, error) {
 		presence:       newPresence(),
 		trustedProxies: trustedProxies,
 	}
+	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	// The fleet registry lives in the same SQLite file as scan history, so an
 	// ingested report and the endpoint that sent it commit against one writer.
 	fleetStore, err := fleet.New(store.DB())
@@ -217,6 +253,12 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise ticket store: %w", err)
 	}
 	s.tickets = ticketStore
+	trendStore, err := trends.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise vulnerability trends store: %w", err)
+	}
+	s.trends = trendStore
 	if s.getenv == nil {
 		s.getenv = os.Getenv
 	}
@@ -229,12 +271,18 @@ func New(opts Options) (*Server, error) {
 	s.registry = newSyncRegistry()
 	_ = intel.EnsureSyncRunSchema(store.DB())
 	s.routes()
-	// Existing deployments already hold assessments: route them into remediation work
-	// once, so the queue is not empty until the next scan. Idempotent by item id.
-	s.backfillRemediation()
+	if err := s.initializeReadModel(context.Background()); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise read model: %w", err)
+	}
 	// Reports ingested before the collector stopped reading distro-managed Python paths left
 	// findings against a package pip does not own; close those work items honestly.
 	s.sweepDistroPythonDuplicates(context.Background())
+	// Derivation outbox: enqueue existing reports without a completed derivation
+	// and repair pending/failed rows at startup, then periodically. This replaces
+	// the old startup-only remediation/trend backfills; both are idempotent and
+	// now share one durable retry path.
+	s.startDerivations()
 	// Expired exceptions, retention and the notification digest: the jobs that must not
 	// depend on somebody remembering to click something.
 	s.startMaintenance()
@@ -252,8 +300,13 @@ func New(opts Options) (*Server, error) {
 	return s, nil
 }
 
-// Close releases resources held by the server.
-func (s *Server) Close() error { return s.store.Close() }
+// Close cancels background work and releases resources held by the server.
+func (s *Server) Close() error {
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	return s.store.Close()
+}
 
 // Handler returns the fully wired HTTP handler.
 func (s *Server) Handler() http.Handler {
@@ -291,11 +344,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/auth/session", s.handleAuthSession)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
+	s.mux.HandleFunc("GET /api/auth/sessions", s.handleAuthSessions)
+	s.mux.HandleFunc("POST /api/auth/logout-all", s.handleAuthLogoutAll)
 	s.mux.HandleFunc("GET /api/meta", s.handleMeta)
 
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /api/assets", s.handleAssets)
 	s.mux.HandleFunc("GET /api/assets/{host}", s.handleAssetDetail)
+	s.mux.HandleFunc("GET /api/assets/{host}/vulnerability-trends", s.handleAssetVulnerabilityTrends)
 	s.mux.HandleFunc("GET /api/vulnerabilities", s.handleVulnerabilities)
 	s.mux.HandleFunc("GET /api/vulnerabilities/{id}", s.handleVulnerabilityDetail)
 
@@ -352,12 +408,31 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/intel/sync/{source}", s.handleIntelSyncStart)
 	s.mux.HandleFunc("POST /api/intel/sync/{source}/cancel", s.handleIntelSyncCancel)
 	s.mux.HandleFunc("GET /api/settings/ai/models", s.handleAIModels)
+	s.mux.HandleFunc("POST /api/settings/ai/models/refresh", s.handleAIModelsRefresh)
 	s.mux.HandleFunc("GET /api/settings/automation", s.handleAutomationGet)
 	s.mux.HandleFunc("PUT /api/settings/automation", s.handleAutomationPut)
 	s.mux.HandleFunc("POST /api/settings/automation/preview", s.handleAutomationPreview)
 	s.mux.HandleFunc("POST /api/settings/automation/run", s.handleAutomationRun)
 	s.mux.HandleFunc("GET /api/settings/automation/audit", s.handleAutomationAudit)
 	s.mux.HandleFunc("POST /api/integrations/gitlab/tickets/{id}/refresh", s.handleGitLabTicketRefresh)
+
+	// Vendor-neutral ticketing API. GitLab routes delegate to the legacy handlers
+	// so existing integrations remain byte-compatible; GitHub and future
+	// providers use the shared Provider/Creator path.
+	s.mux.HandleFunc("GET /api/integrations/ticketing/providers", s.handleTicketingProviders)
+	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}", s.handleTicketingGet)
+	s.mux.HandleFunc("PUT /api/integrations/ticketing/{provider}", s.handleTicketingPut)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/test", s.handleTicketingTest)
+	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}/projects", s.handleTicketingProjects)
+	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}/users", s.handleTicketingUsers)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/preview", s.handleTicketingPreview)
+	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}/tickets", s.handleTicketingTickets)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets", s.handleTicketingCreateTicket)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/link", s.handleTicketingLinkTicket)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/refresh", s.handleTicketingTicketRefresh)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/close", s.handleTicketingTicketClose)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/reopen", s.handleTicketingTicketReopen)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/comments", s.handleTicketingTicketComment)
 
 	s.mux.HandleFunc("GET /api/feeds", s.handleFeeds)
 	s.mux.HandleFunc("POST /api/feeds/update", s.handleFeedUpdate)
@@ -385,6 +460,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/users", s.handleUserCreate)
 	s.mux.HandleFunc("PATCH /api/users/{username}", s.handleUserUpdate)
 	s.mux.HandleFunc("DELETE /api/users/{username}", s.handleUserDelete)
+	s.mux.HandleFunc("POST /api/users/{username}/sessions/revoke", s.handleUserSessionsRevoke)
 	s.mux.HandleFunc("GET /api/audit", s.handleAudit)
 	s.mux.HandleFunc("POST /api/maintenance/run", s.handleMaintenanceRun)
 	s.mux.HandleFunc("POST /api/maintenance/backup", s.handleBackup)
@@ -420,7 +496,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				"base-uri 'self'; form-action 'self'")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		if requestIsHTTPS(r) {
+		if s.requestIsHTTPS(r) {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 
@@ -512,10 +588,17 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	pending, failed, _, _ := s.store.DerivationSummary(r.Context())
+	status := "ok"
+	if failed > 0 {
+		status = "degraded"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"uptime":  s.opts.Now().Sub(s.started).String(),
-		"version": s.opts.ToolVersion,
+		"status":              status,
+		"uptime":              s.opts.Now().Sub(s.started).String(),
+		"version":             s.opts.ToolVersion,
+		"derivations":         s.derivationStatusNow(r.Context()),
+		"derivations_pending": pending,
 	})
 }
 
@@ -551,6 +634,8 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"cache":        s.opts.CachePath,
 		"web_dir":      s.opts.WebDir,
 		"capabilities": s.capabilities(),
+		"read_model":   s.readModelStatusNow(r.Context()),
+		"derivations":  s.derivationStatusNow(r.Context()),
 		"release": map[string]any{
 			"published": s.opts.ReleaseBase != "",
 			"base_url":  s.opts.ReleaseBase,

@@ -104,6 +104,145 @@ CREATE TABLE IF NOT EXISTS runs (
   record      TEXT NOT NULL,
   report      TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_runs_host_finished ON runs(host, finished_at DESC, id DESC);
+
+-- Materialized read model: derived, rebuildable projections of runs so
+-- dashboard reads do not parse every historical report JSON on each request.
+CREATE TABLE IF NOT EXISTS read_model_hosts (
+  host           TEXT PRIMARY KEY,
+  report_id      TEXT NOT NULL DEFAULT '',
+  started_at     TEXT NOT NULL DEFAULT '',
+  finished_at    TEXT NOT NULL DEFAULT '',
+  tool_version   TEXT NOT NULL DEFAULT '',
+  mode           TEXT NOT NULL DEFAULT '',
+  os             TEXT NOT NULL DEFAULT '',
+  os_version     TEXT NOT NULL DEFAULT '',
+  arch           TEXT NOT NULL DEFAULT '',
+  is_container   INTEGER NOT NULL DEFAULT 0,
+  package_count  INTEGER NOT NULL DEFAULT 0,
+  complete_state INTEGER NOT NULL DEFAULT -1,
+  summary_json   TEXT NOT NULL,
+  packages_json  TEXT NOT NULL DEFAULT '[]',
+  updated_at     TEXT NOT NULL,
+  -- Base aggregates over all projected findings (facets + host lists).
+  finding_count       INTEGER NOT NULL DEFAULT 0,
+  severity_critical   INTEGER NOT NULL DEFAULT 0,
+  severity_high       INTEGER NOT NULL DEFAULT 0,
+  severity_medium     INTEGER NOT NULL DEFAULT 0,
+  severity_low        INTEGER NOT NULL DEFAULT 0,
+  severity_unknown    INTEGER NOT NULL DEFAULT 0,
+  eff_confirmed       INTEGER NOT NULL DEFAULT 0,
+  eff_validated       INTEGER NOT NULL DEFAULT 0,
+  eff_probable        INTEGER NOT NULL DEFAULT 0,
+  eff_potential       INTEGER NOT NULL DEFAULT 0,
+  eff_needs           INTEGER NOT NULL DEFAULT 0,
+  eff_not_affected    INTEGER NOT NULL DEFAULT 0,
+  cat_os              INTEGER NOT NULL DEFAULT 0,
+  cat_application     INTEGER NOT NULL DEFAULT 0,
+  cat_service         INTEGER NOT NULL DEFAULT 0,
+  kev_count           INTEGER NOT NULL DEFAULT 0,
+  fix_available       INTEGER NOT NULL DEFAULT 0,
+  -- Asset-list aggregates (active = effective != not_affected).
+  asset_findings      INTEGER NOT NULL DEFAULT 0,
+  asset_actionable    INTEGER NOT NULL DEFAULT 0,
+  asset_critical      INTEGER NOT NULL DEFAULT 0,
+  asset_high          INTEGER NOT NULL DEFAULT 0,
+  asset_kev           INTEGER NOT NULL DEFAULT 0,
+  -- Overview aggregates (active findings, overview's actionable rule).
+  ov_total            INTEGER NOT NULL DEFAULT 0,
+  ov_actionable       INTEGER NOT NULL DEFAULT 0,
+  ov_needs            INTEGER NOT NULL DEFAULT 0,
+  ov_critical         INTEGER NOT NULL DEFAULT 0,
+  ov_high             INTEGER NOT NULL DEFAULT 0,
+  ov_medium           INTEGER NOT NULL DEFAULT 0,
+  ov_low              INTEGER NOT NULL DEFAULT 0,
+  ov_unknown          INTEGER NOT NULL DEFAULT 0,
+  ov_kev              INTEGER NOT NULL DEFAULT 0,
+  ov_app_findings     INTEGER NOT NULL DEFAULT 0,
+  ov_app_actionable   INTEGER NOT NULL DEFAULT 0,
+  ov_app_kev          INTEGER NOT NULL DEFAULT 0,
+  ov_os_findings      INTEGER NOT NULL DEFAULT 0,
+  ov_os_actionable    INTEGER NOT NULL DEFAULT 0,
+  app_discovered      INTEGER NOT NULL DEFAULT 0,
+  app_evaluated       INTEGER NOT NULL DEFAULT 0,
+  app_unmapped        INTEGER NOT NULL DEFAULT 0,
+  app_with_findings   INTEGER NOT NULL DEFAULT 0,
+  app_nvd_missing     INTEGER NOT NULL DEFAULT 0,
+  has_apps            INTEGER NOT NULL DEFAULT 0,
+  limitations_json    TEXT NOT NULL DEFAULT '[]',
+  errors_json         TEXT NOT NULL DEFAULT '[]',
+  incomplete_json     TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_rm_hosts_finished ON read_model_hosts(finished_at DESC);
+CREATE TABLE IF NOT EXISTS read_model_findings (
+  id                TEXT PRIMARY KEY,
+  host              TEXT NOT NULL,
+  report_id         TEXT NOT NULL DEFAULT '',
+  fingerprint       TEXT NOT NULL DEFAULT '',
+  cve               TEXT NOT NULL DEFAULT '',
+  asset             TEXT NOT NULL DEFAULT '',
+  product           TEXT NOT NULL DEFAULT '',
+  installed_version TEXT NOT NULL DEFAULT '',
+  ecosystem         TEXT NOT NULL DEFAULT '',
+  severity          TEXT NOT NULL DEFAULT '',
+  affected          TEXT NOT NULL DEFAULT '',
+  effective         TEXT NOT NULL DEFAULT '',
+  category          TEXT NOT NULL DEFAULT '',
+  kev               INTEGER NOT NULL DEFAULT 0,
+  fixed_version     TEXT NOT NULL DEFAULT '',
+  source            TEXT NOT NULL DEFAULT '',
+  advisory_id       TEXT NOT NULL DEFAULT '',
+  risk_score        REAL NOT NULL DEFAULT 0,
+  epss_score        REAL NOT NULL DEFAULT -1,
+  first_seen        TEXT NOT NULL DEFAULT '',
+  last_seen         TEXT NOT NULL DEFAULT '',
+  unverified        INTEGER NOT NULL DEFAULT 0,
+  position          INTEGER NOT NULL DEFAULT 0,
+  search_text       TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS read_model_finding_rows (
+  finding_id TEXT PRIMARY KEY,
+  row_json   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_host ON read_model_findings(host, position);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_effective ON read_model_findings(effective);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_severity ON read_model_findings(severity);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_category ON read_model_findings(category);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_kev ON read_model_findings(kev);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_risk ON read_model_findings(risk_score DESC);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_asset ON read_model_findings(asset);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_fix ON read_model_findings(fixed_version);
+CREATE TABLE IF NOT EXISTS read_model_analyst (
+  finding_id    TEXT PRIMARY KEY,
+  applicability TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS read_model_pending (
+  host       TEXT PRIMARY KEY,
+  marked_at  TEXT NOT NULL,
+  reason     TEXT NOT NULL DEFAULT '',
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS read_model_meta (
+  k TEXT PRIMARY KEY,
+  v TEXT NOT NULL
+);
+
+-- Durable derivation outbox: one row per stored report. The receipt commit
+-- writes it in the same transaction; derivation (remediation, Windows
+-- diagnostics, trend snapshot, read-model refresh) is idempotent and retried
+-- until done, and failures stay visible instead of only in warn logs.
+CREATE TABLE IF NOT EXISTS report_derivations (
+  report_id    TEXT PRIMARY KEY,
+  host         TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL DEFAULT 'pending',
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  last_error   TEXT NOT NULL DEFAULT '',
+  enqueued_at  TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_report_derivations_status ON report_derivations(status, updated_at);
 `
 
 // OpenStore opens (and initialises) the cache at path.
@@ -555,7 +694,55 @@ func saveRun(ctx context.Context, db interface {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrRunOwnedByAnotherHost
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	// Mark the host dirty in the same transaction/connection as the run write.
+	// Read handlers project pending hosts before reading, so a crash or failed
+	// projection is repaired and never rendered as a silent zero.
+	if _, err := db.ExecContext(ctx, `INSERT INTO read_model_pending (host, marked_at, reason)
+		VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET marked_at=excluded.marked_at, reason=excluded.reason`,
+		rec.Host, now, "run "+rec.ID); err != nil {
+		return fmt.Errorf("mark read model pending: %w", err)
+	}
+	// Enqueue derived-state repair in the same receipt transaction. Re-saving a
+	// report resets a done row to pending so a changed payload is re-derived.
+	if _, err := db.ExecContext(ctx, `INSERT INTO report_derivations
+		(report_id, host, status, enqueued_at, updated_at)
+		VALUES (?,?,'pending',?,?)
+		ON CONFLICT(report_id) DO UPDATE SET
+			host=excluded.host, status='pending', last_error='', completed_at=NULL, updated_at=excluded.updated_at`,
+		rec.ID, rec.Host, rec.FinishedAt.UTC().Format(time.RFC3339), now); err != nil {
+		return fmt.Errorf("enqueue report derivation: %w", err)
+	}
 	return nil
+}
+
+// UpdateReportWindowsDiagnostics updates only the Windows reconciliation counts
+// on a stored report after remediation reconciliation. Finding history and all
+// other report content remain untouched.
+func (s *Store) UpdateReportWindowsDiagnostics(ctx context.Context, reportID string, reopened, remediated int) error {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT report FROM runs WHERE id = ?`, reportID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var rep model.Report
+	if err := json.Unmarshal([]byte(raw), &rep); err != nil {
+		return err
+	}
+	if rep.WindowsDiagnostics == nil {
+		return nil
+	}
+	rep.WindowsDiagnostics.Reopened = reopened
+	rep.WindowsDiagnostics.Remediated = remediated
+	payload, err := json.Marshal(rep)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE runs SET report = ? WHERE id = ?`, string(payload), reportID)
+	return err
 }
 
 // ErrNoAssessment means no stored report has the requested id.
@@ -628,6 +815,101 @@ func (s *Store) AuditActions(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
+// ReportDerivation is one row of the derivation outbox.
+type ReportDerivation struct {
+	ReportID    string
+	Host        string
+	Status      string
+	Attempts    int
+	LastError   string
+	UpdatedAt   string
+	CompletedAt string
+}
+
+// BackfillReportDerivations enqueues every stored run that has no derivation
+// row yet. Existing done rows are left alone, so startup repair is bounded to
+// work that is actually outstanding.
+func (s *Store) BackfillReportDerivations(ctx context.Context) (int, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO report_derivations
+		(report_id, host, status, enqueued_at, updated_at)
+		SELECT id, host, 'pending', finished_at, finished_at FROM runs`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// EnsureReportDerivation inserts a pending row when one is missing (repair for
+// legacy reports or duplicate receipts) and returns the current status.
+func (s *Store) EnsureReportDerivation(ctx context.Context, reportID, host string) (string, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO report_derivations
+		(report_id, host, status, enqueued_at, updated_at) VALUES (?,?,'pending',?,?)`,
+		reportID, host, now, now); err != nil {
+		return "", err
+	}
+	var status string
+	err := s.db.QueryRowContext(ctx, `SELECT status FROM report_derivations WHERE report_id = ?`, reportID).Scan(&status)
+	return status, err
+}
+
+// PendingReportDerivations lists unfinished derivation rows oldest-first.
+func (s *Store) PendingReportDerivations(ctx context.Context, limit int) ([]ReportDerivation, error) {
+	if limit <= 0 || limit > 10000 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT report_id, host, status, attempts,
+		COALESCE(last_error,''), updated_at, COALESCE(completed_at,'')
+		FROM report_derivations WHERE status <> 'done'
+		ORDER BY updated_at, report_id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReportDerivation
+	for rows.Next() {
+		var d ReportDerivation
+		if err := rows.Scan(&d.ReportID, &d.Host, &d.Status, &d.Attempts, &d.LastError, &d.UpdatedAt, &d.CompletedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// MarkReportDerivationFailed records a derivation error and keeps the row in
+// the retry queue (status 'failed' is selectable by the repair sweep).
+func (s *Store) MarkReportDerivationFailed(ctx context.Context, reportID, errMsg string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if len(errMsg) > 2000 {
+		errMsg = errMsg[:2000]
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE report_derivations
+		SET status='failed', attempts=attempts+1, last_error=?, completed_at=NULL, updated_at=?
+		WHERE report_id=?`, errMsg, now, reportID)
+	return err
+}
+
+// MarkReportDerivationDone records successful derivation.
+func (s *Store) MarkReportDerivationDone(ctx context.Context, reportID string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.ExecContext(ctx, `UPDATE report_derivations
+		SET status='done', last_error='', completed_at=?, updated_at=?
+		WHERE report_id=?`, now, now, reportID)
+	return err
+}
+
+// DerivationSummary reports unfinished/failed derivations for health surfaces.
+func (s *Store) DerivationSummary(ctx context.Context) (pending, failed int, lastError string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN status <> 'done' THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END),0),
+		COALESCE(MAX(CASE WHEN status = 'failed' THEN last_error END),'')
+		FROM report_derivations`).Scan(&pending, &failed, &lastError)
+	return pending, failed, lastError, err
+}
+
 // PruneRuns deletes stored assessments older than cutoff (RFC3339) and returns how many
 // went. Findings already derived from them stay: history is pruned, evidence in the work
 // items is not.
@@ -637,6 +919,8 @@ func (s *Store) PruneRuns(ctx context.Context, cutoff string) (int, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	// Derivation rows for pruned runs are no longer meaningful.
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM report_derivations WHERE report_id NOT IN (SELECT id FROM runs)`)
 	return int(n), nil
 }
 

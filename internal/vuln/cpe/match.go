@@ -358,10 +358,32 @@ func evaluateMatch(m Match, targets Targets, cmp CompareFunc) Evaluation {
 	return evaluateCriteriaAgainst(m, crit, target, cmp)
 }
 
+// legacyEdgeAlias reports whether an NVD `microsoft:edge` criterion is a
+// modern Chromium Edge match. Unbounded edge:* / edge:- criteria are the
+// legacy EdgeHTML lineage (pre-Chromium, 2015-2018) and must not match
+// edge_chromium; version-scoped or range-scoped edge criteria from later NVD
+// records do describe Chromium Edge and stay compatible.
+func legacyEdgeAlias(m Match, crit, target CPE) bool {
+	if crit.Part != PartApplication || !strings.EqualFold(crit.Vendor, target.Vendor) {
+		return false
+	}
+	if !strings.EqualFold(crit.Product, "edge") || !strings.EqualFold(target.Product, "edge_chromium") {
+		return false
+	}
+	return !m.Range.Empty() || (!isAny(crit.Version) && crit.Version != NA)
+}
+
 // evaluateCriteriaAgainst checks one criteria against one concrete target.
 func evaluateCriteriaAgainst(m Match, crit, target CPE, cmp CompareFunc) Evaluation {
-	// Identity: every non-version attribute must match.
-	if !crit.Matches(target) {
+	// Identity: every non-version attribute must match. Modern Chromium Edge is
+	// accepted for version-scoped NVD `edge` criteria through a bounded alias.
+	identityMatch := crit.Matches(target)
+	if !identityMatch && legacyEdgeAlias(m, crit, target) {
+		alias := crit
+		alias.Product = target.Product
+		identityMatch = alias.Matches(target)
+	}
+	if !identityMatch {
 		return Evaluation{Matched: false, Details: []string{
 			fmt.Sprintf("criteria %s does not match target %s", crit.String(), target.String()),
 		}}
@@ -474,8 +496,10 @@ func EvaluateConfigs(nodes []Node, targets Targets, cmp CompareFunc) TreeResult 
 			collectFixed(&n, targets, &res)
 		}
 	}
-	sort.Strings(res.FixedVersions)
-	res.FixedVersions = uniqueSorted(res.FixedVersions)
+	if cmp == nil {
+		cmp = defaultCmp()
+	}
+	res.FixedVersions = semanticUniqueSorted(res.FixedVersions, cmp)
 	res.MatchedCPEs = uniqueSorted(res.MatchedCPEs)
 	return res
 }
@@ -534,6 +558,32 @@ func collectFixed(n *Node, targets Targets, res *TreeResult) {
 			res.FixedVersions = append(res.FixedVersions, m.Range.StartIncluding)
 		}
 	}
+}
+
+// semanticUniqueSorted deduplicates fixed versions and orders them with the
+// caller's version comparator so "120.0.10" sorts after "120.0.9". The caller
+// picks the last (newest) fixed version for remediation.
+func semanticUniqueSorted(in []string, cmp CompareFunc) []string {
+	if len(in) == 0 {
+		return in
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		c, err := cmp(out[i], out[j])
+		if err != nil {
+			return out[i] < out[j]
+		}
+		return c < 0
+	})
+	return out
 }
 
 func uniqueSorted(in []string) []string {

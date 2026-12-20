@@ -276,9 +276,9 @@ func humanError(err error) string {
 	case errors.Is(err, ErrForbidden):
 		return "the token is not allowed to do this (403)"
 	case errors.Is(err, ErrProjectMissing):
-		return "project not found, or the token cannot see it (404)"
+		return "project or repository not found, or the token cannot see it (404)"
 	case errors.Is(err, ErrUnreachable):
-		return "the GitLab server could not be reached: " + trimPrefixAll(err.Error())
+		return "the ticketing server could not be reached: " + trimPrefixAll(err.Error())
 	case errors.Is(err, ErrInsecureURL):
 		return trimPrefixAll(err.Error())
 	default:
@@ -294,9 +294,9 @@ func summaryFor(err error) string {
 	case errors.Is(err, ErrForbidden):
 		return "Connected and authenticated, but the token is not allowed to do this."
 	case errors.Is(err, ErrProjectMissing):
-		return "Connected and authenticated, but that project was not found."
+		return "Connected and authenticated, but that project or repository was not found."
 	case errors.Is(err, ErrUnreachable):
-		return "The GitLab server could not be reached from Clanker Guard."
+		return "The ticketing server could not be reached from Clanker Guard."
 	default:
 		return "The connection test failed: " + trimPrefixAll(err.Error())
 	}

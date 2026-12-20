@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -136,5 +139,40 @@ func TestTaskDeadlineIsBounded(t *testing.T) {
 	}
 	if maxTaskDuration > 4*time.Hour {
 		t.Fatalf("task deadline %s is too long to protect the loop", maxTaskDuration)
+	}
+}
+
+func TestRequeueInterruptedRetriesUntilSuccess(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/agents/tasks/requeue" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		if calls == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":"temporary"}`)
+			return
+		}
+		fmt.Fprint(w, `{"requeued":1}`)
+	}))
+	defer srv.Close()
+	client := &agent.Client{Server: srv.URL, Token: "agent-token", HTTP: srv.Client()}
+	pending := true
+	tryRequeueInterrupted(context.Background(), client, &pending)
+	if !pending {
+		t.Fatal("requeue failure cleared the pending flag")
+	}
+	tryRequeueInterrupted(context.Background(), client, &pending)
+	if pending {
+		t.Fatal("successful requeue did not clear the pending flag")
+	}
+	if calls != 2 {
+		t.Fatalf("requeue calls = %d, want 2", calls)
+	}
+	// Once cleared, no further requests are made.
+	tryRequeueInterrupted(context.Background(), client, &pending)
+	if calls != 2 {
+		t.Fatalf("cleared flag still called requeue: %d", calls)
 	}
 }

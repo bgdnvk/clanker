@@ -80,8 +80,14 @@ func (s *Server) runMaintenance(ctx context.Context) {
 			s.store.AppendAudit(ctx, auditEntry("system", "maintenance.prune",
 				fmt.Sprintf("%d assessments", removed),
 				fmt.Sprintf("retention=%d days", s.opts.RetentionDays), ""))
+			// Retention may remove a host's latest run or leave projections
+			// stale; reconcile the materialized read model immediately.
+			if err := s.initializeReadModel(ctx); err != nil {
+				s.log.Warn("refresh read model after retention prune", "err", err)
+			}
 		}
 	}
+	s.repairPendingDerivations(ctx, 100)
 	s.refreshFeedsIfDue(ctx)
 	s.notifyDigest(ctx)
 }

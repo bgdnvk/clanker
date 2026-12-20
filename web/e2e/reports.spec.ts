@@ -82,6 +82,16 @@ test.describe("reports", () => {
     await expect(page.getByText(/Downloaded clanker-guard-/)).toBeVisible();
   });
 
+  test("Windows report shows scan diagnostics and per-CVE exclusion reasons", async ({ page }) => {
+    await page.goto("/reports/SCAN-windows-report");
+    await expect(page.getByRole("heading", { name: "Windows scan diagnostics" })).toBeVisible();
+    await expect(page.getByText("22631 / 6199")).toBeVisible();
+    await expect(page.getByText(/already supersedes/)).toBeVisible();
+    await page.getByText(/Excluded CVEs \(1\)/).click();
+    await expect(page.getByText(/already includes its fix/)).toBeVisible();
+    await expect(page.getByText("superseded")).toBeVisible();
+  });
+
   test("the reports list exports rows without navigating away", async ({ page }) => {
     const api = await apiGet<{ items: Run[] }>(page, "/api/reports");
     test.skip(api.items.length === 0, "no stored reports");
