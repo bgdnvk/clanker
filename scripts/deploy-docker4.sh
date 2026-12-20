@@ -9,7 +9,7 @@
 # reporting success. Any failure leaves the previous image tagged (see ROLLBACK).
 #
 # Options:
-#   --version V            version reported by /api/health (default: current git describe-ish)
+#   --version V            version reported by /api/health (default: VERSION file, else git describe-ish)
 #   --host H               target host (default: docker4.test.intra)
 #   --nvd-api-key KEY      NVD API key passed to the container (raises the sync rate limit)
 #   --release-base URL     agent installer base URL advertised in the dashboard. When omitted,
@@ -71,7 +71,11 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$VERSION" ]; then
-  VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null | sed 's/^v//' || echo dev)"
+  if [ -s "$ROOT/VERSION" ]; then
+    VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+  else
+    VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null | sed 's/^v//' || echo dev)"
+  fi
 fi
 STAGE="$(mktemp -d)"
 CONTAINER="clanker-guard"

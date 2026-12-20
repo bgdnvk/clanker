@@ -32,4 +32,11 @@ out="$(bash "$ROOT/scripts/deploy-docker4.sh" --dry-run --skip-tests --version 9
 printf '%s' "$out" | grep -q -- "-p 0.0.0.0:8787:8787" || fail "opt-in public bind missing: $out"
 ok
 
+# 4. Default version comes from the tracked VERSION file.
+want_version="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+out="$(bash "$ROOT/scripts/deploy-docker4.sh" --dry-run --skip-tests --release-base "$BASE" 2>&1)" ||
+  fail "default-version dry-run failed: $out"
+printf '%s' "$out" | grep -q "clanker-guard:${want_version}" || fail "default version does not use VERSION file: $out"
+ok
+
 echo "${PASS} deploy exposure checks passed"
