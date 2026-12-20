@@ -214,7 +214,7 @@ DOCKERFILE
 
 log "ship to $HOST"
 run "ssh -o BatchMode=yes '$HOST' 'mkdir -p $REMOTE_DIR'"
-run "scp -q '$STAGE/clanker' '$STAGE/Dockerfile' '$STAGE/ca-certificates.crt' '$HOST:$REMOTE_DIR/'"
+run "scp -q '$STAGE/clanker' '$STAGE/Dockerfile' '$STAGE/ca-certificates.crt' '$ROOT/scripts/backup-intel.py' '$HOST:$REMOTE_DIR/'"
 run "ssh -o BatchMode=yes '$HOST' 'rm -rf $REMOTE_DIR/web && mkdir -p $REMOTE_DIR/web'"
 run "scp -qr '$STAGE/web/.' '$HOST:$REMOTE_DIR/web/'"
 

@@ -60,6 +60,7 @@ ok
 out="$(bash "$REPO/scripts/deploy-docker4.sh" --dry-run --allow-dirty --skip-tests --release-base "$BASE" 2>&1)" ||
   fail "--allow-dirty dry-run failed: $out"
 printf '%s' "$out" | grep -q "backup-intel.py" || fail "dry-run does not take a pre-deploy backup: $out"
+printf '%s' "$out" | grep -q "scp.*backup-intel.py.*docker4.test.intra" || fail "deploy does not ship backup-intel.py to the host: $out"
 printf '%s' "$out" | grep -q "dirty" || fail "dry-run does not mark dirty image tag: $out"
 ok
 
