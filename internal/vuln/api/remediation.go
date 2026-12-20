@@ -55,6 +55,17 @@ func (s *Server) reconcileReport(rep model.Report) (reopened, remediated int) {
 // snapshot Record dedupes by (asset, scan_id), and read-model projection is
 // replace-by-host.
 func (s *Server) deriveReport(ctx context.Context, rep model.Report, snapshotSource string) (reopened, remediated int, err error) {
+	// Historical endpoint reports were stored before host binding was enforced
+	// and some carry an application/package name in finding.asset. Reclassify
+	// those findings to the report host during derivation (never to another
+	// host); new cross-host uploads are still rejected at ingestion, and
+	// direct remediation calls remain strict. Network reports keep their
+	// explicit per-target asset principal.
+	if reclass, n := reclassifyEndpointFindingAssets(rep); n > 0 {
+		s.log.Warn("reclassified historical finding assets to report host", "report", rep.ReportID,
+			"host", rep.Metadata.Host, "count", n)
+		rep = reclass
+	}
 	policy := remediate.PolicyFromSettings(s.mustSettings())
 	created, updated, reopened, rerr := s.remediate.Reconcile(rep, policy)
 	if rerr != nil {
@@ -118,6 +129,33 @@ func (s *Server) deriveReport(ctx context.Context, rep model.Report, snapshotSou
 		return reopened, remediated, fmt.Errorf("refresh read model: %w", merr)
 	}
 	return reopened, remediated, nil
+}
+
+// reclassifyEndpointFindingAssets makes a copy of an endpoint/SBOM report with
+// any mismatched finding.asset set to the report host. It returns the count of
+// reclassified findings; network reports are left untouched.
+func reclassifyEndpointFindingAssets(rep model.Report) (model.Report, int) {
+	mode := strings.ToLower(strings.TrimSpace(rep.Metadata.Mode))
+	host := strings.TrimSpace(rep.Metadata.Host)
+	if mode == "network" || host == "" {
+		return rep, 0
+	}
+	changed := 0
+	var findings []model.Finding
+	for i, f := range rep.Findings {
+		if a := strings.TrimSpace(f.Asset); a != "" && !strings.EqualFold(a, host) {
+			if findings == nil {
+				findings = append([]model.Finding(nil), rep.Findings...)
+			}
+			findings[i].Asset = host
+			changed++
+		}
+	}
+	if changed == 0 {
+		return rep, 0
+	}
+	rep.Findings = findings
+	return rep, changed
 }
 
 // backfillRemediation reconciles the newest stored report per host once at startup.

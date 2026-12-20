@@ -70,7 +70,7 @@ func TestAbsenceReconciliationDoesNotTouchOtherHosts(t *testing.T) {
 	}
 }
 
-func TestLegacyEndpointMismatchIsQuarantinedWithoutMutatingTarget(t *testing.T) {
+func TestLegacyEndpointMismatchIsReclassifiedWithoutMutatingTarget(t *testing.T) {
 	srv, _ := newTestServer(t)
 	ctx := context.Background()
 	seed := model.Report{ReportID: "B-SEED",
@@ -101,7 +101,13 @@ func TestLegacyEndpointMismatchIsQuarantinedWithoutMutatingTarget(t *testing.T) 
 	}
 	after, _ := srv.remediate.List(ctx, remediate.Filter{Asset: "hostB"}, remediate.DefaultPolicy())
 	if len(after) != 1 || after[0].State != before[0].State || after[0].ReportID != before[0].ReportID {
-		t.Fatalf("quarantined report mutated hostB: before=%+v after=%+v", before, after)
+		t.Fatalf("reclassified report mutated hostB: before=%+v after=%+v", before, after)
+	}
+	// The historical finding is reclassified onto the report's own host, never
+	// onto the host named inside the finding.
+	onHostA, _ := srv.remediate.List(ctx, remediate.Filter{Asset: "hostA"}, remediate.DefaultPolicy())
+	if len(onHostA) != 1 || onHostA[0].VulnerabilityID != "CVE-2026-8891" {
+		t.Fatalf("historical finding was not reclassified to report host: %+v", onHostA)
 	}
 }
 
