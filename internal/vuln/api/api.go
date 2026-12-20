@@ -219,6 +219,7 @@ func New(opts Options) (*Server, error) {
 		improve:        improveEngine,
 		jobs:           newJobManager(),
 		scanSem:        make(chan struct{}, opts.MaxConcurrentScans),
+		getenv:         opts.Getenv,
 		mux:            http.NewServeMux(),
 		log:            opts.Logger,
 		started:        opts.Now(),

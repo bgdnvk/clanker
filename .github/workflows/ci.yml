@@ -202,7 +202,12 @@ jobs:
 
       - name: Install Playwright browser
         working-directory: web
-        run: npx playwright install --with-deps ${{ matrix.browser }}
+        run: |
+          # The runner image can ship a Microsoft apt repository that rejects the
+          # current Ubuntu release (no signed InRelease), which breaks every
+          # `apt-get update` in `--with-deps`; browser dependencies come from Ubuntu.
+          sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -print -delete
+          npx playwright install --with-deps ${{ matrix.browser }}
 
       - name: Build the deterministic e2e fixture
         run: |
