@@ -29,6 +29,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
+	schema "github.com/bgdnvk/clanker/internal/vuln/schema"
 	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 	"github.com/bgdnvk/clanker/internal/vuln/ticketing"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
@@ -122,8 +123,13 @@ type Server struct {
 	// snapshot caches the filtered intelligence snapshot agents pull.
 	snapshot snapshotCache
 	// readModelMu serializes projection/allocation of pending read-model hosts.
-	readModelMu  sync.Mutex
-	derivationMu sync.Mutex
+	readModelMu sync.Mutex
+	// bgLoopMu protects background loop status/panic supervision.
+	bgLoopMu sync.Mutex
+	bgLoops  map[string]*bgLoopStatus
+	// maintenanceRun is a single-flight gate for maintenance sweeps.
+	maintenanceRun sync.Mutex
+	derivationMu   sync.Mutex
 	// syncViewCached memoizes the intelligence status view between polls.
 	syncViewCached *intelSyncView
 	syncViewAt     time.Time
@@ -313,7 +319,7 @@ func New(opts Options) (*Server, error) {
 	// jobs, so they keep the explicit synchronous build.
 	if !s.opts.DisableBackgroundJobs {
 		s.adoptSnapshot()
-		go s.ensureSnapshotWarm(false)
+		s.runGuarded("snapshot_warm", func() { s.ensureSnapshotWarm(false) })
 	}
 	return s, nil
 }
@@ -359,6 +365,7 @@ func (s *Server) Listen(addr string) error {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/ready", s.handleReady)
 	s.mux.HandleFunc("GET /api/auth/session", s.handleAuthSession)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
@@ -620,6 +627,39 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleReady is the load-balancer readiness probe. Unlike /api/health
+// (liveness), it checks the database, schema version, writable directories,
+// and failed derivations. Error details are logged, not exposed publicly.
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	report := s.readyCheck(r.Context())
+	code := http.StatusOK
+	if !report.Ready {
+		code = http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, report)
+}
+
+const schemaCurrentVersion = schema.CurrentVersion
+
+func (s *Server) schemaVersion(ctx context.Context) (int, error) {
+	return schema.Version(ctx, s.store.DB())
+}
+
+func (s *Server) checkWritableDirs() error {
+	dir := filepath.Dir(s.opts.CachePath)
+	if s.opts.CachePath == "" || s.opts.CachePath == ":memory:" {
+		dir = os.TempDir()
+	}
+	f, err := os.CreateTemp(dir, ".ready-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
 // buildCapabilities is the single authoritative list of what this build
 // implements. Values describe build capability, not per-request configuration:
 // whether a feature is configured or enabled (release base, token, AI provider)
@@ -654,6 +694,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"capabilities": s.capabilities(),
 		"read_model":   s.readModelStatusNow(r.Context()),
 		"derivations":  s.derivationStatusNow(r.Context()),
+		"background":   s.backgroundStatusNow(),
 		"release": map[string]any{
 			"published": s.opts.ReleaseBase != "",
 			"base_url":  s.opts.ReleaseBase,

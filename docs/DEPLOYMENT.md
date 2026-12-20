@@ -231,3 +231,22 @@ bits are meaningful). Run `chmod 600` and `chown` to the service account before
 starting the server or agent. Enrollment tokens remain single-use and are
 capped at 24 hours; the dashboard warns that copied install commands contain
 the token and shell history may retain it.
+
+
+## Readiness and background supervision
+
+`GET /api/health` is the liveness probe: it does not fail when storage is
+broken, so an orchestrator does not kill-loop a process that can still answer
+requests. `GET /api/ready` is the readiness probe: it checks SQLite (`SELECT 1`),
+the schema version, cache-directory writability, and failed report derivations,
+returning `503` with `ready: false` when any check fails. Error details stay in
+the server log; the public response carries only check names and pass/fail
+states.
+
+The maintenance, intelligence-sync, derivation-repair, and snapshot warm-up
+background tasks are supervised: panics are logged with a stack trace and the
+loop continues on its next tick instead of dying silently. Authenticated
+`/api/meta` exposes a `background` map with each loop's run count, panic count,
+consecutive failures, last success/error time, and next due time. Maintenance
+sweeps are single-flight, so overlapping ticks cannot duplicate digest
+webhooks, feed refreshes, or pruning.

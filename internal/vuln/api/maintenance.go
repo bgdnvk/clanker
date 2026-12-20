@@ -34,16 +34,7 @@ func (s *Server) startMaintenance() {
 		return
 	}
 	interval := s.maintenanceInterval()
-	go func() {
-		// Startup pass: an acceptance that expired while the server was down must not wait
-		// for the first tick, and neither must a stale queue.
-		s.runMaintenance(context.Background())
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for range ticker.C {
-			s.runMaintenance(context.Background())
-		}
-	}()
+	s.startSupervisedLoop(s.bgCtx, "maintenance", interval, true, s.runMaintenance)
 	s.log.Info("maintenance loop started", "interval", interval.String())
 }
 
@@ -58,11 +49,19 @@ func (s *Server) maintenanceInterval() time.Duration {
 	return 15 * time.Minute
 }
 
-func (s *Server) runMaintenance(ctx context.Context) {
+func (s *Server) runMaintenance(ctx context.Context) error {
+	// Single-flight: concurrent ticks (or a manual repair overlapping the ticker)
+	// must not duplicate digest webhooks, feed refreshes or prune work.
+	if !s.maintenanceRun.TryLock() {
+		return nil
+	}
+	defer s.maintenanceRun.Unlock()
+	var firstErr error
 	if s.remediate != nil {
 		expired, err := s.remediate.ExpireAcceptances(ctx)
 		if err != nil {
 			s.log.Warn("expire acceptances failed", "err", err)
+			firstErr = err
 		}
 		for _, item := range expired {
 			s.log.Info("risk acceptance expired; finding reopened", "id", item.ID,
@@ -75,6 +74,9 @@ func (s *Server) runMaintenance(ctx context.Context) {
 		cutoff := time.Now().UTC().AddDate(0, 0, -s.opts.RetentionDays).Format(time.RFC3339)
 		if removed, err := s.store.PruneRuns(ctx, cutoff); err != nil {
 			s.log.Warn("prune history failed", "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		} else if removed > 0 {
 			s.log.Info("pruned stored assessments", "removed", removed, "older_than_days", s.opts.RetentionDays)
 			s.store.AppendAudit(ctx, auditEntry("system", "maintenance.prune",
@@ -84,12 +86,24 @@ func (s *Server) runMaintenance(ctx context.Context) {
 			// stale; reconcile the materialized read model immediately.
 			if err := s.initializeReadModel(ctx); err != nil {
 				s.log.Warn("refresh read model after retention prune", "err", err)
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
-	s.repairPendingDerivations(ctx, 100)
-	s.refreshFeedsIfDue(ctx)
+	if _, failed := s.repairPendingDerivations(ctx, 100); failed > 0 {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("%d report derivations failed", failed)
+		}
+	}
+	if err := s.refreshFeedsIfDue(ctx); err != nil {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
 	s.notifyDigest(ctx)
+	return firstErr
 }
 
 // refreshFeedsIfDue keeps KEV and EPSS current on a schedule.
@@ -97,7 +111,7 @@ func (s *Server) runMaintenance(ctx context.Context) {
 // Priority and SLA depend on them: a stale "known exploited" list quietly downgrades work
 // that is being exploited right now. The dashboard shows freshness, but showing it is not
 // the same as keeping it fresh.
-func (s *Server) refreshFeedsIfDue(ctx context.Context) {
+func (s *Server) refreshFeedsIfDue(ctx context.Context) error {
 	settings := s.mustSettings()
 	hours := 24
 	if raw := strings.TrimSpace(settings["feeds.refresh_hours"]); raw != "" {
@@ -107,16 +121,17 @@ func (s *Server) refreshFeedsIfDue(ctx context.Context) {
 	}
 	if last := strings.TrimSpace(settings["feeds.last_refresh"]); last != "" {
 		if ts, err := time.Parse(time.RFC3339, last); err == nil && time.Since(ts) < time.Duration(hours)*time.Hour {
-			return
+			return nil
 		}
 	}
 	if _, err := scan.UpdateFeeds(ctx, s.opts.CachePath, false, io.Discard); err != nil {
 		s.log.Warn("scheduled feed refresh failed", "err", err)
-		return
+		return err
 	}
 	s.store.SetSetting(ctx, "feeds.last_refresh", time.Now().UTC().Format(time.RFC3339))
 	s.store.AppendAudit(ctx, auditEntry("system", "feeds.refresh", "", fmt.Sprintf("interval=%dh", hours), ""))
 	s.log.Info("vulnerability intelligence refreshed on schedule", "interval_hours", hours)
+	return nil
 }
 
 // handleMaintenanceRun lets an operator trigger the sweeps (useful after changing policy).

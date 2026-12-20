@@ -46,6 +46,7 @@ const (
 // agent bearer token inside the handler (an endpoint has no browser session).
 var publicAPIPaths = map[string]bool{
 	"/api/health":         true,
+	"/api/ready":          true,
 	"/api/auth/session":   true,
 	"/api/auth/login":     true,
 	"/api/auth/logout":    true,

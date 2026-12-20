@@ -42,14 +42,10 @@ func (s *Server) startIntelligenceSync() {
 		return
 	}
 	interval := s.intelligenceSyncInterval()
-	go func() {
-		s.runIntelligenceSync(context.Background())
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for range ticker.C {
-			s.runIntelligenceSync(context.Background())
-		}
-	}()
+	s.startSupervisedLoop(s.bgCtx, "intelligence_sync", interval, true, func(ctx context.Context) error {
+		s.runIntelligenceSync(ctx)
+		return nil
+	})
 	s.log.Info("intelligence sync loop started", "interval", interval.String())
 }
 

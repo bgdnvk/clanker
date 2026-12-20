@@ -18,6 +18,7 @@ var routePermissions = []struct {
 	want            auth.Permission
 }{
 	{"GET", "/api/health", auth.PermRead},
+	{"GET", "/api/ready", auth.PermRead},
 	{"GET", "/api/auth/session", auth.PermRead},
 	{"POST", "/api/auth/login", auth.PermWrite},
 	{"POST", "/api/auth/logout", auth.PermWrite},

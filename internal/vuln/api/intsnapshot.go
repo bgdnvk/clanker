@@ -184,7 +184,7 @@ func (s *Server) intelSnapshot(ctx context.Context) (string, string, error) {
 		// timeout on a large dataset and 504 the agent.
 		path, sum := s.snapshot.path, s.snapshot.sha256
 		s.snapshot.mu.Unlock()
-		go s.ensureSnapshotWarm(false)
+		s.runGuarded("snapshot_warm", func() { s.ensureSnapshotWarm(false) })
 		return path, sum, nil
 	}
 	if s.snapshot.building {
@@ -400,7 +400,7 @@ func (s *Server) invalidateIntelSnapshot() {
 		}
 		return
 	}
-	go s.ensureSnapshotWarm(true)
+	s.runGuarded("snapshot_warm", func() { s.ensureSnapshotWarm(true) })
 }
 
 // buildSnapshot copies the intelligence tables into a fresh database file.

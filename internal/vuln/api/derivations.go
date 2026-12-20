@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
@@ -122,18 +123,13 @@ func (s *Server) startDerivations() {
 	if s.opts.DisableBackgroundJobs {
 		return
 	}
-	go func() {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-s.bgCtx.Done():
-				return
-			case <-ticker.C:
-				s.repairPendingDerivations(s.bgCtx, 100)
-			}
+	s.startSupervisedLoop(s.bgCtx, "derivations", 5*time.Second, false, func(ctx context.Context) error {
+		_, failed := s.repairPendingDerivations(ctx, 100)
+		if failed > 0 {
+			return fmt.Errorf("%d report derivations failed", failed)
 		}
-	}()
+		return nil
+	})
 }
 
 // derivationStatusNow is the API/meta health view of the derivation outbox.

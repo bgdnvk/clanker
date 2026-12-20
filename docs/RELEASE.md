@@ -40,8 +40,13 @@ the `clanker-guard-agent` release repository with the pinned signing key.
 The Playwright WebKit project previously timed out loading `/reports` on CI.
 The apt-install failure on the runner was fixed by removing the stale Microsoft
 apt source before `playwright install --with-deps`, and the reports spec waits
-for the API-backed row rather than assuming an instant render. Before a
-release, run the reports spec repeatedly for WebKit:
+for the API-backed row rather than assuming an instant render. Video recording
+is disabled (traces and screenshots still retain failures) to reduce renderer
+memory pressure. Firefox is the only project with a CI-only single retry: its
+headless renderer has crashed ("frame.evaluate: Page crashed") during the heavy
+asset-detail axe scan, which is a browser crash rather than an assertion
+failure; WebKit and Chromium stay at zero retries. Before a release, run the
+reports spec repeatedly for WebKit:
 
 ```
 cd web && npx playwright test --project=webkit e2e/reports.spec.ts --repeat-each=3
