@@ -46,6 +46,7 @@ const (
 // agent bearer token inside the handler (an endpoint has no browser session).
 var publicAPIPaths = map[string]bool{
 	"/api/health":         true,
+	"/api/ready":          true,
 	"/api/auth/session":   true,
 	"/api/auth/login":     true,
 	"/api/auth/logout":    true,
@@ -145,6 +146,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		// Retry-After lets a well-behaved client back off instead of hammering.
 		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())+1))
 		s.log.Warn("sign-in rate limited", "remote", ip, "retry_after", retryAfter.String())
+		s.auditAs(r, "anonymous", "auth.login_rate_limited", "", "retry_after="+retryAfter.String())
 		writeError(w, http.StatusTooManyRequests, "too_many_attempts",
 			"too many failed sign-in attempts; wait a few minutes and try again")
 		return
@@ -156,6 +158,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		// One message for both causes: distinguishing them would confirm which
 		// usernames exist, and would tell an attacker that an account is disabled.
 		s.log.Warn("sign-in rejected", "remote", ip, "user", username)
+		s.auditAs(r, "anonymous", "auth.login_failed", username, "invalid credentials")
 		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid username or password")
 		return
 	}

@@ -253,6 +253,23 @@ See `CLANKER_ENGINEERING_ASSESSMENT.md` for the full evidence record, scorecard,
 
 ## P2 — Medium priority
 
+> **Implementation status (2026-12-20):** P2-1 (transactional/ordered
+> reconciliation and case-insensitive unique fleet hosts), P2-2 (credential file
+> permissions fail closed, encrypted settings secrets, 0600 backups, shared
+> pinned outbound validator/dialer for webhooks and ticketing, enrollment token
+> cap/warning), P2-3 (admin-only hash-chained append-only audit with signed
+> export and coverage for auth/AI/agent/automation actions), P2-4 (versioned
+> atomic snapshot manifest, verified adoption, snapshot-safe retention and
+> reference cleanup), P2-5 (schema ledger/PRAGMA versioning, fail-closed newer
+> schema, verified pre-deploy backups, dirty-tree refusal, immutable image tags
+> and automatic rollback/restore), P2-6 (liveness vs readiness checks,
+> supervised background loops with panic recovery/status, single-flight
+> maintenance) and P2-9 (master protection, SHA-pinned actions and fixed
+> security tool versions, race-detector job, keyless-signed SBOM/provenance
+> release workflow, WebKit reports stabilization/repeat runs) are implemented
+> with regression tests. Remaining P2 items (P2-7, P2-8, P2-10, P2-11, P2-12)
+> remain open.
+
 ### P2-1 — Make reconciliation transactional, ordered, and fleet hosts unique
 
 - **Problem:** Remediation reconciliation is non-transactional read-modify-write per finding/item with no per-host serialization or chronology check; unlimited concurrent scans can interleave reports and lose updates or mark an item pending verification while a newer report still contains it. Fleet hostnames are not unique or case-normalized: `agents.host` has no unique index, enrollment check-then-insert is outside a transaction, and `agentByHost` is case-sensitive while removal/report checks fold case; concurrent enrollments can create duplicates or rotate a token twice, and case variants split assets/trends.

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bgdnvk/clanker/internal/securefile"
 )
 
 // DefaultGitHubAPIURL is the public GitHub REST API origin.
@@ -44,6 +46,9 @@ func DefaultGitHubConfigPath() string {
 // LoadGitHub reads the GitHub configuration. A missing file means "not configured".
 func LoadGitHub(path string) (GitHubSettings, error) {
 	var s GitHubSettings
+	if err := securefile.Check0600(path); err != nil {
+		return s, err
+	}
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator-configured GitHub credential file path
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -69,25 +74,7 @@ func SaveGitHub(path string, s GitHubSettings) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) // #nosec G304 -- temp file beside the operator-configured GitHub credential path
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(raw); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
+	return securefile.WriteFile0600(path, append(raw, '\n'))
 }
 
 // WithGitHubEnv overlays deployment environment variables over the file.

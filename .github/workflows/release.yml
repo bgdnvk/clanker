@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (for example v0.15.61)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign, attest and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Verify branch protection and resolve release variables
+        id: vars
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash scripts/check-branch-protection.sh
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          case "$tag" in
+            v[0-9]*) ;;
+            *) echo "error: release tag must start with v<version>: $tag" >&2; exit 1 ;;
+          esac
+          version="${tag#v}"
+          file_version="$(tr -d '[:space:]' < VERSION)"
+          if [ "$version" != "$file_version" ]; then
+            echo "error: tag $tag does not match VERSION file ($file_version)" >&2
+            exit 1
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "image=$image"
+            echo "image_name=${image%%:*}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing Clanker Guard $version from $GITHUB_SHA"
+
+      - name: Run release smoke tests
+        run: |
+          go test -short -count=1 -timeout=15m ./internal/vuln/... ./cmd/clanker-guard-agent
+          go vet ./internal/vuln/... ./internal/securefile/... ./cmd/clanker-guard-agent
+
+      - name: Build UI and static server
+        run: |
+          (cd web && npm ci && npm run build)
+          mkdir -p dist/context
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-s -w -X github.com/bgdnvk/clanker/cmd.Version=${{ steps.vars.outputs.version }}" \
+            -o dist/context/clanker .
+          cp -r web/dist dist/context/web
+          cp /etc/ssl/certs/ca-certificates.crt dist/context/ca-certificates.crt
+          ./dist/context/clanker --help >/dev/null
+          printf '%s\n' \
+            'FROM scratch' \
+            'COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt' \
+            'COPY clanker /usr/local/bin/clanker' \
+            'COPY web /web' \
+            'VOLUME ["/data", "/config"]' \
+            'EXPOSE 8787' \
+            'ENTRYPOINT ["/usr/local/bin/clanker", "vuln", "serve"]' > dist/context/Dockerfile
+          docker build -t "${{ steps.vars.outputs.image }}" dist/context
+          tar -czf "dist/clanker-guard-${{ steps.vars.outputs.version }}-linux-amd64.tar.gz" \
+            -C dist/context clanker web ca-certificates.crt
+          (cd dist && sha256sum "clanker-guard-${{ steps.vars.outputs.version }}-linux-amd64.tar.gz" > SHA256SUMS)
+
+      - name: Generate source SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/clanker-guard-${{ steps.vars.outputs.version }}.spdx.json
+          upload-artifact: false
+
+      - name: Generate container image SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          image: ${{ steps.vars.outputs.image }}
+          format: spdx-json
+          output-file: dist/clanker-guard-${{ steps.vars.outputs.version }}-image.spdx.json
+          upload-artifact: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+
+      - name: Sign release artifacts (keyless OIDC)
+        env:
+          COSIGN_EXPERIMENTAL: '1'
+        run: |
+          for f in dist/clanker-guard-*.tar.gz dist/SHA256SUMS dist/*.spdx.json; do
+            cosign sign-blob --yes --bundle "${f}.bundle" "$f"
+          done
+
+      - name: Attest build provenance for release artifacts
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: 'dist/*'
+
+      - name: Push image and sign it
+        id: push
+        run: |
+          image="${{ steps.vars.outputs.image }}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$image"
+          digest="$(docker inspect -f '{{index .RepoDigests 0}}' "$image" | cut -d@ -f2)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          cosign sign --yes "${{ steps.vars.outputs.image_name }}@${digest}"
+
+      - name: Attest container image provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ steps.vars.outputs.image_name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.vars.outputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --generate-notes --title "Clanker Guard ${{ steps.vars.outputs.version }}"
+          fi

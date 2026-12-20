@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // Ingestion.
@@ -61,6 +63,12 @@ type SyncState struct {
 
 // EnsureSchema creates the advisory tables (additive; safe on an existing cache).
 func EnsureSchema(db *sql.DB) error {
+	if db == nil {
+		return fmt.Errorf("schema database is nil")
+	}
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		return err
+	}
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS msrc_products (
 			product_id TEXT PRIMARY KEY,

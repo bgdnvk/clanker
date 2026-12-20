@@ -113,8 +113,8 @@ func TestSettingsValidationIsAtomicAndSecretNeedsExplicitClear(t *testing.T) {
 	if v, _, _ := srv.store.Setting(ctx, "policy.fail_on"); v != "critical" {
 		t.Fatalf("partial policy write happened: %q", v)
 	}
-	if v, _, _ := srv.store.Setting(ctx, "notify.webhook_secret"); v != "top-secret" {
-		t.Fatalf("partial secret write happened: %q", v)
+	if v, _, _ := srv.store.Setting(ctx, "notify.webhook_secret"); srv.revealSecret("notify.webhook_secret", v) != "top-secret" || v == "top-secret" {
+		t.Fatalf("partial secret write happened or secret stored in plaintext: %q", v)
 	}
 
 	// Saving operations with a blank secret keeps the stored secret and policy.
@@ -126,7 +126,7 @@ func TestSettingsValidationIsAtomicAndSecretNeedsExplicitClear(t *testing.T) {
 	}, nil); rec.Code != http.StatusOK {
 		t.Fatalf("blank secret save = %d: %s", rec.Code, rec.Body.String())
 	}
-	if v, _, _ := srv.store.Setting(ctx, "notify.webhook_secret"); v != "top-secret" {
+	if v, _, _ := srv.store.Setting(ctx, "notify.webhook_secret"); srv.revealSecret("notify.webhook_secret", v) != "top-secret" {
 		t.Fatalf("blank secret wiped stored secret: %q", v)
 	}
 	if v, _, _ := srv.store.Setting(ctx, "policy.fail_on"); v != "critical" {

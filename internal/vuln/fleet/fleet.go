@@ -22,7 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // States an endpoint can report. Anything else is refused rather than stored, so
@@ -175,12 +178,24 @@ const enrollTokenKey = "agents.enroll_token"
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+	// mu serialises enrollment so a check-then-insert race cannot create two
+	// active agents for the same hostname within one process. The partial unique
+	// index below is the database-level backstop across processes.
+	mu sync.Mutex
+}
+
+type sqlQuerier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // New prepares the fleet tables. db is the cache database the API already opened.
 func New(db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("fleet: nil database")
+	}
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		return nil, err
 	}
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("initialise fleet tables: %w", err)
@@ -202,7 +217,82 @@ func New(db *sql.DB) (*Store, error) {
 	if _, err := db.Exec(taskIndexes); err != nil {
 		return nil, fmt.Errorf("initialise agent task indexes: %w", err)
 	}
+	if err := migrateActiveHostUniqueness(db); err != nil {
+		return nil, err
+	}
 	return &Store{db: db, now: func() time.Time { return time.Now().UTC() }}, nil
+}
+
+// migrateActiveHostUniqueness resolves legacy duplicate active enrollments for
+// the same hostname (case-insensitive) without deleting data. The newest
+// enrollment stays active; older duplicates are revoked and stay queryable for
+// history. A partial unique index then makes a second active agent impossible.
+func migrateActiveHostUniqueness(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("migrate fleet host uniqueness: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT lower(host) FROM agents WHERE revoked = 0
+		GROUP BY lower(host) HAVING COUNT(*) > 1`)
+	if err != nil {
+		return fmt.Errorf("inspect duplicate active hosts: %w", err)
+	}
+	var duplicates []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			rows.Close()
+			return err
+		}
+		duplicates = append(duplicates, h)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, host := range duplicates {
+		idRows, err := tx.Query(`SELECT id FROM agents WHERE revoked = 0 AND lower(host) = ?
+			ORDER BY enrolled_at DESC, id DESC`, host)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for idRows.Next() {
+			var id string
+			if err := idRows.Scan(&id); err != nil {
+				idRows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := idRows.Err(); err != nil {
+			idRows.Close()
+			return err
+		}
+		idRows.Close()
+		for _, id := range ids[1:] {
+			if _, err := tx.Exec(`UPDATE agents SET revoked = 1, state = ?, message = ?
+				WHERE id = ?`, StateError, "duplicate hostname quarantined during migration", id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
+				VALUES (?,?,?,?,?,?)`, id, now, StateError, "", 0,
+				"duplicate hostname quarantined during migration"); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_active_host
+		ON agents(lower(host)) WHERE revoked = 0`); err != nil {
+		return fmt.Errorf("create active host uniqueness index: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit fleet host uniqueness migration: %w", err)
+	}
+	return nil
 }
 
 // SetClock is for tests.
@@ -302,12 +392,19 @@ func (s *Store) Enroll(ctx context.Context, host, osName, version, proofOfPosses
 	if host == "" {
 		return Agent{}, "", errors.New("host is required")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.now()
 	host = truncate(host, 255)
 	osName = truncate(osName, 120)
 	version = truncate(version, 64)
 
-	existing, err := s.agentByHost(ctx, host)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Agent{}, "", err
+	}
+	defer tx.Rollback()
+	existing, err := s.agentByHostQ(ctx, tx, host)
 	if err != nil {
 		return Agent{}, "", err
 	}
@@ -324,7 +421,7 @@ func (s *Store) Enroll(ctx context.Context, host, osName, version, proofOfPosses
 		if err != nil {
 			return Agent{}, "", err
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE agents SET
+		if _, err := tx.ExecContext(ctx, `UPDATE agents SET
 			token_hash = ?, os = CASE WHEN ? <> '' THEN ? ELSE os END,
 			version = CASE WHEN ? <> '' THEN ? ELSE version END,
 			state = ?, phase = '', percent = 0, message = ?, last_seen = ?
@@ -334,9 +431,12 @@ func (s *Store) Enroll(ctx context.Context, host, osName, version, proofOfPosses
 			now.Format(time.RFC3339), existing.ID); err != nil {
 			return Agent{}, "", err
 		}
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
 			VALUES (?,?,?,?,?,?)`, existing.ID, now.Format(time.RFC3339), StateEnrolled, "", 0,
 			"re-enrolled with proof of possession"); err != nil {
+			return Agent{}, "", err
+		}
+		if err := tx.Commit(); err != nil {
 			return Agent{}, "", err
 		}
 		a, err := s.Get(ctx, existing.ID)
@@ -365,31 +465,42 @@ func (s *Store) Enroll(ctx context.Context, host, osName, version, proofOfPosses
 	}
 	lastSeen := now
 	a.LastSeen = &lastSeen
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO agents
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agents
 		(id, host, os, version, token_hash, state, phase, percent, message, findings, last_report_id, enrolled_at, last_seen, revoked)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0)`,
 		a.ID, a.Host, a.OS, a.Version, hashToken(token), a.State, "", 0, a.Message, 0, "",
 		now.Format(time.RFC3339), now.Format(time.RFC3339)); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return Agent{}, "", ErrIdentityConflict
+		}
 		return Agent{}, "", err
 	}
 	// A fresh enrollment brings the host back into the assets list.
-	if err := s.UnmarkAssetRemoved(ctx, a.Host); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM removed_assets WHERE host = ?`, strings.ToLower(a.Host)); err != nil {
+		return Agent{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
 		return Agent{}, "", err
 	}
 	return a, token, nil
 }
 
 // agentByHost returns the newest non-revoked record for a hostname, if any.
+// Hostname comparison is case-insensitive.
 func (s *Store) agentByHost(ctx context.Context, host string) (*Agent, error) {
+	return s.agentByHostQ(ctx, s.db, host)
+}
+
+func (s *Store) agentByHostQ(ctx context.Context, q sqlQuerier, host string) (*Agent, error) {
 	var (
 		a        Agent
 		enrolled string
 		lastSeen sql.NullString
 		revoked  int
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
+	err := q.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
 		findings, last_report_id, enrolled_at, last_seen, revoked, token_hash FROM agents
-		WHERE host = ? AND revoked = 0 ORDER BY enrolled_at DESC LIMIT 1`, host).
+		WHERE lower(host) = lower(?) AND revoked = 0 ORDER BY enrolled_at DESC, id DESC LIMIT 1`, strings.TrimSpace(host)).
 		Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
 			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.hash)
 	if errors.Is(err, sql.ErrNoRows) {

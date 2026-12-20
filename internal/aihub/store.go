@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/configdir"
+
+	"github.com/bgdnvk/clanker/internal/securefile"
 )
 
 // Store persists AI settings, credentials and the model catalog.
@@ -230,6 +232,9 @@ func (s *Store) loadKey() ([]byte, error) {
 		}
 		s.key = raw
 		return s.key, nil
+	}
+	if err := securefile.Check0600(s.keyPath); err != nil {
+		return nil, fmt.Errorf("AI master key: %w", err)
 	}
 	if raw, err := os.ReadFile(s.keyPath); err == nil && len(raw) >= 32 {
 		s.key = raw[:32]
@@ -496,7 +501,10 @@ func readJSON(path string, out any) error {
 }
 
 func readJSONOk(path string, out any) (bool, error) {
-	raw, err := os.ReadFile(path)
+	if err := securefile.Check0600(path); err != nil {
+		return false, err
+	}
+	raw, err := os.ReadFile(path) // #nosec G304 -- AI settings, credential and catalog files live under the operator-configured AI directory
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
@@ -523,27 +531,5 @@ func writeJSON(path string, v any) error {
 // writeFile0600 writes atomically: a partially written credentials file is a lost
 // credential, so the rename does the commit.
 func writeFile0600(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, path)
+	return securefile.WriteFile0600(path, data)
 }

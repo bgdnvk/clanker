@@ -30,6 +30,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bgdnvk/clanker/internal/vuln/outbound"
 )
 
 // Config is everything the client needs. It is built from the credential file and the
@@ -165,7 +167,7 @@ func NewClient(cfg Config, log *slog.Logger) (*Client, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return nil, ErrNotConfigured
 	}
-	base, err := ValidateBaseURL(cfg.BaseURL, cfg.AllowInsecureHTTP)
+	base, resolved, err := validateBaseURLResolved(cfg.BaseURL, cfg.AllowInsecureHTTP)
 	if err != nil {
 		return nil, err
 	}
@@ -180,24 +182,23 @@ func NewClient(cfg Config, log *slog.Logger) (*Client, error) {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	origin := base.Scheme + "://" + base.Host
+	// The pinned transport dials only the addresses validated above, so a DNS
+	// answer changing between validation and request cannot redirect the token.
+	client := outbound.ClientFor(resolved, timeout, func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many redirects")
+		}
+		if req.URL.Scheme+"://"+req.URL.Host != origin {
+			return fmt.Errorf("refusing to follow a redirect to %s", req.URL.Host)
+		}
+		return nil
+	})
 	return &Client{
 		base:    base,
 		token:   cfg.Token,
 		log:     log,
 		timeout: timeout,
-		http: &http.Client{
-			Timeout: timeout,
-			// A redirect to another host would take the token with it.
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 3 {
-					return errors.New("too many redirects")
-				}
-				if req.URL.Scheme+"://"+req.URL.Host != origin {
-					return fmt.Errorf("refusing to follow a redirect to %s", req.URL.Host)
-				}
-				return nil
-			},
-		},
+		http:    client,
 	}, nil
 }
 
@@ -212,64 +213,63 @@ const DefaultTimeout = 15 * time.Second
 // resolves to is private. Cloud metadata addresses are refused outright, in both schemes,
 // because "it resolved to a private range" is not the same as "it is a GitLab server".
 func ValidateBaseURL(raw string, allowInsecure bool) (*url.URL, error) {
+	u, _, err := validateBaseURLResolved(raw, allowInsecure)
+	return u, err
+}
+
+func validateBaseURLResolved(raw string, allowInsecure bool) (*url.URL, outbound.Resolved, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, ErrNotConfigured
+		return nil, outbound.Resolved{}, ErrNotConfigured
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("GitLab URL is not a valid URL: %w", err)
+		return nil, outbound.Resolved{}, fmt.Errorf("GitLab URL is not a valid URL: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("GitLab URL must start with http:// or https://")
+		return nil, outbound.Resolved{}, fmt.Errorf("GitLab URL must start with http:// or https://")
 	}
 	if u.Host == "" {
-		return nil, errors.New("GitLab URL has no host")
+		return nil, outbound.Resolved{}, errors.New("GitLab URL has no host")
 	}
 	if u.User != nil {
-		return nil, errors.New("GitLab URL must not embed credentials; use the token field")
+		return nil, outbound.Resolved{}, errors.New("GitLab URL must not embed credentials; use the token field")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("GitLab URL must not include a query or fragment")
+		return nil, outbound.Resolved{}, errors.New("GitLab URL must not include a query or fragment")
 	}
-	host := u.Hostname()
-	if u.Scheme == "http" && !allowInsecure {
-		return nil, fmt.Errorf("%w: use https:// or enable \"allow plain HTTP\" for an internal test instance", ErrInsecureURL)
-	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
+	res, err := outbound.ValidateAndResolve(context.Background(), raw, outbound.Policy{
+		AllowPlainHTTP:           allowInsecure,
+		PlainHTTPRequiresPrivate: true,
+		AllowPrivate:             true,
+		AllowLoopback:            true,
+	})
 	if err != nil {
-		// Plain HTTP is only allowed when we can prove the destination is private, so an
-		// unresolvable name is a refusal rather than a connection attempt that would put
-		// the token on the wire.
-		if u.Scheme == "http" {
-			return nil, fmt.Errorf("%w: plain HTTP is only permitted for a private address and %s did not resolve",
-				ErrInsecureURL, host)
-		}
-		return nil, fmt.Errorf("%w: cannot resolve %s", ErrUnreachable, host)
-	}
-	for _, addr := range addrs {
-		if addr.IP.IsLinkLocalUnicast() || addr.IP.Equal(net.ParseIP("169.254.169.254")) {
-			return nil, fmt.Errorf("refusing to use a link-local address (%s) as a GitLab server", addr.IP)
-		}
-	}
-	if u.Scheme == "http" {
-		for _, addr := range addrs {
-			if !isPrivate(addr.IP) {
-				return nil, fmt.Errorf("%w: %s resolves to the public address %s", ErrInsecureURL, host, addr.IP)
+		switch {
+		case errors.Is(err, outbound.ErrInsecure):
+			return nil, res, fmt.Errorf("%w: %v", ErrInsecureURL, err)
+		case errors.Is(err, outbound.ErrUnreachable):
+			if u.Scheme == "http" {
+				return nil, res, fmt.Errorf("%w: plain HTTP is only permitted for a private address and %s did not resolve",
+					ErrInsecureURL, u.Hostname())
 			}
+			return nil, res, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		default:
+			return nil, res, err
 		}
 	}
 	// Trim a trailing /api/v4 so both spellings of the URL work.
 	u.Path = strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), "/api/v4")
 	u.RawPath = ""
-	return u, nil
+	res.URL = u
+	return u, res, nil
 }
 
 func isPrivate(ip net.IP) bool {
 	if ip.IsLoopback() || ip.IsPrivate() {
 		return true
 	}
-	return false
+	return len(ip) == net.IPv6len && (ip[0]&0xfe) == 0xfc
 }
 
 // apiURL builds an absolute URL for an API path, keeping any sub-path from the base.

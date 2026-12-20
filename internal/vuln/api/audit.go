@@ -1,12 +1,13 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
-
-	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bgdnvk/clanker/internal/vuln/intel"
 )
 
 // audit records one durable action against the diary table.
@@ -61,4 +62,41 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("audit action list failed", "err", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items), "actions": actions})
+}
+
+// handleAuditExport returns the full hash-chained audit diary with an HMAC
+// signature over the exported payload. Admin-only: the trail contains
+// operational details that viewers should not read.
+func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
+	entries, err := s.store.ExportAudit(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "audit_error", err.Error())
+		return
+	}
+	if err := s.store.VerifyAuditChain(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "audit_integrity_error", err.Error())
+		return
+	}
+	head := ""
+	if len(entries) > 0 {
+		head = entries[len(entries)-1].Hash
+	}
+	payload, err := json.Marshal(entries)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "audit_error", err.Error())
+		return
+	}
+	sig := ""
+	if s.secrets != nil {
+		if mac, merr := s.secrets.MAC("audit-export", payload); merr == nil {
+			sig = "hmac-sha256:" + mac
+		}
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="clanker-guard-audit.json"`)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"exported_at": time.Now().UTC().Format(time.RFC3339),
+		"head_hash":   head,
+		"entries":     entries,
+		"signature":   sig,
+	})
 }

@@ -41,8 +41,14 @@ func TestNVDKeyLifecycle(t *testing.T) {
 	}
 	got, ok, err := store.Setting(context.Background(), "nvd_api_key")
 	store.Close()
-	if err != nil || !ok || got != key {
-		t.Fatalf("stored key mismatch: %q %v %v", got, ok, err)
+	if err != nil || !ok {
+		t.Fatalf("stored key missing: %q %v %v", got, ok, err)
+	}
+	if got == key || strings.Contains(got, key) {
+		t.Fatalf("NVD key was stored in plaintext in SQLite: %q", got)
+	}
+	if dec := srv.revealSecret("nvd_api_key", got); dec != key {
+		t.Fatalf("stored key does not decrypt to the saved value: %q", dec)
 	}
 
 	// The feeds endpoint reports only the boolean, never the key.

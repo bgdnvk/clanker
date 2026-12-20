@@ -11,12 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/outbound"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 )
@@ -34,16 +34,7 @@ func (s *Server) startMaintenance() {
 		return
 	}
 	interval := s.maintenanceInterval()
-	go func() {
-		// Startup pass: an acceptance that expired while the server was down must not wait
-		// for the first tick, and neither must a stale queue.
-		s.runMaintenance(context.Background())
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for range ticker.C {
-			s.runMaintenance(context.Background())
-		}
-	}()
+	s.startSupervisedLoop(s.bgCtx, "maintenance", interval, true, s.runMaintenance)
 	s.log.Info("maintenance loop started", "interval", interval.String())
 }
 
@@ -58,11 +49,19 @@ func (s *Server) maintenanceInterval() time.Duration {
 	return 15 * time.Minute
 }
 
-func (s *Server) runMaintenance(ctx context.Context) {
+func (s *Server) runMaintenance(ctx context.Context) error {
+	// Single-flight: concurrent ticks (or a manual repair overlapping the ticker)
+	// must not duplicate digest webhooks, feed refreshes or prune work.
+	if !s.maintenanceRun.TryLock() {
+		return nil
+	}
+	defer s.maintenanceRun.Unlock()
+	var firstErr error
 	if s.remediate != nil {
 		expired, err := s.remediate.ExpireAcceptances(ctx)
 		if err != nil {
 			s.log.Warn("expire acceptances failed", "err", err)
+			firstErr = err
 		}
 		for _, item := range expired {
 			s.log.Info("risk acceptance expired; finding reopened", "id", item.ID,
@@ -71,10 +70,29 @@ func (s *Server) runMaintenance(ctx context.Context) {
 				fmt.Sprintf("asset=%s vuln=%s state=%s", item.Asset, item.VulnerabilityID, item.State), ""))
 		}
 	}
+	// Repair pending derivations (which creates remediation and trend points)
+	// before retention deletes anything, and backfill snapshots for retained
+	// legacy reports so pruning never removes a point history depends on.
+	if _, failed := s.repairPendingDerivations(ctx, 100); failed > 0 {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("%d report derivations failed", failed)
+		}
+	}
+	if s.trends != nil {
+		if _, err := s.trends.BackfillFromRuns(ctx); err != nil {
+			s.log.Warn("backfill trend snapshots before prune", "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
 	if s.opts.RetentionDays > 0 {
 		cutoff := time.Now().UTC().AddDate(0, 0, -s.opts.RetentionDays).Format(time.RFC3339)
 		if removed, err := s.store.PruneRuns(ctx, cutoff); err != nil {
 			s.log.Warn("prune history failed", "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		} else if removed > 0 {
 			s.log.Info("pruned stored assessments", "removed", removed, "older_than_days", s.opts.RetentionDays)
 			s.store.AppendAudit(ctx, auditEntry("system", "maintenance.prune",
@@ -84,12 +102,19 @@ func (s *Server) runMaintenance(ctx context.Context) {
 			// stale; reconcile the materialized read model immediately.
 			if err := s.initializeReadModel(ctx); err != nil {
 				s.log.Warn("refresh read model after retention prune", "err", err)
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
-	s.repairPendingDerivations(ctx, 100)
-	s.refreshFeedsIfDue(ctx)
+	if err := s.refreshFeedsIfDue(ctx); err != nil {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
 	s.notifyDigest(ctx)
+	return firstErr
 }
 
 // refreshFeedsIfDue keeps KEV and EPSS current on a schedule.
@@ -97,7 +122,7 @@ func (s *Server) runMaintenance(ctx context.Context) {
 // Priority and SLA depend on them: a stale "known exploited" list quietly downgrades work
 // that is being exploited right now. The dashboard shows freshness, but showing it is not
 // the same as keeping it fresh.
-func (s *Server) refreshFeedsIfDue(ctx context.Context) {
+func (s *Server) refreshFeedsIfDue(ctx context.Context) error {
 	settings := s.mustSettings()
 	hours := 24
 	if raw := strings.TrimSpace(settings["feeds.refresh_hours"]); raw != "" {
@@ -107,16 +132,17 @@ func (s *Server) refreshFeedsIfDue(ctx context.Context) {
 	}
 	if last := strings.TrimSpace(settings["feeds.last_refresh"]); last != "" {
 		if ts, err := time.Parse(time.RFC3339, last); err == nil && time.Since(ts) < time.Duration(hours)*time.Hour {
-			return
+			return nil
 		}
 	}
 	if _, err := scan.UpdateFeeds(ctx, s.opts.CachePath, false, io.Discard); err != nil {
 		s.log.Warn("scheduled feed refresh failed", "err", err)
-		return
+		return err
 	}
 	s.store.SetSetting(ctx, "feeds.last_refresh", time.Now().UTC().Format(time.RFC3339))
 	s.store.AppendAudit(ctx, auditEntry("system", "feeds.refresh", "", fmt.Sprintf("interval=%dh", hours), ""))
 	s.log.Info("vulnerability intelligence refreshed on schedule", "interval_hours", hours)
+	return nil
 }
 
 // handleMaintenanceRun lets an operator trigger the sweeps (useful after changing policy).
@@ -164,12 +190,37 @@ func auditEntry(actor, action, target, detail, remote string) intel.AuditEntry {
 // The destination is operator-configured, so it is validated like any other outbound
 // target: no plain HTTP to the public internet, and no redirects that would carry the
 // secret elsewhere.
-func postWebhook(ctx context.Context, rawURL string, body []byte, secret string) error {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("notification url must be http(s)")
+func allowPrivateWebhook() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CLANKER_GUARD_ALLOW_PRIVATE_WEBHOOK"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+}
+
+// webhookPolicy allows HTTPS to public hosts and loopback for local receivers,
+// blocks private/link-local/metadata destinations by default, and auto-allows
+// plain HTTP only for loopback. Private non-loopback targets require the
+// explicit CLANKER_GUARD_ALLOW_PRIVATE_WEBHOOK=1 opt-in.
+func webhookPolicy() outbound.Policy {
+	return outbound.Policy{
+		AllowPlainHTTP:           true,
+		PlainHTTPRequiresPrivate: true,
+		AllowPrivate:             allowPrivateWebhook(),
+		AllowLoopback:            true,
+	}
+}
+
+func postWebhook(ctx context.Context, rawURL string, body []byte, secret string) error {
+	client, res, err := outbound.NewPinnedClient(ctx, rawURL, webhookPolicy(), 10*time.Second,
+		func(*http.Request, []*http.Request) error {
+			return errors.New("webhook redirects are not followed")
+		})
+	if err != nil {
+		return fmt.Errorf("notification url refused: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.URL.String(), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -178,20 +229,14 @@ func postWebhook(ctx context.Context, rawURL string, body []byte, secret string)
 	if secret != "" {
 		req.Header.Set("X-Guard-Signature", hmacHex(secret, body))
 	}
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("webhook redirects are not followed")
-		},
-	}
-	res, err := client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-	if res.StatusCode >= 300 {
-		return fmt.Errorf("webhook answered %d", res.StatusCode)
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("webhook answered %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -253,7 +298,8 @@ func (s *Server) notifyDigest(ctx context.Context) {
 		"events":          events,
 	}
 	body, _ := json.Marshal(payload)
-	if err := postWebhook(ctx, raw, body, settings["notify.webhook_secret"]); err != nil {
+	secret := s.revealSecret(webhookSecretSetting, settings[webhookSecretSetting])
+	if err := postWebhook(ctx, raw, body, secret); err != nil {
 		s.log.Warn("notification webhook failed", "err", err)
 		return
 	}

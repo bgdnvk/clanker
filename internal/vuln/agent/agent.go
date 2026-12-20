@@ -20,14 +20,20 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bgdnvk/clanker/internal/securefile"
 )
 
 // ErrNotEnrolled means the agent has no config: purely local operation.
 var ErrNotEnrolled = errors.New("agent is not enrolled; run: clanker-guard-agent enroll --server URL --enroll-token TOKEN")
+
+// ErrInsecureConfig means the enrollment file is readable by other accounts.
+var ErrInsecureConfig = errors.New("agent configuration permissions are too open")
 
 // maxReportBytes bounds what the agent is willing to send in one request.
 const maxReportBytes = 32 << 20
@@ -125,6 +131,14 @@ func ConfigPath() string {
 func LoadConfig(path string) (Config, error) {
 	if path == "" {
 		path = ConfigPath()
+	}
+	if runtime.GOOS != "windows" {
+		if err := securefile.Check0600(path); err != nil {
+			if errors.Is(err, securefile.ErrInsecurePermissions) {
+				return Config{}, fmt.Errorf("%w: %v", ErrInsecureConfig, err)
+			}
+			return Config{}, err
+		}
 	}
 	raw, err := os.ReadFile(path) // #nosec G304 -- path is the operator-configured agent enrollment file
 	if errors.Is(err, os.ErrNotExist) {

@@ -26,9 +26,14 @@
 #                          explicitly allow publishing plain HTTP beyond loopback (dangerous;
 #                          put a TLS reverse proxy in front and restrict the firewall instead)
 #   --skip-tests           deploy without running the Go test suite first
+#   --allow-dirty          permit deploying uncommitted changes (refused by default)
 #   --commit "message"     also commit the working tree (refuses on a dirty test run)
 #   --push                 push the commit to origin (requires --commit)
 #   --dry-run              print what would happen, change nothing
+#
+# Every real deploy takes a verified 0600 pre-upgrade backup of the SQLite database
+# on the host, records the previous image, and automatically restores the previous
+# container and backup if the new container fails its health/login smoke checks.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -47,6 +52,11 @@ RUN_TESTS=1
 COMMIT_MSG=""
 PUSH=0
 DRY_RUN=0
+ALLOW_DIRTY=0
+BACKUP_DIR="/home/dzacharias/clanker-guard/backups"
+PREV_IMAGE=""
+BACKUP_PATH=""
+IMAGE_ID=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -62,6 +72,7 @@ while [ $# -gt 0 ]; do
     --publish-addr) PUBLISH_ADDR="${2:?}"; shift 2 ;;
     --allow-insecure-public-listen) ALLOW_INSECURE_PUBLIC=1; shift ;;
     --skip-tests) RUN_TESTS=0; shift ;;
+    --allow-dirty) ALLOW_DIRTY=1; shift ;;
     --commit) COMMIT_MSG="${2:?}"; shift 2 ;;
     --push) PUSH=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -79,7 +90,6 @@ if [ -z "$VERSION" ]; then
 fi
 STAGE="$(mktemp -d)"
 CONTAINER="clanker-guard"
-IMAGE="clanker-guard:${VERSION}"
 DATA_DIR="/home/dzacharias/clanker-guard/data"
 CONFIG_DIR="/home/dzacharias/clanker-guard/config"
 REMOTE_DIR="/home/dzacharias/clanker-guard/image"
@@ -96,6 +106,23 @@ if [ "$PUSH" = "1" ] && [ -z "$COMMIT_MSG" ]; then
   echo "error: --push needs --commit \"message\" (deploy and record must travel together)" >&2
   exit 3
 fi
+
+# Refuse to ship uncommitted changes unless the operator explicitly opts in: a
+# deployment must be reproducible from a recorded commit, including its rollback.
+DIRTY_STATUS="$(git -C "$ROOT" status --porcelain 2>/dev/null || true)"
+if [ -n "$DIRTY_STATUS" ] && [ "$ALLOW_DIRTY" != "1" ]; then
+  cat >&2 <<'EOF'
+error: refusing to deploy a dirty working tree.
+  Commit (or stash) your changes, or pass --allow-dirty when you deliberately
+  want to deploy uncommitted code.
+EOF
+  echo "$DIRTY_STATUS" >&2
+  exit 3
+fi
+COMMIT_SHA="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+DIRTY_SUFFIX=""
+[ -n "$DIRTY_STATUS" ] && DIRTY_SUFFIX="-dirty"
+IMAGE="clanker-guard:${VERSION}-${COMMIT_SHA}${DIRTY_SUFFIX}"
 
 # The published port is plain HTTP at the host edge. Publishing it beyond
 # loopback without an explicit acknowledgement would expose credentials/session
@@ -152,9 +179,10 @@ if [ -n "$RELEASE_BASE" ]; then
 else
   echo "    release base: none (--no-release-base: the install commands will be hidden)"
 fi
-if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
-  echo "    note: working tree has uncommitted changes; they will be deployed as-is"
+if [ -n "$DIRTY_STATUS" ]; then
+  echo "    note: deploying uncommitted changes on purpose (--allow-dirty); image tag $IMAGE"
 fi
+echo "    commit: ${COMMIT_SHA} · immutable image tag: $IMAGE"
 
 log "build UI"
 run "cd '$ROOT/web' && npm run build >/dev/null"
@@ -190,7 +218,7 @@ run "scp -q '$STAGE/clanker' '$STAGE/Dockerfile' '$STAGE/ca-certificates.crt' '$
 run "ssh -o BatchMode=yes '$HOST' 'rm -rf $REMOTE_DIR/web && mkdir -p $REMOTE_DIR/web'"
 run "scp -qr '$STAGE/web/.' '$HOST:$REMOTE_DIR/web/'"
 
-log "build image and restart container on $HOST"
+log "build image on $HOST"
 # TMPDIR=/data: the image is built FROM scratch and has no /tmp directory,
 # but SQLite (and Go's os.CreateTemp) need a temp location for index sorts
 # during intelligence snapshot builds. The bind-mounted data directory always
@@ -204,16 +232,86 @@ RUN_ARGS="-d --name $CONTAINER --restart unless-stopped --user 1000:1000 -e TMPD
 # The container has no writable home; feature state (AI settings, automation, audit) lives beside
 # the auth and integration files on the mounted config volume, so it survives a restart.
 RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_CONFIG_DIR=/config -e HOME=/tmp"
+# Keep the old container running while the new image builds; only the swap is disruptive.
 run "ssh -o BatchMode=yes '$HOST' 'cd $REMOTE_DIR && docker build --no-cache -q -t $IMAGE . >/dev/null'"
+if [ "$DRY_RUN" = "1" ]; then
+  IMAGE_ID="<new-image-id>"
+  PREV_IMAGE="<previous-image-id>"
+else
+  IMAGE_ID="$(ssh -o BatchMode=yes "$HOST" "docker image inspect -f '{{.Id}}' '$IMAGE'")"
+  # Capture the immutable image ID (not just the tag): redeploying the same version
+  # overwrites the tag, so only the ID can reliably restart the previous build.
+  PREV_IMAGE="$(ssh -o BatchMode=yes "$HOST" "docker inspect -f '{{.Image}}' $CONTAINER 2>/dev/null" 2>/dev/null || true)"
+fi
+echo "    image id: ${IMAGE_ID:-unknown} · previous image: ${PREV_IMAGE:-none}"
+
+log "back up database on $HOST before swapping containers"
+run "ssh -o BatchMode=yes '$HOST' 'mkdir -p $BACKUP_DIR && chmod 700 $BACKUP_DIR'"
+if [ "$DRY_RUN" = "1" ]; then
+  echo "    [dry-run] ssh $HOST python3 $REMOTE_DIR/backup-intel.py --db $DATA_DIR/intel.db --out-dir $BACKUP_DIR --prefix pre-$VERSION"
+  BACKUP_PATH="$BACKUP_DIR/pre-$VERSION-<timestamp>.db"
+  echo "    [dry-run] verify backup with PRAGMA integrity_check and mode 0600 before swap"
+else
+  BACKUP_PATH="$(ssh -o BatchMode=yes "$HOST" "python3 $REMOTE_DIR/backup-intel.py --db $DATA_DIR/intel.db --out-dir '$BACKUP_DIR' --prefix 'pre-$VERSION'")" || {
+    echo "    FAILED: pre-upgrade database backup failed; leaving the running container untouched" >&2
+    exit 4
+  }
+  if [ -z "$BACKUP_PATH" ]; then
+    echo "    FAILED: pre-upgrade backup produced no path; leaving the running container untouched" >&2
+    exit 4
+  fi
+  echo "    backup verified (0600, integrity_check ok): $BACKUP_PATH"
+fi
+
+# Automatic rollback: restore the pre-upgrade backup and restart the previous
+# image with the same arguments. Rolling back code without restoring the DB can
+# fail closed on a newer schema, so both halves move together.
+rollback_deploy() {
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "    [dry-run] would restore $BACKUP_PATH and restart $PREV_IMAGE" >&2
+    return 0
+  fi
+  if [ -z "$PREV_IMAGE" ]; then
+    echo "    ROLLBACK unavailable: no previous container image was captured" >&2
+    return 1
+  fi
+  echo "    rolling back to $PREV_IMAGE (restoring $BACKUP_PATH)" >&2
+  ssh -o BatchMode=yes "$HOST" "docker rm -f $CONTAINER >/dev/null 2>&1 || true" || true
+  if [ -n "$BACKUP_PATH" ]; then
+    ssh -o BatchMode=yes "$HOST" "set -e; test -f '$BACKUP_PATH'; install -m 600 '$BACKUP_PATH' '$DATA_DIR/intel.db.rollback'; rm -f '$DATA_DIR/intel.db-wal' '$DATA_DIR/intel.db-shm'; mv -f '$DATA_DIR/intel.db.rollback' '$DATA_DIR/intel.db'" || {
+      echo "    ROLLBACK WARNING: could not restore database backup $BACKUP_PATH" >&2
+    }
+  fi
+  ssh -o BatchMode=yes "$HOST" "docker run $RUN_ARGS $PREV_IMAGE --listen $LISTEN --web-dir /web --cache /data/intel.db --auth-file /config/auth.json --gitlab-config /config/gitlab.json >/dev/null" || {
+    echo "    ROLLBACK WARNING: previous image $PREV_IMAGE did not restart; restore manually from $BACKUP_PATH" >&2
+    return 1
+  }
+  return 0
+}
+fail_deploy() {
+  local reason="$1"
+  echo "    FAILED: $reason" >&2
+  if [ "$DRY_RUN" = "1" ]; then
+    rollback_deploy || true
+  else
+    ssh -o BatchMode=yes "$HOST" "docker logs --tail 30 $CONTAINER" >&2 || true
+    rollback_deploy || true
+  fi
+  exit 4
+}
+
+log "swap container on $HOST"
 run "ssh -o BatchMode=yes '$HOST' 'docker rm -f $CONTAINER >/dev/null 2>&1 || true'"
 # The GitLab integration file lives beside the password file: it holds an access token,
 # so it must sit on the mounted config volume with 0600 permissions, not in the container's
 # ephemeral home (which would silently drop the token on every restart).
-run "ssh -o BatchMode=yes '$HOST' 'docker run $RUN_ARGS $IMAGE --listen $LISTEN --web-dir /web --cache /data/intel.db --auth-file /config/auth.json --gitlab-config /config/gitlab.json'"
+if ! run "ssh -o BatchMode=yes '$HOST' 'docker run $RUN_ARGS $IMAGE --listen $LISTEN --web-dir /web --cache /data/intel.db --auth-file /config/auth.json --gitlab-config /config/gitlab.json'"; then
+  fail_deploy "the new container did not start"
+fi
 
 log "verify"
 if [ "$DRY_RUN" = "1" ]; then
-  echo "    [dry-run] would poll /api/health for version $VERSION"
+  echo "    [dry-run] would poll /api/health for version $VERSION; failures automatically roll back to $PREV_IMAGE and restore the backup"
 else
   ok=0
   for _ in $(seq 1 20); do
@@ -226,16 +324,13 @@ else
     fi
   done
   if [ "$ok" != "1" ]; then
-    echo "    FAILED: /api/health did not report version $VERSION" >&2
-    ssh -o BatchMode=yes "$HOST" "docker logs --tail 30 $CONTAINER" >&2 || true
-    echo "    ROLLBACK: ssh $HOST 'docker rm -f $CONTAINER && docker run ... <previous image>'" >&2
-    exit 4
+    fail_deploy "/api/health did not report version $VERSION"
   fi
   login_code="$(ssh -o BatchMode=yes "$HOST" "curl -sS -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/login" || true)"
-  [ "$login_code" = "200" ] || { echo "    FAILED: /login returned $login_code" >&2; exit 4; }
+  [ "$login_code" = "200" ] || fail_deploy "/login returned $login_code"
   echo "    login: 200"
   unauth="$(ssh -o BatchMode=yes "$HOST" "curl -sS -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/api/agents" || true)"
-  [ "$unauth" = "401" ] || { echo "    FAILED: /api/agents must be 401 without a session (got $unauth)" >&2; exit 4; }
+  [ "$unauth" = "401" ] || fail_deploy "/api/agents must be 401 without a session (got $unauth)"
   echo "    auth:  401 without a session (as expected)"
   # The install commands are hidden by the server, not by the UI, so 'it deployed fine' is not
   # evidence they survived. Read the setting back from the container that is now running.
@@ -244,18 +339,20 @@ else
       "docker inspect $CONTAINER --format '{{range .Config.Env}}{{println .}}{{end}}'" 2>/dev/null \
       | sed -n 's/^CLANKER_GUARD_RELEASE_BASE=//p' | head -n 1 || true)"
     if [ "$seen" != "$RELEASE_BASE" ]; then
-      echo "    FAILED: the running container's release base is '$seen', wanted '$RELEASE_BASE'" >&2
-      echo "    the agent install commands would be hidden; fix RUN_ARGS and redeploy" >&2
-      exit 4
+      fail_deploy "the running container's release base is '$seen', wanted '$RELEASE_BASE'"
     fi
     echo "    release base: verified on the container"
   fi
   # Public path, when a name is given: catches proxy/TLS regressions too.
   if [ -n "${PUBLIC_URL:-}" ]; then
     pub="$(curl -sS -m 8 -o /dev/null -w '%{http_code}' "${PUBLIC_URL%/}/api/health" || true)"
-    [ "$pub" = "200" ] || { echo "    FAILED: $PUBLIC_URL/api/health returned $pub" >&2; exit 4; }
+    [ "$pub" = "200" ] || fail_deploy "$PUBLIC_URL/api/health returned $pub"
     echo "    public: $PUBLIC_URL/api/health 200"
   fi
+  # Record what is running, from which commit, and which backup exists for rollback.
+  deploy_record="{\"version\":\"$VERSION\",\"commit\":\"$COMMIT_SHA\",\"dirty\":$([ -n "$DIRTY_SUFFIX" ] && echo true || echo false),\"image\":\"$IMAGE\",\"image_id\":\"$IMAGE_ID\",\"backup\":\"$BACKUP_PATH\",\"deployed_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+  ssh -o BatchMode=yes "$HOST" "printf '%s\n' '$deploy_record' >> '$REMOTE_DIR/deployments.jsonl'" || true
+  echo "    recorded deployment metadata on $HOST:$REMOTE_DIR/deployments.jsonl"
 fi
 
 if [ -n "$COMMIT_MSG" ]; then

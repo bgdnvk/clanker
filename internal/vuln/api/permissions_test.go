@@ -18,6 +18,7 @@ var routePermissions = []struct {
 	want            auth.Permission
 }{
 	{"GET", "/api/health", auth.PermRead},
+	{"GET", "/api/ready", auth.PermRead},
 	{"GET", "/api/auth/session", auth.PermRead},
 	{"POST", "/api/auth/login", auth.PermWrite},
 	{"POST", "/api/auth/logout", auth.PermWrite},
@@ -80,7 +81,7 @@ var routePermissions = []struct {
 	{"PUT", "/api/settings/automation", auth.PermAdmin},
 	{"POST", "/api/settings/automation/preview", auth.PermAdmin},
 	{"POST", "/api/settings/automation/run", auth.PermAdmin},
-	{"GET", "/api/settings/automation/audit", auth.PermRead},
+	{"GET", "/api/settings/automation/audit", auth.PermAdmin},
 	{"POST", "/api/integrations/gitlab/tickets/{id}/refresh", auth.PermAdmin},
 	{"GET", "/api/integrations/ticketing/providers", auth.PermRead},
 	{"GET", "/api/integrations/ticketing/{provider}", auth.PermRead},
@@ -119,7 +120,8 @@ var routePermissions = []struct {
 	{"PATCH", "/api/users/{username}", auth.PermAdmin},
 	{"DELETE", "/api/users/{username}", auth.PermAdmin},
 	{"POST", "/api/users/{username}/sessions/revoke", auth.PermAdmin},
-	{"GET", "/api/audit", auth.PermRead},
+	{"GET", "/api/audit", auth.PermAdmin},
+	{"GET", "/api/audit/export", auth.PermAdmin},
 	{"POST", "/api/maintenance/run", auth.PermAdmin},
 	{"POST", "/api/maintenance/backup", auth.PermAdmin},
 	{"GET", "/api/settings", auth.PermRead},

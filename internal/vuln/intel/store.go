@@ -2,7 +2,9 @@ package intel
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,8 @@ import (
 	_ "modernc.org/sqlite" // pure-Go SQLite (no cgo): the agent must cross-compile
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // Store is the local intelligence + history cache.
@@ -91,7 +95,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
   action TEXT NOT NULL,
   target TEXT NOT NULL DEFAULT '',
   detail TEXT NOT NULL DEFAULT '',
-  remote TEXT NOT NULL DEFAULT ''
+  remote TEXT NOT NULL DEFAULT '',
+  prev_hash TEXT NOT NULL DEFAULT '',
+  hash      TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action, at);
@@ -260,6 +266,10 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite writer; keeps the file portable across OSes
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialise cache: %w", err)
@@ -267,6 +277,10 @@ func OpenStore(path string) (*Store, error) {
 	if err := migrateLegacyKeys(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate cache keys: %w", err)
+	}
+	if err := migrateAuditIntegrity(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate audit integrity: %w", err)
 	}
 	// The cache holds hostnames, installed packages, findings and token hashes. Its files
 	// are readable only by the account running the service; umask is not a security
@@ -277,6 +291,10 @@ func OpenStore(path string) (*Store, error) {
 			return nil, fmt.Errorf("restrict permissions on %s: %w", f, err)
 		}
 	}
+	if err := schemapkg.Ensure(context.Background(), db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialise schema version: %w", err)
+	}
 	return &Store{db: db, Path: path}, nil
 }
 
@@ -286,22 +304,186 @@ func OpenStore(path string) (*Store, error) {
 // configuration or an external system goes here, so "who accepted this risk, and when"
 // is answerable months later.
 type AuditEntry struct {
-	Seq    int64  `json:"seq"`
-	At     string `json:"at"`
-	Actor  string `json:"actor"`
-	Action string `json:"action"`
-	Target string `json:"target,omitempty"`
-	Detail string `json:"detail,omitempty"`
-	Remote string `json:"remote,omitempty"`
+	Seq      int64  `json:"seq"`
+	At       string `json:"at"`
+	Actor    string `json:"actor"`
+	Action   string `json:"action"`
+	Target   string `json:"target,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	Remote   string `json:"remote,omitempty"`
+	PrevHash string `json:"prev_hash,omitempty"`
+	Hash     string `json:"hash,omitempty"`
 }
 
 // AppendAudit records one action. It never fails the caller's request: an audit write
 // that cannot be stored is loud in the log, but refusing the work because the diary page
 // is full would be worse.
 func (s *Store) AppendAudit(ctx context.Context, e AuditEntry) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_log (at, actor, action, target, detail, remote)
-		VALUES (?,?,?,?,?,?)`, e.At, e.Actor, e.Action, e.Target, e.Detail, e.Remote)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var prev string
+	err = tx.QueryRowContext(ctx, `SELECT hash FROM audit_log ORDER BY seq DESC LIMIT 1`).Scan(&prev)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err != nil || prev == "" {
+		// Start from the previous row's hash if a legacy row exists with an
+		// empty hash; migration fills legacy rows before new writes.
+		if errors.Is(err, sql.ErrNoRows) {
+			prev = ""
+		}
+	}
+	e.PrevHash = prev
+	e.Hash = auditEntryHash(prev, e.At, e.Actor, e.Action, e.Target, e.Detail, e.Remote)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log
+		(at, actor, action, target, detail, remote, prev_hash, hash)
+		VALUES (?,?,?,?,?,?,?,?)`,
+		e.At, e.Actor, e.Action, e.Target, e.Detail, e.Remote, e.PrevHash, e.Hash); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func auditEntryHash(prev, at, actor, action, target, detail, remote string) string {
+	h := sha256.New()
+	// Length-prefix each field so boundary ambiguity cannot produce collisions.
+	for _, field := range []string{prev, at, actor, action, target, detail, remote} {
+		fmt.Fprintf(h, "%d:", len(field))
+		h.Write([]byte(field))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// migrateAuditIntegrity adds the hash-chain columns to legacy databases,
+// backfills any rows without a hash, and installs append-only triggers. The
+// triggers make direct UPDATE/DELETE fail rather than silently rewriting the
+// trail.
+func migrateAuditIntegrity(db *sql.DB) error {
+	for _, col := range [][2]string{
+		{"prev_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"hash", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		rows, err := db.Query(`SELECT name FROM pragma_table_info('audit_log')`)
+		if err != nil {
+			return err
+		}
+		found := false
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return err
+			}
+			if name == col[0] {
+				found = true
+			}
+		}
+		rows.Close()
+		if !found {
+			if _, err := db.Exec(fmt.Sprintf("ALTER TABLE audit_log ADD COLUMN %s %s", col[0], col[1])); err != nil {
+				return err
+			}
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Temporarily remove triggers while backfilling legacy rows.
+	_, _ = tx.Exec(`DROP TRIGGER IF EXISTS audit_log_no_update`)
+	_, _ = tx.Exec(`DROP TRIGGER IF EXISTS audit_log_no_delete`)
+	rows, err := tx.Query(`SELECT seq, at, actor, action, target, detail, remote, hash FROM audit_log ORDER BY seq ASC`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		seq                                             int64
+		at, actor, action, target, detail, remote, hash string
+	}
+	var auditRows []row
+	needsBackfill := false
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.seq, &r.at, &r.actor, &r.action, &r.target, &r.detail, &r.remote, &r.hash); err != nil {
+			rows.Close()
+			return err
+		}
+		if r.hash == "" {
+			needsBackfill = true
+		}
+		auditRows = append(auditRows, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if needsBackfill {
+		prev := ""
+		for _, r := range auditRows {
+			h := auditEntryHash(prev, r.at, r.actor, r.action, r.target, r.detail, r.remote)
+			if _, err := tx.Exec(`UPDATE audit_log SET prev_hash = ?, hash = ? WHERE seq = ?`, prev, h, r.seq); err != nil {
+				return err
+			}
+			prev = h
+		}
+	}
+	if _, err := tx.Exec(`CREATE TRIGGER IF NOT EXISTS audit_log_no_update
+		BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
+		BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// VerifyAuditChain recomputes every row hash and fails at the first tampered
+// or missing link. A clean legacy chain migrated at startup also verifies.
+func (s *Store) VerifyAuditChain(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, at, actor, action, target, detail, remote, prev_hash, hash
+		FROM audit_log ORDER BY seq ASC`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	prev := ""
+	for rows.Next() {
+		var e AuditEntry
+		if err := rows.Scan(&e.Seq, &e.At, &e.Actor, &e.Action, &e.Target, &e.Detail, &e.Remote, &e.PrevHash, &e.Hash); err != nil {
+			return err
+		}
+		expected := auditEntryHash(prev, e.At, e.Actor, e.Action, e.Target, e.Detail, e.Remote)
+		if e.PrevHash != prev || e.Hash != expected {
+			return fmt.Errorf("audit chain broken at seq %d", e.Seq)
+		}
+		prev = e.Hash
+	}
+	return rows.Err()
+}
+
+// ExportAudit returns every entry in chain order for export/verification.
+func (s *Store) ExportAudit(ctx context.Context) ([]AuditEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT seq, at, actor, action, target, detail, remote, prev_hash, hash
+		FROM audit_log ORDER BY seq ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuditEntry{}
+	for rows.Next() {
+		var e AuditEntry
+		if err := rows.Scan(&e.Seq, &e.At, &e.Actor, &e.Action, &e.Target, &e.Detail, &e.Remote, &e.PrevHash, &e.Hash); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // ListAudit returns the newest entries first.
@@ -309,7 +491,7 @@ func (s *Store) ListAudit(ctx context.Context, limit int, action, actor string) 
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	q := `SELECT seq, at, actor, action, target, detail, remote FROM audit_log`
+	q := `SELECT seq, at, actor, action, target, detail, remote, prev_hash, hash FROM audit_log`
 	var (
 		where []string
 		args  []any
@@ -335,7 +517,7 @@ func (s *Store) ListAudit(ctx context.Context, limit int, action, actor string) 
 	out := []AuditEntry{}
 	for rows.Next() {
 		var e AuditEntry
-		if err := rows.Scan(&e.Seq, &e.At, &e.Actor, &e.Action, &e.Target, &e.Detail, &e.Remote); err != nil {
+		if err := rows.Scan(&e.Seq, &e.At, &e.Actor, &e.Action, &e.Target, &e.Detail, &e.Remote, &e.PrevHash, &e.Hash); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -914,14 +1096,123 @@ func (s *Store) DerivationSummary(ctx context.Context) (pending, failed int, las
 // went. Findings already derived from them stay: history is pruned, evidence in the work
 // items is not.
 func (s *Store) PruneRuns(ctx context.Context, cutoff string) (int, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE finished_at < ?`, cutoff)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	// Derivation rows for pruned runs are no longer meaningful.
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM report_derivations WHERE report_id NOT IN (SELECT id FROM runs)`)
-	return int(n), nil
+	defer tx.Rollback()
+
+	tableExists := func(name string) (bool, error) {
+		var n int
+		err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&n)
+		return n > 0, err
+	}
+	hasDerivations, err := tableExists("report_derivations")
+	if err != nil {
+		return 0, err
+	}
+	hasSnapshots, err := tableExists("asset_vulnerability_snapshots")
+	if err != nil {
+		return 0, err
+	}
+	hasTasks, err := tableExists("agent_tasks")
+	if err != nil {
+		return 0, err
+	}
+	hasRemediation, err := tableExists("remediation_items")
+	if err != nil {
+		return 0, err
+	}
+
+	type candidate struct {
+		id     string
+		record string
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, record FROM runs WHERE finished_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.record); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	removed := 0
+	for _, c := range candidates {
+		// Never delete a run whose derivations are still pending or failed:
+		// dropping it would lose the remediation/trend work attached to it.
+		if hasDerivations {
+			var status string
+			derr := tx.QueryRowContext(ctx, `SELECT status FROM report_derivations WHERE report_id = ?`, c.id).Scan(&status)
+			if derr == nil && status != "done" {
+				continue
+			}
+			if derr != nil && !errors.Is(derr, sql.ErrNoRows) {
+				return 0, derr
+			}
+		}
+		// Keep complete runs until their immutable trend snapshot exists, so a
+		// failed snapshot/backfill can never turn into a permanently lost point.
+		if hasSnapshots {
+			var rec struct {
+				Complete *bool `json:"complete"`
+			}
+			if json.Unmarshal([]byte(c.record), &rec) == nil && rec.Complete != nil && *rec.Complete {
+				var snaps int
+				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM asset_vulnerability_snapshots WHERE scan_id = ?`, c.id).Scan(&snaps); err != nil {
+					return 0, err
+				}
+				if snaps == 0 {
+					continue
+				}
+			}
+		}
+		// A verified remediation receipt is durable evidence; retain the run it
+		// points at rather than erasing the proof.
+		if hasRemediation {
+			var verified int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM remediation_items WHERE verified_report_id = ?`, c.id).Scan(&verified); err != nil {
+				return 0, err
+			}
+			if verified > 0 {
+				continue
+			}
+		}
+		// Clean non-proof references before deleting the run.
+		if hasTasks {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET report_id = '' WHERE report_id = ?`, c.id); err != nil {
+				return 0, err
+			}
+		}
+		if hasRemediation {
+			if _, err := tx.ExecContext(ctx, `UPDATE remediation_items SET report_id = '' WHERE report_id = ?`, c.id); err != nil {
+				return 0, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id = ?`, c.id); err != nil {
+			return 0, err
+		}
+		removed++
+	}
+	if hasDerivations {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM report_derivations WHERE report_id NOT IN (SELECT id FROM runs)`); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
 
 // BackupTo writes a consistent snapshot with VACUUM INTO.
@@ -931,11 +1222,35 @@ func (s *Store) PruneRuns(ctx context.Context, cutoff string) (int, error) {
 func (s *Store) BackupTo(ctx context.Context, path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("%s already exists", path)
-	}
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// VACUUM INTO cannot set a file mode. Build the snapshot inside a private
+	// 0700 temporary directory, chmod it to 0600, then link it into place so the
+	// final path is never group/world readable even briefly.
+	tmpDir, err := os.MkdirTemp(dir, ".backup-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpPath := filepath.Join(tmpDir, "snapshot.db")
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return err
+	}
+	if err := os.Link(tmpPath, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists", path)
+		}
+		return err
+	}
+	return nil
 }
 
 // migrateLegacyKeys repairs caches created before the tables declared primary

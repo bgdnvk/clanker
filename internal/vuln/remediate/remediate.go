@@ -7,6 +7,7 @@
 package remediate
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -479,10 +480,78 @@ func relevant(f model.Finding) bool {
 // finding that reappears after being resolved reopens as "detected"; a false positive
 // stays closed.
 func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated, reopened int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer tx.Rollback()
+	skip, err := s.reportIsStaleTx(ctx, tx, report)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if skip {
+		return 0, 0, 0, nil
+	}
+	created, updated, reopened, err = s.applyFindingsTx(ctx, tx, report, policy, s.now())
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if err := s.recordReportStateTx(ctx, tx, report); err != nil {
+		return 0, 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, err
+	}
+	return created, updated, reopened, nil
+}
+
+// ReconcileReport applies a report's findings, its absence reconciliation for
+// the supplied assets, and its ordering watermark in one transaction. Report
+// ingestion uses this so a crash or error can never leave findings applied while
+// absences are not (or vice versa), and so an older report can never advance
+// absence decisions.
+func (s *Store) ReconcileReport(ctx context.Context, report model.Report, assets []string, policy Policy) (created, updated, reopened int, moved []Item, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+	defer tx.Rollback()
+	skip, err := s.reportIsStaleTx(ctx, tx, report)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+	if skip {
+		return 0, 0, 0, nil, nil
+	}
 	now := s.now()
+	created, updated, reopened, err = s.applyFindingsTx(ctx, tx, report, policy, now)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+	moved, err = s.applyAbsencesTx(ctx, tx, report, assets, policy, now)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+	if err := s.recordReportStateTx(ctx, tx, report); err != nil {
+		return 0, 0, 0, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, nil, err
+	}
+	return created, updated, reopened, moved, nil
+}
+
+// applyFindingsTx validates every finding and folds the relevant ones into the
+// transaction, idempotently by asset + finding identity.
+func (s *Store) applyFindingsTx(ctx context.Context, q queryer, report model.Report, policy Policy, now time.Time) (created, updated, reopened int, err error) {
 	// Validate every relevant finding before mutating anything: a mismatched
-	// endpoint finding is quarantined (error) instead of creating or moving work
-	// on another host, and a partial reconcile is never left behind.
+	// endpoint finding is quarantined instead of creating or moving work on
+	// another host, and no partial reconcile is ever committed.
 	assetsByFinding := make([]string, len(report.Findings))
 	for i, f := range report.Findings {
 		if !relevant(f) {
@@ -498,29 +567,32 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 		if !relevant(f) {
 			continue
 		}
-		asset := assetsByFinding[i]
-		own, ownErr := s.Ownership(asset)
+		asset, cerr := s.canonicalAssetQ(ctx, q, assetsByFinding[i])
+		if cerr != nil {
+			return 0, 0, 0, cerr
+		}
+		own, ownErr := s.ownershipQ(ctx, q, asset)
 		if ownErr != nil {
-			return created, updated, reopened, ownErr
+			return 0, 0, 0, ownErr
 		}
 		key := FindingKey(asset, f)
 		id := ItemID(key)
 
-		existing, getErr := s.Get(id)
+		existing, getErr := s.getItemQ(ctx, q, id)
 		if getErr != nil && !isNotFound(getErr) {
-			return created, updated, reopened, getErr
+			return 0, 0, 0, getErr
 		}
 		if existing == nil && IsWindowsOSFinding(f) {
 			// Reuse a legacy item whose key included a previous build number so a
 			// Windows update install/uninstall never creates a duplicate work item.
-			legacyID, lookupErr := s.windowsItemIDFor(asset, f)
+			legacyID, lookupErr := s.windowsItemIDForQ(ctx, q, asset, f)
 			if lookupErr != nil {
-				return created, updated, reopened, lookupErr
+				return 0, 0, 0, lookupErr
 			}
 			if legacyID != "" {
-				existing, getErr = s.Get(legacyID)
+				existing, getErr = s.getItemQ(ctx, q, legacyID)
 				if getErr != nil && !isNotFound(getErr) {
-					return created, updated, reopened, getErr
+					return 0, 0, 0, getErr
 				}
 			}
 		}
@@ -548,7 +620,7 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 				Evidence: evidence, ReportID: report.ReportID,
 				FirstSeen: now, LastSeen: now, UpdatedAt: now,
 			}
-			if err := s.insert(item); err != nil {
+			if err := s.insertQ(ctx, q, item); err != nil {
 				return created, updated, reopened, err
 			}
 			created++
@@ -592,7 +664,7 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 			item.Notes = strings.TrimSpace("reopened: still present in " + report.ReportID + " " + item.Notes)
 			reopened++
 		}
-		if err := s.update(item); err != nil {
+		if err := s.updateQ(ctx, q, item); err != nil {
 			return created, updated, reopened, err
 		}
 		updated++

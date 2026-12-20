@@ -42,14 +42,10 @@ func (s *Server) startIntelligenceSync() {
 		return
 	}
 	interval := s.intelligenceSyncInterval()
-	go func() {
-		s.runIntelligenceSync(context.Background())
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for range ticker.C {
-			s.runIntelligenceSync(context.Background())
-		}
-	}()
+	s.startSupervisedLoop(s.bgCtx, "intelligence_sync", interval, true, func(ctx context.Context) error {
+		s.runIntelligenceSync(ctx)
+		return nil
+	})
 	s.log.Info("intelligence sync loop started", "interval", interval.String())
 }
 
@@ -143,7 +139,7 @@ func (s *Server) nvdDue(ctx context.Context, now time.Time) bool {
 // table first (set by the operator through the API), then the environment.
 // The key is never logged.
 func (s *Server) nvdAPIKey() string {
-	if k := s.mustSettings()["nvd_api_key"]; k != "" {
+	if k := strings.TrimSpace(s.revealSecret(nvdKeySetting, s.mustSettings()[nvdKeySetting])); k != "" {
 		return k
 	}
 	return nvd.APIKeyFromEnv(os.Getenv)

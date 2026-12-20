@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/aihub"
+	"github.com/bgdnvk/clanker/internal/secretbox"
 	"github.com/bgdnvk/clanker/internal/vuln/auth"
 	"github.com/bgdnvk/clanker/internal/vuln/automation"
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
@@ -28,6 +29,8 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
+	schema "github.com/bgdnvk/clanker/internal/vuln/schema"
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 	"github.com/bgdnvk/clanker/internal/vuln/ticketing"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
 )
@@ -63,6 +66,9 @@ type Options struct {
 	AIDir string
 	// AutomationDir stores issue-automation policy and its audit trail.
 	AutomationDir string
+	// SecretKeyPath is the 0600 key file for settings-table encryption. Empty
+	// resolves to <config dir>/secrets.key; CLANKER_GUARD_SECRET_KEY overrides it.
+	SecretKeyPath string
 	// AgentVersion overrides the version advertised in install commands. Empty
 	// means "derive it": the dashboard's own version is the wrong answer, because
 	// agent releases and server releases are versioned independently.
@@ -117,8 +123,13 @@ type Server struct {
 	// snapshot caches the filtered intelligence snapshot agents pull.
 	snapshot snapshotCache
 	// readModelMu serializes projection/allocation of pending read-model hosts.
-	readModelMu  sync.Mutex
-	derivationMu sync.Mutex
+	readModelMu sync.Mutex
+	// bgLoopMu protects background loop status/panic supervision.
+	bgLoopMu sync.Mutex
+	bgLoops  map[string]*bgLoopStatus
+	// maintenanceRun is a single-flight gate for maintenance sweeps.
+	maintenanceRun sync.Mutex
+	derivationMu   sync.Mutex
 	// syncViewCached memoizes the intelligence status view between polls.
 	syncViewCached *intelSyncView
 	syncViewAt     time.Time
@@ -144,6 +155,8 @@ type Server struct {
 	// exist until an operator configures a provider).
 	ai   *aihub.Store
 	aiMu sync.Mutex
+	// secrets encrypts long-lived settings secrets (NVD key, webhook secret).
+	secrets *secretbox.Box
 	// issueAuto holds the "Create Issues for Me" policy and its audit trail.
 	issueAuto    *automation.Store
 	automationMu sync.Mutex
@@ -268,12 +281,23 @@ func New(opts Options) (*Server, error) {
 				"path", s.auth.Path(), "mode", mode.String())
 		}
 	}
+	box, err := secretbox.LoadOrCreate(secretKeyPath(opts))
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise secret encryption: %w", err)
+	}
+	s.secrets = box
+	s.migrateStoredSecrets()
 	s.registry = newSyncRegistry()
 	_ = intel.EnsureSyncRunSchema(store.DB())
 	s.routes()
 	if err := s.initializeReadModel(context.Background()); err != nil {
 		store.Close()
 		return nil, fmt.Errorf("initialise read model: %w", err)
+	}
+	if err := schemapkg.Ensure(context.Background(), store.DB()); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise schema version: %w", err)
 	}
 	// Reports ingested before the collector stopped reading distro-managed Python paths left
 	// findings against a package pip does not own; close those work items honestly.
@@ -295,7 +319,7 @@ func New(opts Options) (*Server, error) {
 	// jobs, so they keep the explicit synchronous build.
 	if !s.opts.DisableBackgroundJobs {
 		s.adoptSnapshot()
-		go s.ensureSnapshotWarm(false)
+		s.runGuarded("snapshot_warm", func() { s.ensureSnapshotWarm(false) })
 	}
 	return s, nil
 }
@@ -341,6 +365,7 @@ func (s *Server) Listen(addr string) error {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/ready", s.handleReady)
 	s.mux.HandleFunc("GET /api/auth/session", s.handleAuthSession)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
@@ -462,6 +487,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/users/{username}", s.handleUserDelete)
 	s.mux.HandleFunc("POST /api/users/{username}/sessions/revoke", s.handleUserSessionsRevoke)
 	s.mux.HandleFunc("GET /api/audit", s.handleAudit)
+	s.mux.HandleFunc("GET /api/audit/export", s.handleAuditExport)
 	s.mux.HandleFunc("POST /api/maintenance/run", s.handleMaintenanceRun)
 	s.mux.HandleFunc("POST /api/maintenance/backup", s.handleBackup)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
@@ -602,6 +628,39 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleReady is the load-balancer readiness probe. Unlike /api/health
+// (liveness), it checks the database, schema version, writable directories,
+// and failed derivations. Error details are logged, not exposed publicly.
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	report := s.readyCheck(r.Context())
+	code := http.StatusOK
+	if !report.Ready {
+		code = http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, report)
+}
+
+const schemaCurrentVersion = schema.CurrentVersion
+
+func (s *Server) schemaVersion(ctx context.Context) (int, error) {
+	return schema.Version(ctx, s.store.DB())
+}
+
+func (s *Server) checkWritableDirs() error {
+	dir := filepath.Dir(s.opts.CachePath)
+	if s.opts.CachePath == "" || s.opts.CachePath == ":memory:" {
+		dir = os.TempDir()
+	}
+	f, err := os.CreateTemp(dir, ".ready-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
 // buildCapabilities is the single authoritative list of what this build
 // implements. Values describe build capability, not per-request configuration:
 // whether a feature is configured or enabled (release base, token, AI provider)
@@ -636,6 +695,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"capabilities": s.capabilities(),
 		"read_model":   s.readModelStatusNow(r.Context()),
 		"derivations":  s.derivationStatusNow(r.Context()),
+		"background":   s.backgroundStatusNow(),
 		"release": map[string]any{
 			"published": s.opts.ReleaseBase != "",
 			"base_url":  s.opts.ReleaseBase,
