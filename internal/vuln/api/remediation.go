@@ -67,7 +67,20 @@ func (s *Server) deriveReport(ctx context.Context, rep model.Report, snapshotSou
 		rep = reclass
 	}
 	policy := remediate.PolicyFromSettings(s.mustSettings())
-	created, updated, reopened, rerr := s.remediate.Reconcile(rep, policy)
+	// Absence reconciliation is restricted to the report host. A report (or a
+	// finding inside it) must never move another asset's work items toward
+	// resolution; network reports cover several targets and explicitly skip
+	// absence reconciliation because a missing target in one scope is not proof
+	// that an unrelated host's finding was fixed.
+	mode := strings.ToLower(strings.TrimSpace(rep.Metadata.Mode))
+	host := strings.TrimSpace(rep.Metadata.Host)
+	var absenceAssets []string
+	if mode != "network" && host != "" {
+		absenceAssets = []string{host}
+	}
+	// Findings, absences and the report ordering watermark commit together in one
+	// transaction; an older report is skipped rather than overwriting newer state.
+	created, updated, reopened, moved, rerr := s.remediate.ReconcileReport(ctx, rep, absenceAssets, policy)
 	if rerr != nil {
 		return 0, 0, fmt.Errorf("reconcile remediation work: %w", rerr)
 	}
@@ -84,23 +97,10 @@ func (s *Server) deriveReport(ctx context.Context, rep model.Report, snapshotSou
 	if !rep.Metadata.AllScopesComplete() {
 		s.log.Info("remediation absences limited to complete evidence scopes", "report", rep.ReportID)
 	}
-	// Absence reconciliation is restricted to the report host. A report (or a
-	// finding inside it) must never move another asset's work items toward
-	// resolution; network reports cover several targets and explicitly skip
-	// absence reconciliation because a missing target in one scope is not proof
-	// that an unrelated host's finding was fixed.
-	mode := strings.ToLower(strings.TrimSpace(rep.Metadata.Mode))
-	host := strings.TrimSpace(rep.Metadata.Host)
-	if mode != "network" && host != "" {
-		moved, aerr := s.remediate.ReconcileAbsencesScoped(ctx, rep, []string{host}, policy)
-		if aerr != nil {
-			return reopened, 0, fmt.Errorf("reconcile remediation absences: %w", aerr)
-		}
-		if len(moved) > 0 {
-			s.log.Info("remediation moved to pending verification", "report", rep.ReportID, "items", len(moved))
-		}
-		remediated = len(moved)
+	if len(moved) > 0 {
+		s.log.Info("remediation moved to pending verification", "report", rep.ReportID, "items", len(moved))
 	}
+	remediated = len(moved)
 	if rep.WindowsDiagnostics != nil {
 		if werr := s.store.UpdateReportWindowsDiagnostics(ctx, rep.ReportID, reopened, remediated); werr != nil {
 			return reopened, remediated, fmt.Errorf("update Windows diagnostics counts: %w", werr)

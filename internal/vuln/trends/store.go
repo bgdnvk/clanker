@@ -354,8 +354,19 @@ func (s *Store) Record(ctx context.Context, in SnapshotInput) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Keep one spelling per asset: if snapshots exist under another case, attach
+	// this snapshot to the existing spelling so lookups and deltas stay unbroken.
+	var canonical string
+	if err := tx.QueryRowContext(ctx, `SELECT asset FROM asset_vulnerability_snapshots
+		WHERE lower(asset) = lower(?) ORDER BY CASE WHEN asset = ? THEN 0 ELSE 1 END, asset LIMIT 1`,
+		in.Asset, in.Asset).Scan(&canonical); err == nil {
+		in.Asset = canonical
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM asset_vulnerability_snapshots WHERE asset = ? AND scan_id = ?`,
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM asset_vulnerability_snapshots WHERE lower(asset) = lower(?) AND scan_id = ?`,
 		in.Asset, in.ScanID).Scan(&exists); err == nil {
 		return false, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -372,7 +383,7 @@ func (s *Store) Record(ctx context.Context, in SnapshotInput) (bool, error) {
 	var prev *previous
 	row := tx.QueryRowContext(ctx, `SELECT total, finding_fingerprints, advisory_version, tool_version, detection_policy_version
 		FROM asset_vulnerability_snapshots
-		WHERE asset = ? AND assessment_complete = 1 AND scan_status = 'completed'
+		WHERE lower(asset) = lower(?) AND assessment_complete = 1 AND scan_status = 'completed'
 		  AND (completed_at < ? OR (completed_at = ? AND scan_id < ?))
 		ORDER BY completed_at DESC, scan_id DESC LIMIT 1`,
 		in.Asset, completed, completed, in.ScanID)
@@ -458,7 +469,7 @@ func (s *Store) List(ctx context.Context, asset string, from, to *time.Time) ([]
 		newly_detected, remediated, reopened, net_change,
 		tool_version, advisory_version, advisory_changed, detection_changed, source, incomplete_reasons
 		FROM asset_vulnerability_snapshots
-		WHERE asset = ? AND assessment_complete = 1 AND scan_status = 'completed'`
+		WHERE lower(asset) = lower(?) AND assessment_complete = 1 AND scan_status = 'completed'`
 	args := []any{strings.TrimSpace(asset)}
 	if from != nil {
 		q += ` AND completed_at >= ?`
@@ -524,7 +535,7 @@ func (s *Store) Available(ctx context.Context, asset string) (Available, error) 
 	var first, last sql.NullString
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), MIN(completed_at), MAX(completed_at)
 		FROM asset_vulnerability_snapshots
-		WHERE asset = ? AND assessment_complete = 1 AND scan_status = 'completed'`,
+		WHERE lower(asset) = lower(?) AND assessment_complete = 1 AND scan_status = 'completed'`,
 		strings.TrimSpace(asset)).Scan(&out.TotalSnapshots, &first, &last)
 	if err != nil {
 		return out, err
@@ -548,11 +559,11 @@ func (s *Store) Available(ctx context.Context, asset string) (Available, error) 
 func (s *Store) HasAsset(ctx context.Context, asset string) (bool, error) {
 	asset = strings.TrimSpace(asset)
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM asset_vulnerability_snapshots WHERE asset = ?`, asset).Scan(&n); err == nil && n > 0 {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM asset_vulnerability_snapshots WHERE lower(asset) = lower(?)`, asset).Scan(&n); err == nil && n > 0 {
 		return true, nil
 	}
 	var runs int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE host = ?`, asset).Scan(&runs)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE lower(host) = lower(?)`, asset).Scan(&runs)
 	if err != nil {
 		// The runs table may not exist in a standalone trends test database.
 		return n > 0, nil
@@ -571,7 +582,7 @@ type pendingRun struct {
 func (s *Store) BackfillFromRuns(ctx context.Context) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.host, r.finished_at, r.record
 		FROM runs r
-		LEFT JOIN asset_vulnerability_snapshots s ON s.asset = r.host AND s.scan_id = r.id
+		LEFT JOIN asset_vulnerability_snapshots s ON lower(s.asset) = lower(r.host) AND s.scan_id = r.id
 		WHERE s.id IS NULL
 		ORDER BY r.host ASC, r.finished_at ASC, r.id ASC`)
 	if err != nil {

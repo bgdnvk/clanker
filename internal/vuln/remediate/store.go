@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -74,12 +75,21 @@ CREATE INDEX IF NOT EXISTS idx_rem_state ON remediation_items(state);
 CREATE INDEX IF NOT EXISTS idx_rem_team ON remediation_items(team, state);
 CREATE INDEX IF NOT EXISTS idx_rem_asset ON remediation_items(asset);
 CREATE INDEX IF NOT EXISTS idx_rem_due ON remediation_items(due_at);
+CREATE TABLE IF NOT EXISTS remediation_host_state (
+  host             TEXT PRIMARY KEY,
+  last_report_id   TEXT NOT NULL DEFAULT '',
+  last_finished_at TEXT NOT NULL DEFAULT ''
+);
 `
 
 // Store owns the ownership and remediation tables in the shared cache database.
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+	// mu serialises report reconciliation. SQLite allows one writer; holding the
+	// lock across a whole report stops two reports for the same host interleaving
+	// findings from one with absences from the other.
+	mu sync.Mutex
 }
 
 // New prepares the tables. db is the cache database the API already opened, so an
@@ -160,6 +170,17 @@ func (s *Store) SetOwnership(ctx context.Context, own Ownership) (Ownership, err
 	if asset == "" {
 		return Ownership{}, errors.New("asset is required")
 	}
+	// Hostnames are case-insensitive. If an owner record already exists for this
+	// host under different capitalisation, update that record instead of creating
+	// a second asset that splits ownership and work items.
+	var existing string
+	if err := s.db.QueryRowContext(ctx, `SELECT asset FROM asset_owners
+		WHERE lower(asset) = lower(?) ORDER BY CASE WHEN asset = ? THEN 0 ELSE 1 END, asset LIMIT 1`,
+		asset, asset).Scan(&existing); err == nil {
+		asset = existing
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Ownership{}, err
+	}
 	now := s.now()
 	own.Asset = asset
 	own.Team = strings.TrimSpace(own.Team)
@@ -222,14 +243,22 @@ func (s *Store) SetOwnership(ctx context.Context, own Ownership) (Ownership, err
 // Ownership returns the record for an asset; a missing record is not an error, it is
 // simply "no ownership recorded" and routes to triage.
 func (s *Store) Ownership(asset string) (Ownership, error) {
+	return s.ownershipQ(context.Background(), s.db, strings.TrimSpace(asset))
+}
+
+// ownershipQ reads an asset's owner case-insensitively, preferring the exact
+// spelling when legacy data contains two casings.
+func (s *Store) ownershipQ(ctx context.Context, q queryer, asset string) (Ownership, error) {
+	asset = strings.TrimSpace(asset)
 	var (
 		o       Ownership
 		updated string
 	)
-	err := s.db.QueryRow(`SELECT asset, team, owner, service, environment, criticality, exposure,
+	err := q.QueryRowContext(ctx, `SELECT asset, team, owner, service, environment, criticality, exposure,
 		contact, mechanism, maintenance_window, ssh_user, ssh_port, ssh_host, ssh_jump,
 		runbook_url, source, status, updated_at
-		FROM asset_owners WHERE asset = ?`, strings.TrimSpace(asset)).
+		FROM asset_owners WHERE lower(asset) = lower(?)
+		ORDER BY CASE WHEN asset = ? THEN 0 ELSE 1 END, asset LIMIT 1`, asset, asset).
 		Scan(&o.Asset, &o.Team, &o.Owner, &o.Service, &o.Environment, &o.Criticality, &o.Exposure,
 			&o.Contact, &o.Mechanism, &o.MaintenanceWindow,
 			&o.SSHUser, &o.SSHPort, &o.SSHHost, &o.SSHJump, &o.RunbookURL, &o.Source, &o.Status, &updated)
@@ -241,6 +270,12 @@ func (s *Store) Ownership(asset string) (Ownership, error) {
 	}
 	o.UpdatedAt, _ = time.Parse(time.RFC3339, updated)
 	return o, nil
+}
+
+type queryer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // ListOwnership returns every recorded owner, optionally only the triage queue.
@@ -546,10 +581,100 @@ func (s *Store) windowsItemIDFor(asset string, f model.Finding) (string, error) 
 // supported by complete application evidence, and an application gap cannot
 // resolve package findings.
 func (s *Store) ReconcileAbsencesScoped(ctx context.Context, report model.Report, assets []string, policy Policy) ([]Item, error) {
-	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	skip, err := s.reportIsStaleTx(ctx, tx, report)
+	if err != nil {
+		return nil, err
+	}
+	if skip {
+		return nil, nil
+	}
+	moved, err := s.applyAbsencesTx(ctx, tx, report, assets, policy, s.now())
+	if err != nil {
+		return nil, err
+	}
+	if err := s.recordReportStateTx(ctx, tx, report); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return moved, nil
+}
+
+// reportOrderTime returns the timestamp used to order reports for one host.
+// FinishedAt is authoritative; older reports that only carry StartedAt use it.
+func reportOrderTime(report model.Report) (time.Time, bool) {
+	if report.Metadata.FinishedAt != nil && !report.Metadata.FinishedAt.IsZero() {
+		return report.Metadata.FinishedAt.UTC(), true
+	}
+	if !report.Metadata.StartedAt.IsZero() {
+		return report.Metadata.StartedAt.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+// reportIsStaleTx reports whether report is older than the newest report already
+// applied for its host. Re-running the same report is allowed (derivations are
+// idempotent); an older timestamp, or an equal timestamp with an earlier report
+// id, is skipped so delayed delivery cannot resurrect old findings or absences.
+func (s *Store) reportIsStaleTx(ctx context.Context, q queryer, report model.Report) (bool, error) {
+	host := strings.TrimSpace(report.Metadata.Host)
+	stamp, hasStamp := reportOrderTime(report)
+	if host == "" || !hasStamp {
+		return false, nil
+	}
+	var lastReport, lastFinished string
+	err := q.QueryRowContext(ctx, `SELECT last_report_id, last_finished_at
+		FROM remediation_host_state WHERE host = ?`, strings.ToLower(host)).Scan(&lastReport, &lastFinished)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if lastFinished == "" {
+		return false, nil
+	}
+	lastTime, perr := time.Parse(time.RFC3339, lastFinished)
+	if perr != nil {
+		return false, fmt.Errorf("invalid remediation order state for %s: %w", host, perr)
+	}
+	if stamp.Before(lastTime) {
+		return true, nil
+	}
+	return false, nil
+}
+
+// recordReportStateTx advances the per-host ordering watermark. A report without
+// a timestamp cannot be ordered, so it neither blocks nor advances the watermark.
+func (s *Store) recordReportStateTx(ctx context.Context, q queryer, report model.Report) error {
+	host := strings.TrimSpace(report.Metadata.Host)
+	stamp, hasStamp := reportOrderTime(report)
+	if host == "" || !hasStamp {
+		return nil
+	}
+	_, err := q.ExecContext(ctx, `INSERT INTO remediation_host_state (host, last_report_id, last_finished_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(host) DO UPDATE SET
+		  last_report_id = excluded.last_report_id,
+		  last_finished_at = excluded.last_finished_at`,
+		strings.ToLower(host), report.ReportID, stamp.Format(time.RFC3339))
+	return err
+}
+
+// applyAbsencesTx moves items missing from a complete report scope toward
+// independent verification inside the caller's transaction.
+func (s *Store) applyAbsencesTx(ctx context.Context, q queryer, report model.Report, assets []string, policy Policy, now time.Time) ([]Item, error) {
 	moved := []Item{}
 	for _, asset := range assets {
-		items, err := s.List(ctx, Filter{Asset: asset}, policy)
+		items, err := s.itemsForAssetQ(ctx, q, asset)
 		if err != nil {
 			return nil, err
 		}
@@ -569,7 +694,7 @@ func (s *Store) ReconcileAbsencesScoped(ctx context.Context, report model.Report
 			}
 			item.State = StatePendingVerification
 			item.UpdatedAt = now
-			if err := s.update(item); err != nil {
+			if err := s.updateQ(ctx, q, item); err != nil {
 				return nil, err
 			}
 			moved = append(moved, item)
@@ -646,6 +771,115 @@ func scanItem(r rowScanner) (Item, error) {
 	}
 	_ = dueAt
 	return it, nil
+}
+
+const remediationItemColumns = `id, asset, finding_key, vulnerability_id, product, installed_version,
+		ecosystem, severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
+		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
+		notes, first_seen, last_seen, updated_at, evidence_scope`
+
+// getItemQ reads an item using the supplied connection or transaction.
+func (s *Store) getItemQ(ctx context.Context, q queryer, id string) (*Item, error) {
+	row := q.QueryRowContext(ctx, `SELECT `+remediationItemColumns+` FROM remediation_items WHERE id = ?`, id)
+	item, err := scanItem(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+// windowsItemIDForQ is windowsItemIDFor on a transaction.
+func (s *Store) windowsItemIDForQ(ctx context.Context, q queryer, asset string, f model.Finding) (string, error) {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT id FROM remediation_items
+		WHERE lower(asset)=lower(?) AND lower(vulnerability_id)=lower(?)
+		  AND lower(product)=lower(?) AND lower(ecosystem)=lower(?)
+		ORDER BY first_seen LIMIT 1`,
+		strings.TrimSpace(asset), strings.TrimSpace(f.VulnerabilityID),
+		strings.TrimSpace(f.Product), strings.TrimSpace(f.Ecosystem)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// canonicalAssetQ maps case variants of a hostname to the spelling already in
+// use, so "Web01" and "web01" never split ownership or duplicate work items.
+func (s *Store) canonicalAssetQ(ctx context.Context, q queryer, asset string) (string, error) {
+	asset = strings.TrimSpace(asset)
+	for _, table := range []string{"asset_owners", "remediation_items"} {
+		var existing string
+		err := q.QueryRowContext(ctx, `SELECT asset FROM `+table+`
+			WHERE lower(asset)=lower(?) ORDER BY CASE WHEN asset=? THEN 0 ELSE 1 END, asset LIMIT 1`,
+			asset, asset).Scan(&existing)
+		if err == nil {
+			return existing, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
+	return asset, nil
+}
+
+func (s *Store) insertQ(ctx context.Context, q queryer, item Item) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO remediation_items
+		(id, asset, finding_key, vulnerability_id, product, installed_version, ecosystem, severity,
+		 category, team, owner, state, priority, due_at, fixed_version, remediation, evidence,
+		 report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
+		 notes, first_seen, last_seen, updated_at, evidence_scope)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		item.ID, item.Asset, item.FindingKey, item.VulnerabilityID, item.Product,
+		item.InstalledVersion, item.Ecosystem, item.Severity, item.Category, item.Team,
+		item.Owner, string(item.State), item.Priority, timePtr(item.DueAt),
+		item.FixedVersion, item.Remediation, item.Evidence, item.ReportID, item.VerifiedReport,
+		item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt), item.Notes,
+		item.FirstSeen.Format(time.RFC3339), item.LastSeen.Format(time.RFC3339),
+		item.UpdatedAt.Format(time.RFC3339), item.EvidenceScope)
+	return err
+}
+
+func (s *Store) updateQ(ctx context.Context, q queryer, item Item) error {
+	_, err := q.ExecContext(ctx, `UPDATE remediation_items SET
+		finding_key=?, installed_version=?, severity=?, category=?, evidence_scope=?, team=?, owner=?, state=?,
+		priority=?, due_at=?, fixed_version=?,
+		remediation=?, evidence=?, report_id=?, verified_report_id=?, accept_reason=?,
+		accepted_by=?, accept_expires_at=?, notes=?, last_seen=?, updated_at=?
+		WHERE id=?`,
+		item.FindingKey, item.InstalledVersion, item.Severity, item.Category, item.EvidenceScope, item.Team,
+		item.Owner, string(item.State), item.Priority,
+		timePtr(item.DueAt), item.FixedVersion, item.Remediation, item.Evidence, item.ReportID,
+		item.VerifiedReport, item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt),
+		item.Notes, item.LastSeen.Format(time.RFC3339),
+		item.UpdatedAt.Format(time.RFC3339), item.ID)
+	return err
+}
+
+// itemsForAssetQ returns every item whose asset matches case-insensitively.
+func (s *Store) itemsForAssetQ(ctx context.Context, q queryer, asset string) ([]Item, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+remediationItemColumns+`
+		FROM remediation_items WHERE lower(asset)=lower(?)
+		ORDER BY CASE priority WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 WHEN 'P3' THEN 3 ELSE 4 END,
+		COALESCE(due_at, '9999'), last_seen DESC`, strings.TrimSpace(asset))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Item{}
+	for rows.Next() {
+		item, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) insert(item Item) error {
