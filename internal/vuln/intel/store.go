@@ -14,6 +14,8 @@ import (
 	_ "modernc.org/sqlite" // pure-Go SQLite (no cgo): the agent must cross-compile
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // Store is the local intelligence + history cache.
@@ -260,6 +262,10 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite writer; keeps the file portable across OSes
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialise cache: %w", err)
@@ -276,6 +282,10 @@ func OpenStore(path string) (*Store, error) {
 			db.Close()
 			return nil, fmt.Errorf("restrict permissions on %s: %w", f, err)
 		}
+	}
+	if err := schemapkg.Ensure(context.Background(), db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialise schema version: %w", err)
 	}
 	return &Store{db: db, Path: path}, nil
 }
@@ -931,11 +941,35 @@ func (s *Store) PruneRuns(ctx context.Context, cutoff string) (int, error) {
 func (s *Store) BackupTo(ctx context.Context, path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("%s already exists", path)
-	}
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// VACUUM INTO cannot set a file mode. Build the snapshot inside a private
+	// 0700 temporary directory, chmod it to 0600, then link it into place so the
+	// final path is never group/world readable even briefly.
+	tmpDir, err := os.MkdirTemp(dir, ".backup-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpPath := filepath.Join(tmpDir, "snapshot.db")
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmpPath); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return err
+	}
+	if err := os.Link(tmpPath, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists", path)
+		}
+		return err
+	}
+	return nil
 }
 
 // migrateLegacyKeys repairs caches created before the tables declared primary

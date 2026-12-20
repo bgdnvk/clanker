@@ -92,3 +92,17 @@ source. No request-controlled web path reaches any of these calls.
 key and password records) only to write the configured `0600` auth file. The
 struct is never returned by an API response; `SanitizeConfig` and auth handlers
 expose only public metadata. The key must persist to survive restart.
+
+## Repo-wide baseline and CI scope
+
+The Security workflow gates `./internal/vuln/...` and `./internal/securefile/...`
+(the Clanker Guard product and its credential-file helpers). A repo-wide run
+(`gosec -exclude=G104 -severity=medium -confidence=medium ./...`) at the 0.15.60
+baseline reports **271 inherited findings across 615 files** in the upstream
+`bgdnvk/clanker` CLI packages (`internal/ai`, `internal/onboarding`,
+`internal/config`, etc.). Those packages are outside the Guard product surface
+and will not be suppressed with blanket exclusions or `#nosec`; they are
+tracked as inherited baseline debt in `CLANKER_IMPROVEMENT_BACKLOG.md` (P2-9)
+until each file is triaged or moved out of the product build. The Guard gate
+must remain at zero findings: new findings in Guard code fail the workflow, and
+any `#nosec` addition requires a narrow justification in this document.

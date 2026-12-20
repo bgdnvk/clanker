@@ -143,7 +143,7 @@ func (s *Server) nvdDue(ctx context.Context, now time.Time) bool {
 // table first (set by the operator through the API), then the environment.
 // The key is never logged.
 func (s *Server) nvdAPIKey() string {
-	if k := s.mustSettings()["nvd_api_key"]; k != "" {
+	if k := strings.TrimSpace(s.revealSecret(nvdKeySetting, s.mustSettings()[nvdKeySetting])); k != "" {
 		return k
 	}
 	return nvd.APIKeyFromEnv(os.Getenv)

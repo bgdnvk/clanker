@@ -465,8 +465,13 @@ func (s *Server) handleEnrollTokenRotate(w http.ResponseWriter, r *http.Request)
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
 	}
 	ttl := fleet.DefaultEnrollTokenTTL
-	if body.TTLHours > 0 && body.TTLHours <= 720 {
+	ttlCapped := false
+	if body.TTLHours > 0 {
 		ttl = time.Duration(body.TTLHours) * time.Hour
+		if ttl > fleet.DefaultEnrollTokenTTL {
+			ttl = fleet.DefaultEnrollTokenTTL
+			ttlCapped = true
+		}
 	}
 	token, expires, err := s.fleet.MintEnrollToken(r.Context(), ttl, body.Label)
 	if err != nil {
@@ -479,6 +484,9 @@ func (s *Server) handleEnrollTokenRotate(w http.ResponseWriter, r *http.Request)
 		"enroll_token":    token,
 		"expires_at":      expires.Format(time.RFC3339),
 		"single_use":      true,
+		"ttl_capped":      ttlCapped,
+		"max_ttl_hours":   int(fleet.DefaultEnrollTokenTTL / time.Hour),
+		"history_warning": "The install command contains this single-use token. Shell history and copied commands can retain it; use a fresh token for each endpoint and clear history if needed.",
 		"commands":        commands,
 		"oneoff_commands": s.enrollCommands(r, token, "--no-service"),
 		"keeps_available": true,

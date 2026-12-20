@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/aihub"
+	"github.com/bgdnvk/clanker/internal/secretbox"
 	"github.com/bgdnvk/clanker/internal/vuln/auth"
 	"github.com/bgdnvk/clanker/internal/vuln/automation"
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
@@ -28,6 +29,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 	"github.com/bgdnvk/clanker/internal/vuln/ticketing"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
 )
@@ -63,6 +65,9 @@ type Options struct {
 	AIDir string
 	// AutomationDir stores issue-automation policy and its audit trail.
 	AutomationDir string
+	// SecretKeyPath is the 0600 key file for settings-table encryption. Empty
+	// resolves to <config dir>/secrets.key; CLANKER_GUARD_SECRET_KEY overrides it.
+	SecretKeyPath string
 	// AgentVersion overrides the version advertised in install commands. Empty
 	// means "derive it": the dashboard's own version is the wrong answer, because
 	// agent releases and server releases are versioned independently.
@@ -144,6 +149,8 @@ type Server struct {
 	// exist until an operator configures a provider).
 	ai   *aihub.Store
 	aiMu sync.Mutex
+	// secrets encrypts long-lived settings secrets (NVD key, webhook secret).
+	secrets *secretbox.Box
 	// issueAuto holds the "Create Issues for Me" policy and its audit trail.
 	issueAuto    *automation.Store
 	automationMu sync.Mutex
@@ -268,12 +275,23 @@ func New(opts Options) (*Server, error) {
 				"path", s.auth.Path(), "mode", mode.String())
 		}
 	}
+	box, err := secretbox.LoadOrCreate(secretKeyPath(opts))
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise secret encryption: %w", err)
+	}
+	s.secrets = box
+	s.migrateStoredSecrets()
 	s.registry = newSyncRegistry()
 	_ = intel.EnsureSyncRunSchema(store.DB())
 	s.routes()
 	if err := s.initializeReadModel(context.Background()); err != nil {
 		store.Close()
 		return nil, fmt.Errorf("initialise read model: %w", err)
+	}
+	if err := schemapkg.Ensure(context.Background(), store.DB()); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise schema version: %w", err)
 	}
 	// Reports ingested before the collector stopped reading distro-managed Python paths left
 	// findings against a package pip does not own; close those work items honestly.

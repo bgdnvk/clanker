@@ -15,9 +15,12 @@ test.describe("reports", () => {
     const issues = trackIssues(page);
     const api = await apiGet<{ items: Run[] }>(page, "/api/reports");
     test.skip(api.items.length === 0, "no stored reports");
-    await page.goto("/reports");
+    // WebKit on CI occasionally held the load event past the suite timeout even
+    // though the SPA had rendered; wait for DOM readiness and the API-backed row
+    // explicitly instead of depending on the browser's load event.
+    await page.goto("/reports", { waitUntil: "domcontentloaded" });
     const row = page.getByRole("row", { name: new RegExp(api.items[0].id) });
-    await expect(row).toBeVisible();
+    await expect(row).toBeVisible({ timeout: 20_000 });
 
     await row.getByRole("button", { name: api.items[0].id }).click();
     await expect(page).toHaveURL(new RegExp(`/reports/${api.items[0].id}`));

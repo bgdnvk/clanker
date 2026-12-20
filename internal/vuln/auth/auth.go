@@ -32,6 +32,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/bgdnvk/clanker/internal/securefile"
 )
 
 const (
@@ -228,12 +230,17 @@ func Load(path string) (*Store, error) {
 	if path == "" {
 		path = DefaultPath()
 	}
-	info, err := os.Stat(path)
+	_, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotConfigured
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	// Credential files are owner-only. Fail closed instead of starting with a
+	// world-readable session key and password hashes.
+	if err := securefile.Check0600(path); err != nil {
+		return nil, err
 	}
 	raw, err := os.ReadFile(path) // #nosec G304 -- auth file path is the configured credential location
 	if err != nil {
@@ -282,11 +289,6 @@ func Load(path string) (*Store, error) {
 			continue
 		}
 		st.sessions[rec.IDHash] = rec
-	}
-	// A credential file readable by other accounts is a standing risk; the server keeps
-	// working but says so loudly rather than failing at startup.
-	if mode := info.Mode().Perm(); mode&0o077 != 0 {
-		st.insecurePF = mode
 	}
 	if st.legacy {
 		// Write the migrated shape immediately: leaving it in the old form keeps a second

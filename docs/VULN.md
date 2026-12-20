@@ -256,8 +256,10 @@ report, it cannot ask the endpoint to do anything.
   (`POST /api/agents/{id}/revoke`); revocation takes effect on the next request
   and re-enrollment then creates a new agent id.
 - **Enrollment tokens**: minted on demand in Settings → Agents, single use, expire
-  after 24 h (configurable up to 30 days), stored only as SHA-256. A used or
-  expired token is refused with a specific reason.
+  after 24 h (hard cap; longer requests are clamped), stored only as SHA-256. A
+  used or expired token is refused with a specific reason. The mint response and
+  dashboard warn that copied install commands embed the token and shell history
+  or copied commands can retain it; create a fresh token per endpoint.
 - **Replay protection**: each report carries `X-Guard-Submission-Id`,
   `X-Guard-Sequence` (monotonic per agent, persisted) and
   `X-Guard-Payload-SHA256`. A lower sequence is refused as a replay, a digest

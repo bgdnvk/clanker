@@ -14,6 +14,8 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/version"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // ErrNotFound means no such remediation item (or ownership record).
@@ -97,6 +99,9 @@ type Store struct {
 func New(db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("remediate: nil database")
+	}
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		return nil, err
 	}
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("initialise remediation tables: %w", err)

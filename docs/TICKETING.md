@@ -42,7 +42,8 @@ perform.
 ## Configuration
 
 Each provider has its own 0600 credential file; secrets never enter the settings
-table or browser responses.
+table or browser responses. Credential files fail closed if group/other
+permissions are present (fix with `chmod 600`).
 
 - GitLab: `~/.config/clanker-guard/gitlab.json` or `CLANKER_GUARD_GITLAB_FILE`,
   `--gitlab-config`; env `GITLAB_ENABLED`, `GITLAB_URL`, `GITLAB_TOKEN`,
@@ -94,7 +95,9 @@ the migration.
 - Tokens are write-only: responses expose only `token_set` and `token_source`.
 - Provider URLs reject embedded credentials, query/fragment, public plain HTTP
   and link-local metadata addresses; redirects are limited to the configured
-  origin.
+  origin. Hostname resolution is pinned to the validated IPs with a custom
+  dialer, so DNS rebinding cannot redirect a validated origin to an internal or
+  metadata address.
 - Requests use bounded timeouts and body limits; rate limits and 5xx responses are
   classified and retried only within a bounded policy.
 - Error messages and logs omit tokens; audit events record provider, target and

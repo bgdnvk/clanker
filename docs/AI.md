@@ -30,6 +30,9 @@ feature.
 - Stored in `<config>/clanker-guard/ai/credentials.json`, **AES-256-GCM**, mode `0600`.
 - The key is `master.key` (32 random bytes, mode `0600`) or `CLANKER_AI_MASTER_KEY`
   (base64, 32 bytes) so a container can avoid key material on disk.
+- `credentials.json`, `master.key`, and `settings.json` fail closed on load if
+  group/other permissions are present. Run `chmod 600` after copying or restoring
+  them from a backup.
 - The API **never** returns a key. `GET /api/settings/ai` returns
   `{"configured": true, "mask": "••••1234", "source": "file"}`.
 - Rotating a key is `PUT` again; deleting is `DELETE /api/settings/ai/credential?provider=…`.

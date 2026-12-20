@@ -52,7 +52,12 @@ func (s *Server) handleNVDKeyPut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"configured": false})
 		return
 	}
-	if err := s.store.SetSetting(r.Context(), nvdKeySetting, key); err != nil {
+	encrypted, err := s.sealSecret(nvdKeySetting, key)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "settings_error", "could not encrypt the NVD API key")
+		return
+	}
+	if err := s.store.SetSetting(r.Context(), nvdKeySetting, encrypted); err != nil {
 		writeError(w, http.StatusInternalServerError, "settings_error", err.Error())
 		return
 	}
@@ -66,5 +71,5 @@ func (s *Server) handleNVDKeyPut(w http.ResponseWriter, r *http.Request) {
 
 // nvdKeyConfigured reports whether the settings table holds a key.
 func (s *Server) nvdKeyConfigured() bool {
-	return strings.TrimSpace(s.mustSettings()[nvdKeySetting]) != ""
+	return strings.TrimSpace(s.revealSecret(nvdKeySetting, s.mustSettings()[nvdKeySetting])) != ""
 }

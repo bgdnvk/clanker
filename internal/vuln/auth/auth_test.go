@@ -63,18 +63,15 @@ func TestWriteThenLoad(t *testing.T) {
 	}
 }
 
-func TestLoadReportsWorldReadableFile(t *testing.T) {
+func TestLoadFailsClosedOnWorldReadableFile(t *testing.T) {
 	st := newStore(t)
 	if err := os.Chmod(st.Path(), 0o644); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	loaded, err := Load(st.Path())
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	mode, insecure := loaded.InsecurePerms()
-	if !insecure || mode != 0o644 {
-		t.Fatalf("InsecurePerms = (%o, %v), want (644, true)", mode, insecure)
+	if _, err := Load(st.Path()); err == nil {
+		t.Fatal("Load accepted a world-readable credential file")
+	} else if !strings.Contains(err.Error(), "permissions") {
+		t.Fatalf("error = %v, want a permissions error", err)
 	}
 }
 

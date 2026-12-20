@@ -174,3 +174,60 @@ docker start clanker-guard
 | Login works, then every action 401 | cookie not being sent: proxy must forward `X-Forwarded-Proto` and not strip `Set-Cookie` |
 | Agent reports "cannot reach" | `clanker-guard-agent doctor`; check the public URL resolves and TLS is valid from that endpoint |
 | Rate-limited while nobody is attacking | `--trusted-proxies` is not set, so all clients share the proxy's address |
+
+## Pre-upgrade backup, rollback, and restore drill
+
+`scripts/deploy-docker4.sh` refuses a dirty working tree unless `--allow-dirty`
+is passed. Every real deploy then:
+
+1. Tags the image with the version and short commit (`clanker-guard:<version>-<sha>`).
+2. Runs `scripts/backup-intel.py` on the host before swapping containers. The
+   script uses `VACUUM INTO` inside a private temporary directory, verifies
+   `PRAGMA integrity_check`, and creates the final backup with mode `0600` under
+   `/home/dzacharias/clanker-guard/backups/`.
+3. Records the previous container's immutable image ID before removing it.
+4. Runs the health, login, auth and release-base smoke checks. If any check
+   fails, the script restores the pre-upgrade database backup (removing stale
+   WAL/SHM files) and restarts the previous image with the same arguments.
+5. Appends a JSON line to `<remote>/image/deployments.jsonl` recording the
+   version, commit, image ID, backup path and timestamp.
+
+Restore drill (also covered by `TestBackupRestoresIntoFreshServer` in
+`internal/vuln/api/p2_5_test.go`):
+
+1. Stop the container: `docker rm -f clanker-guard`.
+2. Pick the verified backup path from `deployments.jsonl`.
+3. Copy it into place as `intel.db` (mode `0600`), removing `intel.db-wal` and
+   `intel.db-shm` beside it.
+4. Start the previous image with the recorded `docker run` arguments.
+5. Verify `/api/health` reports `"status":"ok"` and the Overview shows the
+   expected assessments. Startup fails closed if the backup carries a schema
+   version newer than the running binary; restore the matching server version
+   instead of downgrading the schema.
+
+The database records its schema version in `schema_migrations` and refuses to
+start when that version is newer than the binary supports. The restore drill is
+documented in `docs/RELEASE.md` and checked by `scripts/workflows.test.sh`.
+
+## Webhook outbound policy
+
+Notification webhooks must use HTTPS, except loopback (for local receivers).
+Private RFC1918/ULA destinations are refused by default; opt in deliberately
+with `CLANKER_GUARD_ALLOW_PRIVATE_WEBHOOK=1`. Link-local/metadata addresses are
+always refused, redirects are not followed, and the validated DNS addresses are
+pinned for the request to prevent rebinding.
+
+## Credential file permissions
+
+The settings-table secrets (NVD API key and notification webhook secret) are
+encrypted at rest with AES-256-GCM. The key is read from
+`CLANKER_GUARD_SECRET_KEY` (base64/hex 32 bytes) or `<config>/secrets.key`
+(0600, generated on first use; deployed to `/config/secrets.key`, not `/data`).
+Legacy plaintext settings are migrated on startup. Credential files now fail
+closed when group/other permissions are present:
+`auth.json`, `gitlab.json`, `github.json`, the AI store's `credentials.json`,
+`master.key`, and the agent's `agent.json` (on non-Windows platforms where mode
+bits are meaningful). Run `chmod 600` and `chown` to the service account before
+starting the server or agent. Enrollment tokens remain single-use and are
+capped at 24 hours; the dashboard warns that copied install commands contain
+the token and shell history may retain it.

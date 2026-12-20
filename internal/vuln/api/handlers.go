@@ -988,7 +988,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"feeds.last_refresh":  vals["feeds.last_refresh"],
 			"runbook.template":    vals["runbook.template"],
 		},
-		"webhook_secret_set": strings.TrimSpace(vals["notify.webhook_secret"]) != "",
+		"webhook_secret_set": strings.TrimSpace(s.revealSecret(webhookSecretSetting, vals[webhookSecretSetting])) != "",
 		"auth": map[string]any{
 			"required":         s.authRequired(),
 			"session_ttl":      s.opts.SessionTTL.String(),
@@ -1044,9 +1044,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_setting", "unknown operational setting: "+k)
 			return
 		}
-		if k == "notify.webhook_url" && strings.TrimSpace(v) != "" {
-			if !strings.HasPrefix(v, "https://") && !strings.HasPrefix(v, "http://") {
-				writeError(w, http.StatusBadRequest, "invalid_setting", "the notification webhook must be an http(s) URL")
+		if k == "notify.webhook_url" {
+			if werr := validateWebhookURL(v); werr != nil {
+				writeError(w, http.StatusBadRequest, "invalid_setting", werr.Error())
 				return
 			}
 		}
@@ -1075,9 +1075,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	for k, v := range body.Operations {
 		if k == "notify.webhook_secret" {
 			// GET never returns the stored secret. Blank means "leave it
-			// unchanged"; clearing requires the explicit flag.
-			if strings.TrimSpace(v) != "" {
-				updates[k] = strings.TrimSpace(v)
+			// unchanged"; clearing requires the explicit flag. The value is
+			// encrypted before it reaches SQLite.
+			if secret := strings.TrimSpace(v); secret != "" {
+				enc, serr := s.sealSecret(webhookSecretSetting, secret)
+				if serr != nil {
+					writeError(w, http.StatusInternalServerError, "settings_error", "could not encrypt the webhook secret")
+					return
+				}
+				updates[k] = enc
 			} else if body.ClearWebhookSecret {
 				updates[k] = ""
 			}

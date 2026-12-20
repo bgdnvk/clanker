@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // ErrTicketExists means an issue for this finding and project is already tracked.
@@ -67,6 +69,12 @@ type Store struct {
 
 // New creates the table if needed. Additive only: existing databases keep working.
 func New(db *sql.DB) (*Store, error) {
+	if db == nil {
+		return nil, errors.New("ticketing: nil database")
+	}
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		return nil, err
+	}
 	s := &Store{db: db, now: func() time.Time { return time.Now().UTC() }}
 	if err := s.ensureSchema(); err != nil {
 		return nil, err

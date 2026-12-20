@@ -9,11 +9,19 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/cpe"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // EnsureSchema creates the NVD tables in the shared cache database. It is
 // idempotent and additive: existing tables are never altered destructively.
 func EnsureSchema(db *sql.DB) error {
+	if db == nil {
+		return fmt.Errorf("schema database is nil")
+	}
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		return err
+	}
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS nvd_cves (
 		  id           TEXT PRIMARY KEY,

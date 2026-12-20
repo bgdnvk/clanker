@@ -1354,6 +1354,9 @@ export const api = {
       enroll_token: string;
       expires_at: string;
       single_use: boolean;
+      ttl_capped?: boolean;
+      max_ttl_hours?: number;
+      history_warning?: string;
       commands: Record<string, string>;
       oneoff_commands: Record<string, string>;
     }>("/api/agents/enroll-token", { method: "POST", body: JSON.stringify({ label: label ?? "" }) }),

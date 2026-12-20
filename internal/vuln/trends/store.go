@@ -20,6 +20,8 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // ErrIncompleteAssessment is returned when a caller tries to store a snapshot
@@ -160,6 +162,12 @@ type Available struct {
 // New creates the snapshot schema on db. It is additive and safe on existing
 // databases; historical snapshots are never modified by schema creation.
 func New(db *sql.DB) (*Store, error) {
+	if db == nil {
+		return nil, errors.New("trends: nil database")
+	}
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		return nil, err
+	}
 	if db == nil {
 		return nil, errors.New("trends store requires a database")
 	}

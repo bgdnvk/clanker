@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
 // States an endpoint can report. Anything else is refused rather than stored, so
@@ -191,6 +193,9 @@ type sqlQuerier interface {
 func New(db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("fleet: nil database")
+	}
+	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
+		return nil, err
 	}
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("initialise fleet tables: %w", err)

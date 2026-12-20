@@ -8,13 +8,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bgdnvk/clanker/internal/vuln/outbound"
 )
 
 // GitHubConfig is everything the GitHub Issues client needs.
@@ -43,7 +44,7 @@ func NewGitHubClient(cfg GitHubConfig, log *slog.Logger) (*GitHubClient, error) 
 	if raw == "" {
 		raw = DefaultGitHubAPIURL
 	}
-	base, err := validateGitHubBaseURL(raw, cfg.AllowInsecureHTTP)
+	base, resolved, err := validateGitHubBaseURLResolved(raw, cfg.AllowInsecureHTTP)
 	if err != nil {
 		return nil, err
 	}
@@ -58,73 +59,74 @@ func NewGitHubClient(cfg GitHubConfig, log *slog.Logger) (*GitHubClient, error) 
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	origin := base.Scheme + "://" + base.Host
+	client := outbound.ClientFor(resolved, timeout, func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many redirects")
+		}
+		if req.URL.Scheme+"://"+req.URL.Host != origin {
+			return fmt.Errorf("refusing to follow a redirect to %s", req.URL.Host)
+		}
+		return nil
+	})
 	return &GitHubClient{
 		base:    base,
 		token:   cfg.Token,
 		log:     log,
 		timeout: timeout,
-		http: &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 3 {
-					return errors.New("too many redirects")
-				}
-				if req.URL.Scheme+"://"+req.URL.Host != origin {
-					return fmt.Errorf("refusing to follow a redirect to %s", req.URL.Host)
-				}
-				return nil
-			},
-		},
+		http:    client,
 	}, nil
 }
 
 func validateGitHubBaseURL(raw string, allowInsecure bool) (*url.URL, error) {
+	u, _, err := validateGitHubBaseURLResolved(raw, allowInsecure)
+	return u, err
+}
+
+func validateGitHubBaseURLResolved(raw string, allowInsecure bool) (*url.URL, outbound.Resolved, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return nil, ErrNotConfigured
+		return nil, outbound.Resolved{}, ErrNotConfigured
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("GitHub API URL is not a valid URL: %w", err)
+		return nil, outbound.Resolved{}, fmt.Errorf("GitHub API URL is not a valid URL: %w", err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("GitHub API URL must start with http:// or https://")
+		return nil, outbound.Resolved{}, fmt.Errorf("GitHub API URL must start with http:// or https://")
 	}
 	if u.Host == "" {
-		return nil, errors.New("GitHub API URL has no host")
+		return nil, outbound.Resolved{}, errors.New("GitHub API URL has no host")
 	}
 	if u.User != nil {
-		return nil, errors.New("GitHub API URL must not embed credentials; use the token field")
+		return nil, outbound.Resolved{}, errors.New("GitHub API URL must not embed credentials; use the token field")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("GitHub API URL must not include a query or fragment")
+		return nil, outbound.Resolved{}, errors.New("GitHub API URL must not include a query or fragment")
 	}
-	host := u.Hostname()
-	if u.Scheme == "http" && !allowInsecure {
-		return nil, fmt.Errorf("%w: use https:// or enable plain HTTP for an internal test origin", ErrInsecureURL)
-	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(context.Background(), host)
+	res, err := outbound.ValidateAndResolve(context.Background(), raw, outbound.Policy{
+		AllowPlainHTTP:           allowInsecure,
+		PlainHTTPRequiresPrivate: true,
+		AllowPrivate:             true,
+		AllowLoopback:            true,
+	})
 	if err != nil {
-		if u.Scheme == "http" {
-			return nil, fmt.Errorf("%w: plain HTTP is only permitted for a private address and %s did not resolve", ErrInsecureURL, host)
-		}
-		return nil, fmt.Errorf("%w: cannot resolve %s", ErrUnreachable, host)
-	}
-	for _, addr := range addrs {
-		if addr.IP.IsLinkLocalUnicast() || addr.IP.Equal(net.ParseIP("169.254.169.254")) {
-			return nil, fmt.Errorf("refusing to use a link-local address (%s) as a GitHub API origin", addr.IP)
-		}
-	}
-	if u.Scheme == "http" {
-		for _, addr := range addrs {
-			if !isPrivate(addr.IP) {
-				return nil, fmt.Errorf("%w: %s resolves to the public address %s", ErrInsecureURL, host, addr.IP)
+		switch {
+		case errors.Is(err, outbound.ErrInsecure):
+			return nil, res, fmt.Errorf("%w: %v", ErrInsecureURL, err)
+		case errors.Is(err, outbound.ErrUnreachable):
+			if u.Scheme == "http" {
+				return nil, res, fmt.Errorf("%w: plain HTTP is only permitted for a private address and %s did not resolve",
+					ErrInsecureURL, u.Hostname())
 			}
+			return nil, res, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		default:
+			return nil, res, err
 		}
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	u.RawPath = ""
-	return u, nil
+	res.URL = u
+	return u, res, nil
 }
 
 func (c *GitHubClient) Name() string { return ProviderGitHub }

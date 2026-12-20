@@ -11,12 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/outbound"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 )
@@ -164,12 +164,37 @@ func auditEntry(actor, action, target, detail, remote string) intel.AuditEntry {
 // The destination is operator-configured, so it is validated like any other outbound
 // target: no plain HTTP to the public internet, and no redirects that would carry the
 // secret elsewhere.
-func postWebhook(ctx context.Context, rawURL string, body []byte, secret string) error {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("notification url must be http(s)")
+func allowPrivateWebhook() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CLANKER_GUARD_ALLOW_PRIVATE_WEBHOOK"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+}
+
+// webhookPolicy allows HTTPS to public hosts and loopback for local receivers,
+// blocks private/link-local/metadata destinations by default, and auto-allows
+// plain HTTP only for loopback. Private non-loopback targets require the
+// explicit CLANKER_GUARD_ALLOW_PRIVATE_WEBHOOK=1 opt-in.
+func webhookPolicy() outbound.Policy {
+	return outbound.Policy{
+		AllowPlainHTTP:           true,
+		PlainHTTPRequiresPrivate: true,
+		AllowPrivate:             allowPrivateWebhook(),
+		AllowLoopback:            true,
+	}
+}
+
+func postWebhook(ctx context.Context, rawURL string, body []byte, secret string) error {
+	client, res, err := outbound.NewPinnedClient(ctx, rawURL, webhookPolicy(), 10*time.Second,
+		func(*http.Request, []*http.Request) error {
+			return errors.New("webhook redirects are not followed")
+		})
+	if err != nil {
+		return fmt.Errorf("notification url refused: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, res.URL.String(), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -178,20 +203,14 @@ func postWebhook(ctx context.Context, rawURL string, body []byte, secret string)
 	if secret != "" {
 		req.Header.Set("X-Guard-Signature", hmacHex(secret, body))
 	}
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("webhook redirects are not followed")
-		},
-	}
-	res, err := client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-	if res.StatusCode >= 300 {
-		return fmt.Errorf("webhook answered %d", res.StatusCode)
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("webhook answered %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -253,7 +272,8 @@ func (s *Server) notifyDigest(ctx context.Context) {
 		"events":          events,
 	}
 	body, _ := json.Marshal(payload)
-	if err := postWebhook(ctx, raw, body, settings["notify.webhook_secret"]); err != nil {
+	secret := s.revealSecret(webhookSecretSetting, settings[webhookSecretSetting])
+	if err := postWebhook(ctx, raw, body, secret); err != nil {
 		s.log.Warn("notification webhook failed", "err", err)
 		return
 	}

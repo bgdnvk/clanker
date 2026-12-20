@@ -414,7 +414,7 @@ function AgentsTab() {
   // and exits leaves the endpoint offline the moment it returns.
   const [keepAvailable, setKeepAvailable] = useState(true);
   // A freshly minted single-use token: shown once with its commands and expiry.
-  const [minted, setMinted] = useState<{ token: string; expires: string; commands: Record<string, string>; oneoff: Record<string, string> } | null>(null);
+  const [minted, setMinted] = useState<{ token: string; expires: string; warning?: string; commands: Record<string, string>; oneoff: Record<string, string> } | null>(null);
   const [minting, setMinting] = useState(false);
   const wantWatch = keepAvailable && Boolean(data?.install.keeps_available);
   // The template (with an <enroll-token> placeholder) is always available; minting a
@@ -457,6 +457,7 @@ function AgentsTab() {
                   setMinted({
                     token: res.enroll_token,
                     expires: res.expires_at,
+                    warning: res.history_warning,
                     commands: res.commands,
                     oneoff: res.oneoff_commands,
                   });
@@ -517,7 +518,9 @@ function AgentsTab() {
                 <CopyButton value={minted.token} label="Copy enrollment token" selectRef={enrollRef} />
                 <span className="w-full text-subtle">
                   Single use: it is consumed by the next successful enrollment, and expired or used tokens are refused.
-                  Create another one for each additional endpoint.
+                  Create another one for each additional endpoint.{" "}
+                  {minted.warning ??
+                    "The install command embeds this token, so shell history or copied commands can retain it — create a fresh token if that matters."}
                 </span>
               </>
             ) : (

@@ -22,12 +22,12 @@ jobs:
     name: Go vulnerability check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - name: Run govulncheck
         run: govulncheck ./...
 
@@ -35,16 +35,16 @@ jobs:
     name: Static analysis (gosec)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: Run gosec
         run: |
-          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           # G104 (unhandled errors on Close/Write) is noise for this codebase; everything
           # else fails the build, including file permissions and weak crypto.
-          gosec -exclude=G104 -severity=medium -confidence=medium ./internal/vuln/...
+          gosec -exclude=G104 -severity=medium -confidence=medium ./internal/vuln/... ./internal/securefile/... ./internal/secretbox/...
 
   read-model-scale:
     name: Read model fleet-scale harness (10-10,000 endpoints)
@@ -55,8 +55,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
       - name: Run fleet-scale read-model SLO harness
@@ -64,7 +64,7 @@ jobs:
           bash scripts/loadtest-read-model.sh 10,100,1000,10000 "$GITHUB_WORKSPACE/read-model-scale-results.txt" 3
       - name: Upload scale report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: read-model-scale-report
           path: read-model-scale-results.txt
@@ -75,11 +75,11 @@ jobs:
     name: Container image scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -104,10 +104,11 @@ jobs:
             'ENTRYPOINT ["/usr/local/bin/clanker", "vuln", "serve"]' > /tmp/ctx/Dockerfile
           docker build -t clanker-guard:ci /tmp/ctx
       - name: Trivy scan (reports and fails on CRITICAL/HIGH)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@475ab18123c21804f6ef7a5d0f5c80d7f136cc78 # master pinned 2026-12-20
         with:
           image-ref: clanker-guard:ci
           format: table
           exit-code: "1"
           severity: CRITICAL,HIGH
           ignore-unfixed: true
+          version: v0.77.0

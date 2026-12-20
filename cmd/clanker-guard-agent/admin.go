@@ -472,6 +472,8 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 	if err != nil {
 		if errors.Is(err, agent.ErrNotEnrolled) {
 			record("Registration", "fail", "not enrolled; run: clanker-guard-agent enroll --server URL --enroll-token TOKEN", agent.ExitAuth)
+		} else if errors.Is(err, agent.ErrInsecureConfig) {
+			record("Configuration permissions", "fail", err.Error(), agent.ExitPermissions)
 		} else {
 			record("Configuration", "fail", "the configuration file is unreadable or invalid: "+err.Error(), agent.ExitConfig)
 		}
