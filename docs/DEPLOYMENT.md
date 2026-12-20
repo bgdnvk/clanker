@@ -250,3 +250,34 @@ loop continues on its next tick instead of dying silently. Authenticated
 consecutive failures, last success/error time, and next due time. Maintenance
 sweeps are single-flight, so overlapping ticks cannot duplicate digest
 webhooks, feed refreshes, or pruning.
+
+
+## Retention and snapshot safety
+
+Retention pruning (`DefaultRetentionDays = 365`) now runs after pending report
+derivations and trend-snapshot backfill, so a complete report cannot lose its
+history point to an ordering race. `PruneRuns` retains runs with pending/failed
+derivations, complete runs whose immutable trend snapshot does not exist yet,
+and runs referenced by a verified remediation receipt. When an eligible run is
+deleted, dangling `report_id` pointers in agent tasks and remediation items are
+cleared in the same transaction; `report_derivations` orphans are removed with
+it.
+
+
+## Audit trail integrity and export
+
+The global audit diary is admin-only for reads (viewers and operators receive
+`403` on `/api/audit` and `/api/audit/export`). Each entry records the previous
+entry hash and its own SHA-256 over the previous hash plus the entry fields, so
+the diary is a tamper-evident chain; SQLite triggers reject direct UPDATE and
+DELETE statements on `audit_log`. Existing rows are migrated and chained once at
+startup.
+
+`GET /api/audit/export` returns the full chain in sequence order together with
+the head hash and an HMAC-SHA256 signature made with the server secret key
+(`CLANKER_GUARD_SECRET_KEY` / `/config/secrets.key`). Store the export off-box
+if it must survive local database loss; verify the chain with
+`Store.VerifyAuditChain` or by recomputing each link. Failed sign-ins, sign-in
+rate limits, AI credential/settings changes, agent enrollment/token/revocation
+lifecycle, automation config changes, role changes, ticket actions,
+maintenance and backups are all recorded without secret values.

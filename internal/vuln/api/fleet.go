@@ -103,6 +103,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		if enrolled, herr := s.fleet.HostEnrolled(r.Context(), body.Host); herr == nil && enrolled {
 			if ag, token, err := s.fleet.Enroll(r.Context(), body.Host, body.OS, body.Version, proof); err == nil {
 				s.log.Info("agent re-enrolled with its existing credential", "agent", ag.ID, "host", ag.Host, "remote", ip)
+				s.auditAs(r, "agent:"+ag.Host, "agent.enroll", ag.ID, "host="+ag.Host+" version="+ag.Version+" re_enrolled=true")
 				writeJSON(w, http.StatusOK, map[string]any{
 					"agent_id": ag.ID, "agent_token": token, "host": ag.Host,
 					"note": "re-enrolled with the credential already on this endpoint; no enrollment token was used",
@@ -183,6 +184,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.enrollLimiter.reset(ip)
 	s.log.Info("agent enrolled", "agent", ag.ID, "host", ag.Host, "remote", ip)
+	s.auditAs(r, "agent:"+ag.Host, "agent.enroll", ag.ID, "host="+ag.Host+" version="+ag.Version+" re_enrolled=false")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"agent_id":    ag.ID,
 		"agent_token": token,
@@ -412,6 +414,7 @@ func (s *Server) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("agent revoked", "agent", id, "remote", s.clientIP(r))
+	s.audit(r, "agent.revoke", id, "")
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": id})
 }
 
@@ -424,6 +427,7 @@ func (s *Server) handleAgentRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("agent removed", "agent", id, "remote", s.clientIP(r))
+	s.audit(r, "agent.remove", id, "")
 	writeJSON(w, http.StatusOK, map[string]any{"removed": id})
 }
 
@@ -479,6 +483,7 @@ func (s *Server) handleEnrollTokenRotate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.log.Info("enrollment token minted", "expires", expires.Format(time.RFC3339), "remote", s.clientIP(r))
+	s.audit(r, "agent.enroll_token_minted", body.Label, "expires="+expires.Format(time.RFC3339))
 	commands := s.enrollCommands(r, token)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enroll_token":    token,
@@ -596,6 +601,7 @@ func (s *Server) handleAgentQueueScan(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("agent scan queued", "agent", id, "task", task.ID, "already_pending", !created,
 		"dispatched_to_watcher", s.presence.online(id), "remote", s.clientIP(r))
+	s.audit(r, "agent.scan_requested", id, "task="+task.ID)
 	writeJSON(w, status, map[string]any{"task": task, "created": created})
 }
 
@@ -747,6 +753,7 @@ func (s *Server) handleAgentCancelScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("queued agent scan cancelled", "agent", id, "remote", s.clientIP(r))
+	s.audit(r, "agent.scan_cancelled", id, fmt.Sprintf("cancelled=%d", n))
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": n})
 }
 

@@ -70,6 +70,22 @@ func (s *Server) runMaintenance(ctx context.Context) error {
 				fmt.Sprintf("asset=%s vuln=%s state=%s", item.Asset, item.VulnerabilityID, item.State), ""))
 		}
 	}
+	// Repair pending derivations (which creates remediation and trend points)
+	// before retention deletes anything, and backfill snapshots for retained
+	// legacy reports so pruning never removes a point history depends on.
+	if _, failed := s.repairPendingDerivations(ctx, 100); failed > 0 {
+		if firstErr == nil {
+			firstErr = fmt.Errorf("%d report derivations failed", failed)
+		}
+	}
+	if s.trends != nil {
+		if _, err := s.trends.BackfillFromRuns(ctx); err != nil {
+			s.log.Warn("backfill trend snapshots before prune", "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
 	if s.opts.RetentionDays > 0 {
 		cutoff := time.Now().UTC().AddDate(0, 0, -s.opts.RetentionDays).Format(time.RFC3339)
 		if removed, err := s.store.PruneRuns(ctx, cutoff); err != nil {
@@ -90,11 +106,6 @@ func (s *Server) runMaintenance(ctx context.Context) error {
 					firstErr = err
 				}
 			}
-		}
-	}
-	if _, failed := s.repairPendingDerivations(ctx, 100); failed > 0 {
-		if firstErr == nil {
-			firstErr = fmt.Errorf("%d report derivations failed", failed)
 		}
 	}
 	if err := s.refreshFeedsIfDue(ctx); err != nil {

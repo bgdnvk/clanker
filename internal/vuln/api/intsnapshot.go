@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/securefile"
 	"github.com/bgdnvk/clanker/internal/vuln/internal/sqlitepath"
 )
 
@@ -69,6 +72,7 @@ type snapshotCache struct {
 
 const (
 	snapshotFileName      = "intel-snapshot.db"
+	snapshotManifestName  = "intel-snapshot.json"
 	snapshotFormat        = 1 // bump when changing the agent snapshot schema
 	snapshotFreshness     = 24 * time.Hour
 	snapshotBuildDeadline = 10 * time.Minute
@@ -96,6 +100,14 @@ func (s *Server) handleIntelSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f, err := os.Open(path) // #nosec G304 -- path is an internal snapshot file under the configured cache directory
+	if errors.Is(err, os.ErrNotExist) {
+		// A rebuild swapped generations between resolving and opening; resolve
+		// once more against the current manifest instead of failing the pull.
+		path, sum, err = s.intelSnapshot(r.Context())
+		if err == nil {
+			f, err = os.Open(path) // #nosec G304 -- internal snapshot generation under cache dir
+		}
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "snapshot_error", err.Error())
 		return
@@ -282,7 +294,10 @@ func (s *Server) buildAndSwapSnapshot() error {
 
 func (s *Server) buildAndSwapSnapshotOnce() error {
 	dir := filepath.Dir(s.opts.CachePath)
-	tmp := filepath.Join(dir, fmt.Sprintf(".intel-snapshot-%d.db", time.Now().UnixNano()))
+	// Build into a fresh generation path; the manifest publish is the atomic
+	// swap point. An old generation stays readable for in-flight downloads.
+	gen := fmt.Sprintf("intel-snapshot-%d.db", time.Now().UnixNano())
+	tmp := filepath.Join(dir, ".intel-snapshot-"+fmt.Sprintf("%d", time.Now().UnixNano())+".db")
 	if s.opts.DisableBackgroundJobs {
 		// Tests build in-process over tiny datasets; production uses the
 		// child process below.
@@ -301,26 +316,77 @@ func (s *Server) buildAndSwapSnapshotOnce() error {
 		os.Remove(tmp)
 		return err
 	}
-	final := filepath.Join(dir, snapshotFileName)
+	info, err := os.Stat(tmp)
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	final := filepath.Join(dir, gen)
 	if err := os.Rename(tmp, final); err != nil {
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.WriteFile(final+".sha256", []byte(sum), 0o600); err != nil {
+	_ = os.Chmod(final, 0o600)
+	builtAt := time.Now().UTC()
+	manifest := snapshotManifest{
+		Format: snapshotFormat, File: gen, SHA256: sum,
+		BuiltAt: builtAt.Format(time.RFC3339), Size: info.Size(),
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		os.Remove(final)
 		return err
 	}
-	if err := os.WriteFile(final+".builtat", []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+	manifestPath := filepath.Join(dir, snapshotManifestName)
+	if err := securefile.WriteFile0600(manifestPath, append(raw, '\n')); err != nil {
+		os.Remove(final)
 		return err
 	}
 	s.snapshot.mu.Lock()
-	if s.snapshot.path != "" && s.snapshot.path != final {
-		_ = os.Remove(s.snapshot.path) // the old snapshot is replaced
-	}
+	previous := s.snapshot.path
 	s.snapshot.path = final
 	s.snapshot.sha256 = sum
-	s.snapshot.builtAt = time.Now().UTC()
+	s.snapshot.builtAt = builtAt
 	s.snapshot.mu.Unlock()
+	cleanupSnapshotGenerations(dir, final, previous)
 	return nil
+}
+
+// snapshotManifest is the single atomic pointer to the current snapshot
+// generation. Readers resolve the path and checksum from the same manifest,
+// so a rebuild can never pair an old checksum with a new file.
+type snapshotManifest struct {
+	Format  int    `json:"format"`
+	File    string `json:"file"`
+	SHA256  string `json:"sha256"`
+	BuiltAt string `json:"built_at"`
+	Size    int64  `json:"size"`
+}
+
+// cleanupSnapshotGenerations removes old generations only after the manifest
+// has moved to the new file, and never removes the current or previous
+// generation (in-flight downloads may still be opening them).
+func cleanupSnapshotGenerations(dir, current, previous string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-24 * time.Hour)
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "intel-snapshot-") || !strings.HasSuffix(name, ".db") {
+			continue
+		}
+		full := filepath.Join(dir, name)
+		if full == current || full == previous {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.Remove(full)
+	}
 }
 
 // runSnapshotBuildProcess builds the snapshot in a child invocation of this
@@ -359,31 +425,71 @@ func BuildSnapshotCLI(srcPath, dstPath string) error {
 // never forces agents into a cold multi-minute build.
 func (s *Server) adoptSnapshot() {
 	dir := filepath.Dir(s.opts.CachePath)
+	// Preferred path: the atomic manifest with a checksum verified against
+	// the exact generation file before adopting it.
+	manifestPath := filepath.Join(dir, snapshotManifestName)
+	if raw, err := os.ReadFile(manifestPath); err == nil { // #nosec G304 -- internal snapshot metadata file under cache dir
+		var m snapshotManifest
+		if json.Unmarshal(raw, &m) == nil && m.Format == snapshotFormat &&
+			m.SHA256 != "" && filepath.Base(m.File) == m.File && m.File != "" {
+			at, perr := time.Parse(time.RFC3339, m.BuiltAt)
+			if perr == nil && !at.IsZero() && time.Since(at) <= snapshotFreshness && !at.After(time.Now()) {
+				final := filepath.Join(dir, m.File)
+				if info, serr := os.Stat(final); serr == nil && (m.Size == 0 || info.Size() == m.Size) {
+					if sum, herr := sha256File(final); herr == nil && sum == m.SHA256 {
+						if snapshotSchemaCompatible(final) {
+							s.snapshot.mu.Lock()
+							s.snapshot.path = final
+							s.snapshot.sha256 = m.SHA256
+							s.snapshot.builtAt = at
+							s.snapshot.mu.Unlock()
+							return
+						}
+					}
+				}
+			}
+		}
+		// A manifest that fails verification is ignored (the caller rebuilds
+		// rather than serving a mismatched file).
+		return
+	}
+	// Legacy adoption: fixed filename plus sidecars, but only after hashing
+	// the database itself and confirming it matches the recorded checksum.
 	final := filepath.Join(dir, snapshotFileName)
 	sumBytes, err1 := os.ReadFile(final + ".sha256") // #nosec G304 -- internal snapshot metadata file beside the cache database
 	atBytes, err2 := os.ReadFile(final + ".builtat") // #nosec G304 -- internal snapshot metadata file beside the cache database
 	if err1 != nil || err2 != nil || len(strings.TrimSpace(string(sumBytes))) != sha256.Size*2 {
 		return
 	}
+	want := strings.TrimSpace(string(sumBytes))
 	at, err := time.Parse(time.RFC3339, strings.TrimSpace(string(atBytes)))
 	if err != nil || time.Since(at) > snapshotFreshness || at.After(time.Now()) {
 		return
 	}
-	// Older snapshots lost primary keys and cannot support subsequent cache writes.
-	db, err := sql.Open("sqlite", sqlitepath.ReadOnly(final))
-	if err != nil {
+	got, err := sha256File(final)
+	if err != nil || got != want {
 		return
 	}
-	defer db.Close()
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != snapshotFormat {
+	if !snapshotSchemaCompatible(final) {
 		return
 	}
 	s.snapshot.mu.Lock()
 	s.snapshot.path = final
-	s.snapshot.sha256 = strings.TrimSpace(string(sumBytes))
+	s.snapshot.sha256 = want
 	s.snapshot.builtAt = at
 	s.snapshot.mu.Unlock()
+}
+
+// snapshotSchemaCompatible verifies the snapshot was built for the schema
+// format this server understands.
+func snapshotSchemaCompatible(path string) bool {
+	db, err := sql.Open("sqlite", sqlitepath.ReadOnly(path))
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	var version int
+	return db.QueryRow("PRAGMA user_version").Scan(&version) == nil && version == snapshotFormat
 }
 
 // invalidateIntelSnapshot marks the cached snapshot as needing a rebuild

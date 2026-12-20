@@ -9,7 +9,9 @@ package secretbox
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -135,6 +137,17 @@ func (b *Box) Open(name, stored string) (string, error) {
 		return "", fmt.Errorf("stored secret cannot be decrypted (wrong secret key?): %w", err)
 	}
 	return string(plain), nil
+}
+
+// MAC computes a domain-separated HMAC-SHA256 with the server's secret key.
+func (b *Box) MAC(name string, data []byte) (string, error) {
+	if b == nil || len(b.key) != 32 {
+		return "", errors.New("secret encryption key is not initialised")
+	}
+	mac := hmac.New(sha256.New, b.key)
+	mac.Write([]byte("clanker-guard:" + name + "\x00"))
+	mac.Write(data)
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // Encrypted reports whether the stored value carries the encrypted prefix.

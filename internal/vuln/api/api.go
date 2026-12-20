@@ -487,6 +487,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/users/{username}", s.handleUserDelete)
 	s.mux.HandleFunc("POST /api/users/{username}/sessions/revoke", s.handleUserSessionsRevoke)
 	s.mux.HandleFunc("GET /api/audit", s.handleAudit)
+	s.mux.HandleFunc("GET /api/audit/export", s.handleAuditExport)
 	s.mux.HandleFunc("POST /api/maintenance/run", s.handleMaintenanceRun)
 	s.mux.HandleFunc("POST /api/maintenance/backup", s.handleBackup)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -204,6 +205,7 @@ func (s *Server) handleAISettingsPut(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_settings", err.Error())
 		return
 	}
+	s.audit(r, "ai.settings", saved.Provider, fmt.Sprintf("model=%s reasoning_effort=%s allow_preview=%t", saved.Model, saved.ReasoningEffort, saved.AllowPreview))
 	cred, _ := store.CredentialInfo(saved.Provider)
 	writeJSON(w, http.StatusOK, map[string]any{"settings": saved, "credential": cred})
 }
@@ -237,6 +239,7 @@ func (s *Server) handleAICredentialPut(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = store.SaveSettings(settings.ClearTest())
 	}
+	s.audit(r, "ai.credential_set", strings.ToLower(strings.TrimSpace(body.Provider)), "stored encrypted credential")
 	info, err := store.CredentialInfo(body.Provider)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "ai_credential_error", err.Error())
@@ -260,6 +263,7 @@ func (s *Server) handleAICredentialDelete(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "ai_credential_error", err.Error())
 		return
 	}
+	s.audit(r, "ai.credential_delete", provider, "deleted credential")
 	info, _ := store.CredentialInfo(provider)
 	writeJSON(w, http.StatusOK, map[string]any{"credential": info})
 }
@@ -431,6 +435,7 @@ func (s *Server) handleAutomationPut(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_config", err.Error())
 		return
 	}
+	s.audit(r, "automation.config", string(saved.Mode), fmt.Sprintf("use_ai=%t min_severity=%s max_per_run=%d", saved.UseAI, saved.MinSeverity, saved.MaxPerRun))
 	writeJSON(w, http.StatusOK, map[string]any{"config": saved})
 }
 

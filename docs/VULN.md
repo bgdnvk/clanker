@@ -213,6 +213,11 @@ Rules enforced in code:
   produces an explicit warning and an incomplete assessment, not a clean result.
 * Feeds are cached incrementally (per-package advisory lookups plus KEV/EPSS
   snapshots), never as a full NVD download per scan.
+* The agent intelligence snapshot is built as a versioned SQLite generation
+  with mode `0600` and published through an atomic `intel-snapshot.json`
+  manifest carrying its SHA-256 and size. The server hashes an adopted snapshot
+  before reusing it, keeps the previous generation readable for in-flight
+  downloads, and streams the exact generation matching `X-Intel-SHA256`.
 
 ---
 

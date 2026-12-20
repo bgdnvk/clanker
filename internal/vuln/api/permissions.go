@@ -18,6 +18,13 @@ func requiredPermission(r *http.Request) auth.Permission {
 	path := r.URL.Path
 	method := r.Method
 	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+		// Audit trails are sensitive operational evidence: only administrators
+		// may read the global diary or its export. Automation audit lives under
+		// settings and is likewise admin-only.
+		if path == "/api/audit" || strings.HasPrefix(path, "/api/audit/") ||
+			path == "/api/settings/automation/audit" {
+			return auth.PermAdmin
+		}
 		return auth.PermRead
 	}
 	switch {
