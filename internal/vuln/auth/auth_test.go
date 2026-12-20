@@ -490,3 +490,135 @@ func TestRoleChangeIsImmediate(t *testing.T) {
 		t.Fatal("promotion did not take effect on the existing session")
 	}
 }
+
+func TestLogoutRevokesServerSideSession(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	value, _, err := st.SignSessionTTL("admin", now, 2*time.Hour, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Session(value, now.Add(time.Minute)); err != nil {
+		t.Fatalf("fresh session rejected: %v", err)
+	}
+	revoked, err := st.RevokeSession(value, now.Add(2*time.Minute))
+	if err != nil || !revoked {
+		t.Fatalf("RevokeSession = %v, %v", revoked, err)
+	}
+	if _, err := st.Session(value, now.Add(3*time.Minute)); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("revoked session replay = %v, want ErrInvalidSession", err)
+	}
+	reloaded, err := Load(st.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.Session(value, now.Add(3*time.Minute)); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("revoked session survived reload: %v", err)
+	}
+}
+
+func TestRevokeAllSessionsEndsOnlyThatAccountsSessions(t *testing.T) {
+	st := newStore(t)
+	if _, err := st.AddUser("dana", "another-long-password", RoleOperator); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	dana, _, err := st.SignSessionFor("dana", now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, _, err := st.SignSessionFor("admin", now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := st.RevokeAllSessions("dana")
+	if err != nil || revoked != 1 {
+		t.Fatalf("RevokeAllSessions = %d, %v", revoked, err)
+	}
+	if _, err := st.Session(dana, now.Add(time.Minute)); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("dana session after revoke-all = %v", err)
+	}
+	if _, err := st.Session(admin, now.Add(time.Minute)); err != nil {
+		t.Fatalf("admin session was affected by dana revoke-all: %v", err)
+	}
+	if infos := st.SessionsFor("dana", now.Add(time.Minute)); len(infos) != 0 {
+		t.Fatalf("dana sessions still listed: %+v", infos)
+	}
+	if infos := st.SessionsFor("admin", now.Add(time.Minute)); len(infos) != 1 {
+		t.Fatalf("admin session listing = %+v", infos)
+	}
+}
+
+func TestSessionIdleTimeoutIsEnforcedAndRefreshedByUse(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC)
+	value, _, err := st.SignSessionTTL("admin", now, 2*time.Hour, 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Session(value, now.Add(20*time.Minute)); err != nil {
+		t.Fatalf("session inside idle window rejected: %v", err)
+	}
+	// Last use was 20m; another 20m still fits the 30m idle window.
+	if _, err := st.Session(value, now.Add(40*time.Minute)); err != nil {
+		t.Fatalf("active session rejected after refresh: %v", err)
+	}
+	// Now inactive for 31m.
+	if _, err := st.Session(value, now.Add(71*time.Minute)); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("idle session = %v, want ErrInvalidSession", err)
+	}
+}
+
+func TestSessionAbsoluteTimeoutAndRestartPersistence(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC)
+	value, _, err := st.SignSessionTTL("admin", now, time.Hour, 50*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(st.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.Session(value, now.Add(40*time.Minute)); err != nil {
+		t.Fatalf("session after restart rejected: %v", err)
+	}
+	if _, err := reloaded.Session(value, now.Add(61*time.Minute)); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("absolute expiry = %v, want ErrInvalidSession", err)
+	}
+}
+
+func TestSessionWithoutServerRecordIsRejected(t *testing.T) {
+	st := newStore(t)
+	now := time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC)
+	value, _, err := st.SignSessionFor("admin", now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an old stateless cookie: same signing key, no registry entry.
+	reloaded, err := Load(st.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(reloaded.sessions, hashSessionID(extractSID(t, value)))
+	if _, err := reloaded.Session(value, now.Add(time.Minute)); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("unregistered cookie = %v, want ErrInvalidSession", err)
+	}
+}
+
+func extractSID(t *testing.T, value string) string {
+	t.Helper()
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 {
+		t.Fatalf("malformed cookie")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p sessionPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p.SID
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,6 +47,14 @@ func (m *jobManager) forget(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.cancels, id)
+}
+
+// has reports whether a job is registered in this server process.
+func (m *jobManager) has(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.cancels[id]
+	return ok
 }
 
 // cancel stops a running job. It reports whether the job was running.
@@ -426,15 +435,24 @@ type findingDoc struct {
 	RiskFactors []riskRow `json:"risk_factors"`
 }
 
-func toVulnRow(host, reportID string, f findingDoc) vulnRow {
+func toVulnRow(host, reportID, mode string, f findingDoc) vulnRow {
+	// Network reports cover multiple targets; use the finding's explicit target
+	// host so the displayed asset and URL identity match the remediation item's
+	// asset principal. Endpoint/SBOM rows belong to the report host.
+	asset := host
+	if strings.EqualFold(strings.TrimSpace(mode), "network") {
+		if a := strings.TrimSpace(f.Asset); a != "" {
+			asset = a
+		}
+	}
 	row := vulnRow{
-		ID:               findingIdentity(host, f),
+		ID:               findingIdentity(asset, f),
 		Fingerprint:      findingFingerprint(f),
 		Finding:          f.FindingID,
 		ReportID:         reportID,
 		CVE:              primaryCVE(f),
 		Aliases:          f.Aliases,
-		Asset:            host,
+		Asset:            asset,
 		Product:          f.Product,
 		InstalledVersion: f.InstalledVersion,
 		Ecosystem:        f.Ecosystem,

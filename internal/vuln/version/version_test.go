@@ -67,6 +67,23 @@ func TestCompareRPM(t *testing.T) {
 	if c, _ := Compare("Fedora", "1.0a-1", "1.0.1-1"); c != -1 {
 		t.Fatalf("1.0a should sort before 1.0.1, got %d", c)
 	}
+	// rpmvercmp caret vectors: caret sorts newer than the bare version but
+	// older than any following segment. The inverted implementation made
+	// 1.0^git1 > 1.0.1 and produced bad verdicts.
+	caretOrdered := []string{"1.0", "1.0^git1", "1.0^git2", "1.0.1", "1.0.2", "2.0"}
+	for i := 0; i < len(caretOrdered)-1; i++ {
+		for _, eco := range []string{"Red Hat", "Fedora", "rpm"} {
+			if c, err := Compare(eco, caretOrdered[i], caretOrdered[i+1]); err != nil || c != -1 {
+				t.Fatalf("rpm caret: %s < %s = %d err=%v", caretOrdered[i], caretOrdered[i+1], c, err)
+			}
+			if c, err := Compare(eco, caretOrdered[i+1], caretOrdered[i]); err != nil || c != 1 {
+				t.Fatalf("rpm caret reverse: %s > %s = %d err=%v", caretOrdered[i+1], caretOrdered[i], c, err)
+			}
+		}
+	}
+	if c, _ := Compare("Fedora", "1.0^git1", "1.0^git1"); c != 0 {
+		t.Fatalf("identical caret versions = %d, want 0", c)
+	}
 }
 
 func TestComparePEP440(t *testing.T) {

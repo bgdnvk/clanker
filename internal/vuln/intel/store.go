@@ -227,6 +227,22 @@ CREATE TABLE IF NOT EXISTS read_model_meta (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL
 );
+
+-- Durable derivation outbox: one row per stored report. The receipt commit
+-- writes it in the same transaction; derivation (remediation, Windows
+-- diagnostics, trend snapshot, read-model refresh) is idempotent and retried
+-- until done, and failures stay visible instead of only in warn logs.
+CREATE TABLE IF NOT EXISTS report_derivations (
+  report_id    TEXT PRIMARY KEY,
+  host         TEXT NOT NULL DEFAULT '',
+  status       TEXT NOT NULL DEFAULT 'pending',
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  last_error   TEXT NOT NULL DEFAULT '',
+  enqueued_at  TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_report_derivations_status ON report_derivations(status, updated_at);
 `
 
 // OpenStore opens (and initialises) the cache at path.
@@ -678,13 +694,24 @@ func saveRun(ctx context.Context, db interface {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrRunOwnedByAnotherHost
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	// Mark the host dirty in the same transaction/connection as the run write.
 	// Read handlers project pending hosts before reading, so a crash or failed
 	// projection is repaired and never rendered as a silent zero.
 	if _, err := db.ExecContext(ctx, `INSERT INTO read_model_pending (host, marked_at, reason)
 		VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET marked_at=excluded.marked_at, reason=excluded.reason`,
-		rec.Host, time.Now().UTC().Format(time.RFC3339), "run "+rec.ID); err != nil {
+		rec.Host, now, "run "+rec.ID); err != nil {
 		return fmt.Errorf("mark read model pending: %w", err)
+	}
+	// Enqueue derived-state repair in the same receipt transaction. Re-saving a
+	// report resets a done row to pending so a changed payload is re-derived.
+	if _, err := db.ExecContext(ctx, `INSERT INTO report_derivations
+		(report_id, host, status, enqueued_at, updated_at)
+		VALUES (?,?,'pending',?,?)
+		ON CONFLICT(report_id) DO UPDATE SET
+			host=excluded.host, status='pending', last_error='', completed_at=NULL, updated_at=excluded.updated_at`,
+		rec.ID, rec.Host, rec.FinishedAt.UTC().Format(time.RFC3339), now); err != nil {
+		return fmt.Errorf("enqueue report derivation: %w", err)
 	}
 	return nil
 }
@@ -788,6 +815,101 @@ func (s *Store) AuditActions(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
+// ReportDerivation is one row of the derivation outbox.
+type ReportDerivation struct {
+	ReportID    string
+	Host        string
+	Status      string
+	Attempts    int
+	LastError   string
+	UpdatedAt   string
+	CompletedAt string
+}
+
+// BackfillReportDerivations enqueues every stored run that has no derivation
+// row yet. Existing done rows are left alone, so startup repair is bounded to
+// work that is actually outstanding.
+func (s *Store) BackfillReportDerivations(ctx context.Context) (int, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO report_derivations
+		(report_id, host, status, enqueued_at, updated_at)
+		SELECT id, host, 'pending', finished_at, finished_at FROM runs`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// EnsureReportDerivation inserts a pending row when one is missing (repair for
+// legacy reports or duplicate receipts) and returns the current status.
+func (s *Store) EnsureReportDerivation(ctx context.Context, reportID, host string) (string, error) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO report_derivations
+		(report_id, host, status, enqueued_at, updated_at) VALUES (?,?,'pending',?,?)`,
+		reportID, host, now, now); err != nil {
+		return "", err
+	}
+	var status string
+	err := s.db.QueryRowContext(ctx, `SELECT status FROM report_derivations WHERE report_id = ?`, reportID).Scan(&status)
+	return status, err
+}
+
+// PendingReportDerivations lists unfinished derivation rows oldest-first.
+func (s *Store) PendingReportDerivations(ctx context.Context, limit int) ([]ReportDerivation, error) {
+	if limit <= 0 || limit > 10000 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT report_id, host, status, attempts,
+		COALESCE(last_error,''), updated_at, COALESCE(completed_at,'')
+		FROM report_derivations WHERE status <> 'done'
+		ORDER BY updated_at, report_id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReportDerivation
+	for rows.Next() {
+		var d ReportDerivation
+		if err := rows.Scan(&d.ReportID, &d.Host, &d.Status, &d.Attempts, &d.LastError, &d.UpdatedAt, &d.CompletedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// MarkReportDerivationFailed records a derivation error and keeps the row in
+// the retry queue (status 'failed' is selectable by the repair sweep).
+func (s *Store) MarkReportDerivationFailed(ctx context.Context, reportID, errMsg string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	if len(errMsg) > 2000 {
+		errMsg = errMsg[:2000]
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE report_derivations
+		SET status='failed', attempts=attempts+1, last_error=?, completed_at=NULL, updated_at=?
+		WHERE report_id=?`, errMsg, now, reportID)
+	return err
+}
+
+// MarkReportDerivationDone records successful derivation.
+func (s *Store) MarkReportDerivationDone(ctx context.Context, reportID string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.ExecContext(ctx, `UPDATE report_derivations
+		SET status='done', last_error='', completed_at=?, updated_at=?
+		WHERE report_id=?`, now, now, reportID)
+	return err
+}
+
+// DerivationSummary reports unfinished/failed derivations for health surfaces.
+func (s *Store) DerivationSummary(ctx context.Context) (pending, failed int, lastError string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN status <> 'done' THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END),0),
+		COALESCE(MAX(CASE WHEN status = 'failed' THEN last_error END),'')
+		FROM report_derivations`).Scan(&pending, &failed, &lastError)
+	return pending, failed, lastError, err
+}
+
 // PruneRuns deletes stored assessments older than cutoff (RFC3339) and returns how many
 // went. Findings already derived from them stay: history is pruned, evidence in the work
 // items is not.
@@ -797,6 +919,8 @@ func (s *Store) PruneRuns(ctx context.Context, cutoff string) (int, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	// Derivation rows for pruned runs are no longer meaningful.
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM report_derivations WHERE report_id NOT IN (SELECT id FROM runs)`)
 	return int(n), nil
 }
 

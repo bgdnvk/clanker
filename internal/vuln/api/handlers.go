@@ -345,14 +345,36 @@ func (s *Server) handleStartScan(w http.ResponseWriter, r *http.Request) {
 	}
 	s.jobs.register(id, cancel)
 
-	go s.runScanJob(ctx, id, cancel, req, scanOpts, modeDetail)
+	go func() {
+		defer s.jobs.forget(id)
+		select {
+		case s.scanSem <- struct{}{}:
+			defer func() { <-s.scanSem }()
+		case <-ctx.Done():
+			cancel()
+			s.finishJobLogged(id, intel.JobCanceled, "", "canceled before start")
+			return
+		}
+		s.runScanJob(ctx, id, cancel, req, scanOpts, modeDetail)
+	}()
 	writeJSON(w, http.StatusAccepted, job)
+}
+
+// finishJobLogged performs the conditional terminal transition and logs any
+// persistence failure. It returns whether the job was still running (and thus
+// actually transitioned), so callers never reconcile a canceled/terminal job.
+func (s *Server) finishJobLogged(id, status, reportID, errMsg string) bool {
+	ok, err := s.store.FinishJobIfRunning(context.Background(), id, status, reportID, errMsg)
+	if err != nil {
+		s.log.Error("could not record job terminal state", "id", id, "status", status, "err", err)
+		return false
+	}
+	return ok
 }
 
 // runScanJob executes an assessment and streams stage updates into the job row.
 func (s *Server) runScanJob(ctx context.Context, id string, cancel context.CancelFunc, req startScanRequest, scanOpts scan.Options, detail string) {
 	defer cancel()
-	defer s.jobs.forget(id)
 
 	scanOpts.IncludeNotAffected = req.IncludeNotAffected
 	scanOpts.Policy = model.Policy{FailOnSeverity: req.FailOn, FailOnKEV: req.FailOnKEV}
@@ -373,20 +395,41 @@ func (s *Server) runScanJob(ctx context.Context, id string, cancel context.Cance
 		if ctx.Err() != nil {
 			status = intel.JobCanceled
 		}
-		_ = s.store.FinishJob(ctx, id, status, "", err.Error())
+		s.finishJobLogged(id, status, "", err.Error())
 		s.log.Info("scan job finished", "id", id, "status", status, "error", err)
+		return
+	}
+	if ctx.Err() != nil {
+		s.finishJobLogged(id, intel.JobCanceled, "", "canceled before completion")
+		s.log.Info("scan job canceled before completion", "id", id)
 		return
 	}
 	// An incomplete assessment must never read as a completed job: the
 	// report link stays, the status says what happened.
+	status := intel.JobDone
+	finishDetail := ""
 	if res.Incomplete {
-		_ = s.store.FinishJob(ctx, id, intel.JobFailed, res.Report.ReportID,
-			"assessment incomplete: errors or missing intelligence; see the report's coverage limitations")
-	} else {
-		_ = s.store.FinishJob(ctx, id, intel.JobDone, res.Report.ReportID, "")
+		status = intel.JobFailed
+		finishDetail = "assessment incomplete: errors or missing intelligence; see the report's coverage limitations"
+	}
+	if !s.finishJobLogged(id, status, res.Report.ReportID, finishDetail) {
+		// Cancellation (or another terminal transition) won the race. The
+		// report must not be reconciled into remediation/trends and the job
+		// status must not be revived.
+		s.log.Info("scan job already terminal; skipping reconciliation", "id", id, "report", res.Report.ReportID)
+		return
 	}
 	// A local assessment becomes remediation work exactly like a remote report.
-	s.reconcileReport(res.Report)
+	// The scan stored the run via SaveRun, which enqueued the derivation; process
+	// it through the same outbox. Test seams that don't persist a run fall back
+	// to the in-memory derivation.
+	if _, _, aerr := s.store.AssessmentByID(context.Background(), res.Report.ReportID); aerr == nil {
+		if derr := s.processReportDerivation(context.Background(), res.Report.ReportID); derr != nil {
+			s.log.Warn("scan report derivation pending repair", "report", res.Report.ReportID, "err", derr)
+		}
+	} else {
+		s.reconcileReport(res.Report)
+	}
 	s.log.Info("scan job finished", "id", id, "report", res.Report.ReportID,
 		"mode", res.Report.Metadata.Mode, "findings", len(res.Report.Findings), "incomplete", res.Incomplete)
 }
@@ -499,11 +542,22 @@ func (s *Server) handleCancelScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "job_not_running", "this scan is not running")
 		return
 	}
-	if !s.jobs.cancel(id) {
+	if !s.jobs.has(id) {
 		writeError(w, http.StatusConflict, "job_not_running", "this scan is not running in this server process")
 		return
 	}
-	_ = s.store.FinishJob(r.Context(), id, intel.JobCanceled, "", "canceled by user")
+	// Conditional terminal transition first: once canceled here, a finishing
+	// worker can no longer mark the job done or reconcile its report.
+	canceled, cerr := s.store.CancelJob(r.Context(), id, "canceled by user")
+	if cerr != nil {
+		writeError(w, http.StatusInternalServerError, "job_error", cerr.Error())
+		return
+	}
+	if !canceled {
+		writeError(w, http.StatusConflict, "job_not_running", "this scan already finished")
+		return
+	}
+	s.jobs.cancel(id)
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": intel.JobCanceled})
 }
 
@@ -734,7 +788,12 @@ func (s *Server) handleFeeds(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFeedUpdate(w http.ResponseWriter, r *http.Request) {
 	id := s.jobs.newID()
-	ctx, cancel := context.WithCancel(r.Context())
+	baseCtx := context.Background()
+	if s.bgCtx != nil {
+		baseCtx = s.bgCtx
+	}
+	ctx, cancel := context.WithCancel(baseCtx)
+	actor := s.actorName(r)
 	job := intel.Job{ID: id, Kind: "feeds", Status: intel.JobRunning, StartedAt: s.opts.Now(),
 		Stage: "feeds", StageDetail: "downloading KEV and EPSS", Percent: 5}
 	if err := s.store.CreateJob(ctx, job); err != nil {
@@ -743,34 +802,61 @@ func (s *Server) handleFeedUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.jobs.register(id, cancel)
-	go func() { // #nosec G118 -- detached feed job must outlive the request; tracked and cancelled via the jobs registry
+	go func() { // #nosec G118 -- detached feed job must outlive the request; tracked and cancelled via the jobs registry and server context
 		defer cancel()
 		defer s.jobs.forget(id)
-		bg := context.Background() // #nosec G118 -- detached feed job outlives the request; it is tracked and cancelled through the jobs registry
 		// Each source runs through the registry (duplicate prevention,
 		// progress reporting, history). Sequential: the NVD rate limit is
 		// shared and a KEV failure must not block the rest.
 		for i, src := range []string{"kev", "epss", "nvd", "msrc"} {
-			_ = s.store.UpdateJobProgress(bg, id, "feeds", "synchronizing "+src, 15+i*20)
+			if ctx.Err() != nil {
+				s.finishJobLogged(id, intel.JobCanceled, "", "canceled by user")
+				return
+			}
+			if err := s.store.UpdateJobProgress(ctx, id, "feeds", "synchronizing "+src, 15+i*20); err != nil && ctx.Err() == nil {
+				s.log.Debug("feed job progress write failed", "id", id, "err", err)
+			}
 			if _, busy := s.registry.get(src); busy {
 				continue // already running (scheduled); its own history row tells the story
 			}
-			if _, _, err := s.syncOneSource(bg, src, "manual", s.actorName(r)); err != nil {
-				_ = s.store.FinishJob(bg, id, intel.JobFailed, "", src+": "+err.Error())
+			if _, _, err := s.syncOneSource(ctx, src, "manual", actor); err != nil {
+				if ctx.Err() != nil {
+					s.finishJobLogged(id, intel.JobCanceled, "", "canceled by user")
+				} else {
+					s.finishJobLogged(id, intel.JobFailed, "", src+": "+err.Error())
+				}
 				return
 			}
-			// Wait for this source to finish before starting the next, so a
-			// single job row reflects the whole sequence.
-			deadline := s.opts.Now().Add(6 * time.Hour)
-			for s.opts.Now().Before(deadline) {
-				if _, busy := s.registry.get(src); !busy {
-					break
+			// Wait for this source to finish before starting the next, but stop
+			// promptly when the job is canceled instead of sleeping toward a
+			// six-hour deadline.
+			deadline := time.NewTimer(6 * time.Hour)
+			for {
+				select {
+				case <-ctx.Done():
+					deadline.Stop()
+					s.finishJobLogged(id, intel.JobCanceled, "", "canceled by user")
+					return
+				case <-deadline.C:
+					s.finishJobLogged(id, intel.JobFailed, "", src+": timed out waiting for sync completion")
+					return
+				case <-time.After(200 * time.Millisecond):
+					if _, busy := s.registry.get(src); !busy {
+						deadline.Stop()
+						goto nextSource
+					}
 				}
-				time.Sleep(500 * time.Millisecond)
 			}
+		nextSource:
 		}
-		_ = s.store.UpdateJobProgress(bg, id, "feeds", "cache updated", 90)
-		_ = s.store.FinishJob(bg, id, intel.JobDone, "", "")
+		if ctx.Err() != nil {
+			s.finishJobLogged(id, intel.JobCanceled, "", "canceled by user")
+			return
+		}
+		if err := s.store.UpdateJobProgress(context.Background(), id, "feeds", "cache updated", 90); err != nil {
+			s.log.Debug("feed job progress write failed", "id", id, "err", err)
+		}
+		s.finishJobLogged(id, intel.JobDone, "", "")
 	}()
 	writeJSON(w, http.StatusAccepted, job)
 }
@@ -902,10 +988,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 			"feeds.last_refresh":  vals["feeds.last_refresh"],
 			"runbook.template":    vals["runbook.template"],
 		},
+		"webhook_secret_set": strings.TrimSpace(vals["notify.webhook_secret"]) != "",
 		"auth": map[string]any{
-			"required":    s.authRequired(),
-			"session_ttl": s.opts.SessionTTL.String(),
-			"auth_file":   s.authFilePath(),
+			"required":         s.authRequired(),
+			"session_ttl":      s.opts.SessionTTL.String(),
+			"session_idle_ttl": s.opts.SessionIdleTTL.String(),
+			"auth_file":        s.authFilePath(),
 		},
 		"capabilities": s.capabilities(),
 	})
@@ -916,44 +1004,34 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		// Operations are the scheduled-job and notification knobs. Only known keys are
 		// stored: an unknown key would be accepted and then silently ignored.
 		Operations map[string]string `json:"operations"`
-		Policy     struct {
+		Policy     *struct {
 			FailOn    string `json:"fail_on"`
 			FailOnKEV bool   `json:"fail_on_kev"`
 		} `json:"policy"`
-		OfflineDefault *bool  `json:"offline_default"`
-		ReleaseBase    string `json:"release_base"`
+		OfflineDefault     *bool  `json:"offline_default"`
+		ReleaseBase        string `json:"release_base"`
+		ClearWebhookSecret bool   `json:"clear_webhook_secret"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
 		return
 	}
-	switch body.Policy.FailOn {
-	case "", "critical", "high", "medium", "low":
-	default:
-		writeError(w, http.StatusBadRequest, "invalid_policy", "policy.fail_on must be empty, critical, high, medium or low")
-		return
-	}
-	ctx := r.Context()
-	if err := s.store.SetSetting(ctx, "policy.fail_on", body.Policy.FailOn); err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_error", err.Error())
-		return
-	}
-	if err := s.store.SetSetting(ctx, "policy.fail_on_kev", boolStr(body.Policy.FailOnKEV)); err != nil {
-		writeError(w, http.StatusInternalServerError, "settings_error", err.Error())
-		return
-	}
-	if body.OfflineDefault != nil {
-		_ = s.store.SetSetting(ctx, "scan.offline_default", boolStr(*body.OfflineDefault))
+	// Validate the entire request before writing anything: a bad release_base
+	// or unknown operational key must never leave policy rows partially updated.
+	if body.Policy != nil {
+		switch body.Policy.FailOn {
+		case "", "critical", "high", "medium", "low":
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_policy", "policy.fail_on must be empty, critical, high, medium or low")
+			return
+		}
 	}
 	if body.ReleaseBase != "" {
 		if !strings.HasPrefix(body.ReleaseBase, "https://") && !strings.HasPrefix(body.ReleaseBase, "http://") {
 			writeError(w, http.StatusBadRequest, "invalid_release_base", "release_base must be an http(s) URL")
 			return
 		}
-		_ = s.store.SetSetting(ctx, "release_base", body.ReleaseBase)
 	}
-	// Operations: an allowlist, because storing arbitrary keys from a request body turns
-	// the settings table into a scratch pad that later code might trust.
 	allowed := map[string]bool{
 		"notify.webhook_url":    true,
 		"notify.webhook_secret": true,
@@ -972,12 +1050,50 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := s.store.SetSetting(ctx, k, strings.TrimSpace(v)); err != nil {
-			writeError(w, http.StatusInternalServerError, "settings_error", err.Error())
-			return
+		if k == "notify.digest_hours" || k == "feeds.refresh_hours" {
+			if strings.TrimSpace(v) != "" {
+				n, err := strconv.Atoi(strings.TrimSpace(v))
+				if err != nil || n < 1 || n > 168 {
+					writeError(w, http.StatusBadRequest, "invalid_setting", k+" must be an integer between 1 and 168")
+					return
+				}
+			}
 		}
 	}
-	if len(body.Operations) > 0 {
+
+	updates := map[string]string{}
+	if body.Policy != nil {
+		updates["policy.fail_on"] = body.Policy.FailOn
+		updates["policy.fail_on_kev"] = boolStr(body.Policy.FailOnKEV)
+	}
+	if body.OfflineDefault != nil {
+		updates["scan.offline_default"] = boolStr(*body.OfflineDefault)
+	}
+	if strings.TrimSpace(body.ReleaseBase) != "" {
+		updates["release_base"] = strings.TrimSpace(body.ReleaseBase)
+	}
+	for k, v := range body.Operations {
+		if k == "notify.webhook_secret" {
+			// GET never returns the stored secret. Blank means "leave it
+			// unchanged"; clearing requires the explicit flag.
+			if strings.TrimSpace(v) != "" {
+				updates[k] = strings.TrimSpace(v)
+			} else if body.ClearWebhookSecret {
+				updates[k] = ""
+			}
+			continue
+		}
+		updates[k] = strings.TrimSpace(v)
+	}
+	if body.ClearWebhookSecret {
+		updates["notify.webhook_secret"] = ""
+	}
+	ctx := r.Context()
+	if err := s.store.SetSettings(ctx, updates); err != nil {
+		writeError(w, http.StatusInternalServerError, "settings_error", err.Error())
+		return
+	}
+	if len(body.Operations) > 0 || body.ClearWebhookSecret {
 		s.audit(r, "settings.operations", "", fmt.Sprintf("keys=%d", len(body.Operations)))
 	}
 	s.handleGetSettings(w, r)

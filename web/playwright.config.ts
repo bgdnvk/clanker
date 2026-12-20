@@ -28,10 +28,12 @@ export default defineConfig({
   reporter: [["list"], ["html", { outputFolder: "./.e2e/report", open: "never" }]],
   use: {
     baseURL: BASE_URL,
-    storageState: {
-      cookies: [],
-      origins: [{ origin: BASE_URL, localStorage: [{ name: "clanker-guard.token", value: TOKEN }] }],
-    },
+    // The browser no longer persists the admin token in localStorage. The E2E
+    // token-mode server authenticates the seeded suite through a request header
+    // (the same X-Guard-Token automation path); auth.spec clears this header to
+    // exercise the real first-time unlock dialog.
+    extraHTTPHeaders: { "X-Guard-Token": TOKEN },
+    storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [] }] },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "retain-on-failure",

@@ -112,6 +112,69 @@ func TestModelsEndpointRequiresAProvider(t *testing.T) {
 	}
 }
 
+func TestAIModelsGetIsCacheOnlyAndRefreshIsPost(t *testing.T) {
+	var calls int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Authorization") != "Bearer sk-test" {
+			t.Errorf("missing credential header: %v", r.Header)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"id": "gpt-4o-mini"}, {"id": "gpt-4o"}},
+		})
+	}))
+	defer upstream.Close()
+	srv := newAIServer(t)
+	h := srv.Handler()
+	rec := doJSON(t, h, http.MethodPut, "/api/settings/ai",
+		map[string]any{"provider": "openai", "model": "gpt-4o-mini", "endpoint": upstream.URL}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save settings: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodPut, "/api/settings/ai/credential",
+		map[string]string{"provider": "openai", "api_key": "sk-test"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save credential: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// GET with refresh=1 must be side-effect free and never call the provider.
+	var cached struct {
+		Source string `json:"source"`
+		Stale  bool   `json:"stale"`
+		Total  int    `json:"total"`
+	}
+	rec = doJSON(t, h, http.MethodGet, "/api/settings/ai/models?provider=openai&refresh=1", nil, &cached)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cached GET: %d %s", rec.Code, rec.Body.String())
+	}
+	if calls != 0 {
+		t.Fatalf("GET triggered %d provider calls", calls)
+	}
+	if cached.Source != "cache" || cached.Total != 0 {
+		t.Fatalf("unexpected cached response: %+v", cached)
+	}
+
+	rec = doJSON(t, h, http.MethodPost, "/api/settings/ai/models/refresh",
+		map[string]string{"provider": "openai"}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh POST: %d %s", rec.Code, rec.Body.String())
+	}
+	if calls != 1 {
+		t.Fatalf("refresh POST provider calls = %d, want 1", calls)
+	}
+	var live struct {
+		Source string   `json:"source"`
+		Total  int      `json:"total"`
+		Models []string `json:"-"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &live); err != nil {
+		t.Fatal(err)
+	}
+	if live.Source != "live" || live.Total != 2 {
+		t.Fatalf("unexpected live response: %+v", live)
+	}
+}
+
 func TestAutomationConfigRoundTripAndValidation(t *testing.T) {
 	srv := newAIServer(t)
 

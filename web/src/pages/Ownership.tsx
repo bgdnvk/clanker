@@ -76,18 +76,32 @@ export default function Ownership() {
     unownedItems: rows.filter((r) => r.triaged).reduce((n, r) => n + r.open, 0),
   };
 
+  // Send the complete record every time so a classification edit cannot erase
+  // service/mechanism/maintenance/SSH/runbook fields (the server also merges).
+  function ownershipPayload(row: AssetOwnershipRow, patch: Partial<AssetOwnershipRow>) {
+    return {
+      team: patch.team ?? row.team ?? "",
+      owner: patch.owner ?? row.owner ?? "",
+      service: patch.service ?? row.service ?? "",
+      environment: patch.environment ?? row.environment ?? "",
+      criticality: patch.criticality ?? row.criticality ?? "",
+      exposure: patch.exposure ?? row.exposure ?? "",
+      contact: patch.contact ?? row.contact ?? "",
+      mechanism: patch.mechanism ?? row.mechanism ?? "",
+      maintenance_window: patch.maintenance_window ?? row.maintenance_window ?? "",
+      ssh_user: patch.ssh_user ?? row.ssh_user ?? "",
+      ssh_port: patch.ssh_port ?? row.ssh_port ?? 0,
+      ssh_host: patch.ssh_host ?? row.ssh_host ?? "",
+      ssh_jump: patch.ssh_jump ?? row.ssh_jump ?? "",
+      runbook_url: patch.runbook_url ?? row.runbook_url ?? "",
+    };
+  }
+
   async function save(asset: string, patch: Partial<AssetOwnershipRow>) {
     const row = rows.find((r) => r.asset === asset);
     if (!row) return;
     try {
-      await api.saveOwnership(asset, {
-        team: patch.team ?? row.team ?? "",
-        owner: patch.owner ?? row.owner ?? "",
-        exposure: patch.exposure ?? row.exposure ?? "",
-        environment: patch.environment ?? row.environment ?? "",
-        criticality: patch.criticality ?? row.criticality ?? "",
-        contact: patch.contact ?? row.contact ?? "",
-      });
+      await api.saveOwnership(asset, ownershipPayload(row, patch));
       push(`${asset} → ${(patch.team ?? row.team) || "no team (triage)"}`);
       reload();
     } catch (err) {
@@ -108,16 +122,13 @@ export default function Ownership() {
     if (!editing) return;
     const row = editing;
     try {
-      await api.saveOwnership(row.asset, {
-        team: row.team ?? "",
-        owner: row.owner ?? "",
-        exposure: row.exposure ?? "",
+      await api.saveOwnership(row.asset, ownershipPayload(row, {
         ssh_user: sshUser.trim(),
         ssh_port: sshPort.trim() === "" ? 0 : Number(sshPort),
         ssh_host: sshHost.trim(),
         ssh_jump: sshJump.trim(),
         runbook_url: runbook.trim(),
-      });
+      }));
       push(`Access details saved for ${row.asset}`);
       setEditing(null);
       reload();

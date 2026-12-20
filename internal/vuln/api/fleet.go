@@ -318,6 +318,25 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 			s.log.Info("finding suppressed as a distribution-managed package", "agent", ag.ID, "reason", reason)
 		}
 	}
+	// Cross-host tamper protection: an endpoint report from agent A may not
+	// create or move remediation items on host B. Network reports are multi-target
+	// by design and use each finding's explicit target host; every other report
+	// must keep finding assets empty or equal to the authenticated host.
+	if !strings.EqualFold(strings.TrimSpace(rep.Metadata.Mode), "network") {
+		for _, f := range rep.Findings {
+			if f.Affected == model.ApplicabilityNotAffected || strings.TrimSpace(f.VulnerabilityID) == "" {
+				continue
+			}
+			if a := strings.TrimSpace(f.Asset); a != "" && !strings.EqualFold(a, ag.Host) {
+				s.log.Warn("agent report finding asset mismatch", "agent", ag.ID, "enrolled_host", ag.Host,
+					"finding_asset", a, "cve", f.VulnerabilityID)
+				writeError(w, http.StatusBadRequest, "asset_mismatch",
+					fmt.Sprintf("finding %s names asset %q, which does not match this agent's enrolled host %q",
+						f.VulnerabilityID, a, ag.Host))
+				return
+			}
+		}
+	}
 	rep.Summary = report.Summarize(rep.Findings)
 	payload, err := report.MarshalJSON(rep)
 	if err != nil {
@@ -358,9 +377,14 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not store the report")
 		return
 	}
-	if !duplicate {
-		s.reconcileReport(rep)
+	// Derive remediation, Windows diagnostics, trend history and the read model
+	// through the durable outbox. A derivation failure leaves the report pending
+	// and visible rather than failing an accepted receipt; a duplicate retry
+	// repairs it.
+	if derr := s.processReportDerivation(context.Background(), rec.ID); derr != nil {
+		s.log.Warn("agent report derivation pending repair", "report", rec.ID, "host", rec.Host, "err", derr)
 	}
+	_ = duplicate
 	writeJSON(w, http.StatusOK, map[string]any{
 		"run_id": rec.ID, "findings": rec.FindingCount, "accepted": true,
 		"task_id": rec.TaskID, "attempt": rec.Attempt,

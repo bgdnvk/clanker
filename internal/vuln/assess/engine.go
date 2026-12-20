@@ -12,6 +12,11 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 )
 
+// DefaultAdvisoryCacheTTL is how long an OSV advisory cached during an online
+// scan can be reused without comparing/re-fetching upstream. The revision
+// timestamp from querybatch still forces a refresh whenever upstream is newer.
+const DefaultAdvisoryCacheTTL = 24 * time.Hour
+
 // Engine correlates an inventory against advisory data.
 type Engine struct {
 	Store  *intel.Store
@@ -34,6 +39,9 @@ type Engine struct {
 	Concurrency int
 	// Now is injectable for deterministic tests.
 	Now func() time.Time
+	// AdvisoryCacheTTL bounds how long a cached OSV advisory may be reused
+	// without checking upstream. Zero uses DefaultAdvisoryCacheTTL.
+	AdvisoryCacheTTL time.Duration
 	// Weights tunes the risk model.
 	Weights RiskWeights
 	// Policy holds the detection decisions in force. The zero value means the
@@ -59,7 +67,14 @@ type Stats struct {
 	// for this version while authoritative version data said not affected.
 	UpstreamDisagreements int
 	UncoveredEcosystems   map[string]int
-	Errors                []string
+	// ProSkippedAdvisories counts Ubuntu Pro/ESM advisory entries that were
+	// skipped because the host package is in the non-entitled ecosystem.
+	ProSkippedAdvisories int
+	Errors               []string
+	// AdvisoryWarnings records stale cached advisories that were used because
+	// an upstream refresh failed or was impossible. These are surfaced as
+	// coverage limitations in addition to the scope-incomplete error.
+	AdvisoryWarnings []string
 }
 
 // Result is the engine output.
@@ -92,6 +107,37 @@ func (e *Engine) now() time.Time {
 		return e.Now()
 	}
 	return time.Now().UTC()
+}
+
+func (e *Engine) advisoryCacheTTL() time.Duration {
+	if e.AdvisoryCacheTTL > 0 {
+		return e.AdvisoryCacheTTL
+	}
+	return DefaultAdvisoryCacheTTL
+}
+
+func parseOSVModified(raw string) time.Time {
+	if strings.TrimSpace(raw) == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw)); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
+
+// advisoryCacheUsable reports whether a cached advisory may satisfy an online
+// query without fetching. An unknown upstream revision, a newer upstream
+// revision, or a cache entry past its TTL all require a refresh.
+func (e *Engine) advisoryCacheUsable(cached intel.Advisory, ref intel.VulnRef, now time.Time) bool {
+	if cached.FetchedAt.IsZero() || now.Sub(cached.FetchedAt) > e.advisoryCacheTTL() {
+		return false
+	}
+	upstream := parseOSVModified(ref.Modified)
+	if upstream.IsZero() || cached.Modified.IsZero() {
+		return false
+	}
+	return !cached.Modified.Before(upstream)
 }
 
 // SupportsOSV reports whether an ecosystem can be correlated against OSV.
@@ -169,6 +215,7 @@ func (e *Engine) Assess(ctx context.Context, inv model.Inventory) (Result, error
 
 	// 3) match
 	var findings []model.Finding
+	seenPro := map[string]bool{}
 	for _, p := range candidates {
 		advs := advisoriesByPackage[pkgKey(p)]
 		if len(advs) == 0 {
@@ -176,6 +223,10 @@ func (e *Engine) Assess(ctx context.Context, inv model.Inventory) (Result, error
 		}
 		matchedAny := false
 		for _, adv := range advs {
+			if SkippedProAdvisory(p, adv) && !seenPro[adv.ID] {
+				seenPro[adv.ID] = true
+				e.stats.ProSkippedAdvisories++
+			}
 			out, ok := Classify(p, adv, e.policy())
 			if !ok {
 				continue
@@ -286,23 +337,40 @@ func (e *Engine) fetchOnline(ctx context.Context, pkgs []model.Package) (map[str
 	}
 	sort.Strings(ids)
 
+	// The querybatch response carries each advisory's current Modified
+	// timestamp. Use it together with cache freshness to decide whether the
+	// cached copy is still authoritative.
+	refByID := make(map[string]intel.VulnRef, len(ids))
+	for _, list := range refs {
+		for _, r := range list {
+			if cur, ok := refByID[r.ID]; !ok || r.Modified != "" && cur.Modified == "" {
+				refByID[r.ID] = r
+			}
+		}
+	}
+
 	details := make(map[string]intel.Advisory, len(ids))
+	fetched := make(map[string]bool, len(ids))
 	var mu sync.Mutex
 	sem := make(chan struct{}, e.Concurrency)
 	var wg sync.WaitGroup
+	now := e.now()
 
 	for _, id := range ids {
-		// cache hit: skip the network call unless a newer revision exists
+		ref := refByID[id]
+		var cached intel.Advisory
+		var hasCached bool
 		if e.Store != nil {
-			if cached, ok, err := e.Store.AdvisoryByID(ctx, id); err == nil && ok {
-				mu.Lock()
-				details[id] = cached
-				mu.Unlock()
-				continue
+			if got, ok, err := e.Store.AdvisoryByID(ctx, id); err == nil && ok {
+				cached, hasCached = got, true
+				if e.advisoryCacheUsable(cached, ref, now) {
+					details[id] = cached
+					continue
+				}
 			}
 		}
 		wg.Add(1)
-		go func(id string) {
+		go func(id string, cached intel.Advisory, hasCached bool) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
@@ -313,17 +381,28 @@ func (e *Engine) fetchOnline(ctx context.Context, pkgs []model.Package) (map[str
 				if firstErr == nil {
 					firstErr = fmt.Errorf("%s: %w", id, err)
 				}
+				if hasCached {
+					// Keep the cached revision, but make the staleness explicit:
+					// callers must not mistake an offline/stale fallback for fresh
+					// intelligence.
+					details[id] = cached
+					msg := fmt.Sprintf("cached advisory %s is stale or unverified upstream (%s); using cached revision modified=%s fetched=%s",
+						id, err.Error(), cached.Modified.UTC().Format(time.RFC3339), cached.FetchedAt.UTC().Format(time.RFC3339))
+					e.stats.AdvisoryWarnings = append(e.stats.AdvisoryWarnings, msg)
+					e.stats.Errors = append(e.stats.Errors, msg)
+				}
 				return
 			}
 			details[id] = adv
-		}(id)
+			fetched[id] = true
+		}(id, cached, hasCached)
 	}
 	wg.Wait()
 
-	if e.Store != nil && len(details) > 0 {
-		toSave := make([]intel.Advisory, 0, len(details))
-		for _, a := range details {
-			toSave = append(toSave, a)
+	if e.Store != nil && len(fetched) > 0 {
+		toSave := make([]intel.Advisory, 0, len(fetched))
+		for id := range fetched {
+			toSave = append(toSave, details[id])
 		}
 		if err := e.Store.SaveAdvisories(ctx, toSave); err != nil {
 			e.stats.Errors = append(e.stats.Errors, "cache write failed: "+err.Error())

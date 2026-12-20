@@ -678,8 +678,8 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 	cmd.Flags().StringVar(&webDir, "web-dir", "web/dist", "directory containing the built web UI")
 	cmd.Flags().StringVar(&releaseBase, "release-base", "", "published agent artifact base URL (or CLANKER_GUARD_RELEASE_BASE)")
 	cmd.Flags().StringVar(&authFile, "auth-file", auth.DefaultPath(), "password credential file (empty disables password sign-in)")
-	cmd.Flags().IntVar(&retentionDays, "retention-days", envInt("CLANKER_GUARD_RETENTION_DAYS", 0),
-		"delete stored assessments older than this many days (0 keeps everything; work items keep their evidence)")
+	cmd.Flags().IntVar(&retentionDays, "retention-days", envInt("CLANKER_GUARD_RETENTION_DAYS", api.DefaultRetentionDays),
+		"delete stored assessments older than this many days (default 365; -1 keeps everything; trend snapshots and work items keep their evidence)")
 	cmd.Flags().StringVar(&backupDir, "backup-dir", os.Getenv("CLANKER_GUARD_BACKUP_DIR"),
 		"directory for POST /api/maintenance/backup snapshots (empty disables the endpoint)")
 	cmd.Flags().StringVar(&gitlabFile, "gitlab-config", ticketing.DefaultConfigPath(),

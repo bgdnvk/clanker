@@ -164,3 +164,15 @@ Files created on first use:
 - Pricing is reported as a coarse bucket (`free`/`low`/`medium`/`high`) plus published
   metadata where the provider offers it; exact per-token prices change too fast to embed.
 - Token usage is recorded per completion but not yet aggregated into a cost report.
+
+## Outbound endpoint safety
+
+Endpoint overrides are scoped per provider (`endpoints` map keyed by provider);
+a URL saved for Ollama/Azure is never used for another provider. Credentialed
+providers require HTTPS except for loopback (local testing). Endpoint
+destinations are validated and pinned to resolved public IPs; link-local and
+cloud metadata addresses are always refused, private ranges require
+`CLANKER_AI_ALLOW_PRIVATE_ENDPOINTS=1`, and redirects are not followed. Model
+catalog refreshes are an explicit admin-only `POST /api/settings/ai/models/refresh`;
+the GET model-list route serves only the side-effect-free cached catalog. Google
+API keys travel in the `x-goog-api-key` header rather than the URL query.

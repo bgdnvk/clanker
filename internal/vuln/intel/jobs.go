@@ -59,11 +59,38 @@ func (s *Store) UpdateJobProgress(ctx context.Context, id, stage, detail string,
 // must not be flipped back to 'completed' by the goroutine that was doing the
 // work, which is exactly what happened before cancellation propagated.
 func (s *Store) FinishJob(ctx context.Context, id, status, reportID, errMsg string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE scan_jobs
+	_, err := s.FinishJobIfRunning(ctx, id, status, reportID, errMsg)
+	return err
+}
+
+// FinishJobIfRunning is the conditional terminal transition: it reports
+// whether the job was still running and therefore actually changed. Workers
+// must only reconcile derived state when this returns true, so a cancellation
+// that won the race cannot be followed by reconciliation or a revived job.
+func (s *Store) FinishJobIfRunning(ctx context.Context, id, status, reportID, errMsg string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE scan_jobs
 		SET status = ?, finished_at = ?, report_id = ?, error = ?, percent = CASE WHEN ? = 'completed' THEN 100 ELSE percent END
 		WHERE id = ? AND status = ?`,
 		status, ts(time.Now().UTC()), reportID, errMsg, status, id, JobRunning)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// CancelJob atomically moves a running job to canceled. It returns false when
+// the job was already terminal (completed/failed/canceled) or did not exist.
+func (s *Store) CancelJob(ctx context.Context, id, reason string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE scan_jobs
+		SET status = ?, finished_at = ?, error = ?
+		WHERE id = ? AND status = ?`,
+		JobCanceled, ts(time.Now().UTC()), reason, id, JobRunning)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // FailOrphanedJobs marks every job still 'running' as failed and returns how
@@ -278,6 +305,31 @@ func (s *Store) ReportByID(ctx context.Context, id string) ([]byte, error) {
 		return nil, err
 	}
 	return []byte(payload), nil
+}
+
+// SetSettings stores several preferences atomically. Callers validate every
+// field before calling so a bad value can never leave a partial write.
+func (s *Store) SetSettings(ctx context.Context, vals map[string]string) error {
+	if len(vals) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO settings (k, v) VALUES (?,?)
+		ON CONFLICT(k) DO UPDATE SET v = excluded.v`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for k, v := range vals {
+		if _, err := stmt.ExecContext(ctx, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SetSetting stores a UI preference.

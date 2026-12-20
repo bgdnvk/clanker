@@ -140,9 +140,13 @@ func (i *Inference) doOnce(ctx context.Context, p Provider, secret, endpoint str
 	req.Header.Set("Content-Type", "application/json")
 	applyAuth(req, p, secret)
 
-	client := i.HTTP
-	if client == nil {
-		client = &http.Client{Timeout: 90 * time.Second}
+	baseClient := i.HTTP
+	if baseClient == nil {
+		baseClient = &http.Client{Timeout: 90 * time.Second}
+	}
+	client, err := preparePinnedHTTPClient(ctx, baseClient, endpoint, p.ID)
+	if err != nil {
+		return "", Usage{}, 0, err
 	}
 	res, err := client.Do(req)
 	if err != nil {

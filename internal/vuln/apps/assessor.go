@@ -35,6 +35,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/cpe"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/msrc"
 	"github.com/bgdnvk/clanker/internal/vuln/norm"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	"github.com/bgdnvk/clanker/internal/vuln/version"
@@ -388,6 +389,28 @@ func (a *Assessor) correlateApp(ctx context.Context, store *nvd.Store, pkg model
 		cov.Errors++
 		errs = append(errs, fmt.Sprintf("%s: candidate CVE lookup failed: %v", app.Name, err))
 		return nil, cov, errs
+	}
+	if strings.EqualFold(mapping.vendor, "microsoft") && strings.EqualFold(mapping.product, "edge_chromium") {
+		// Some NVD records still describe Chromium Edge under the legacy
+		// microsoft:edge product. Pull only bounded (version/range-scoped)
+		// alias records; the evaluator's legacyEdgeAlias still rejects any
+		// unbounded EdgeHTML wildcard that slips through.
+		aliasIDs, aerr := store.BoundedCVEsForProduct(ctx, "microsoft", "edge")
+		if aerr != nil {
+			cov.Errors++
+			errs = append(errs, fmt.Sprintf("%s: edge alias candidate lookup failed: %v", app.Name, aerr))
+			return nil, cov, errs
+		}
+		seen := make(map[string]bool, len(cveIDs)+len(aliasIDs))
+		for _, id := range cveIDs {
+			seen[id] = true
+		}
+		for _, id := range aliasIDs {
+			if !seen[id] {
+				seen[id] = true
+				cveIDs = append(cveIDs, id)
+			}
+		}
 	}
 	cov.CandidateCVEs += len(cveIDs)
 	sort.Strings(cveIDs)
@@ -759,51 +782,106 @@ func comparatorFor(app norm.App) cpe.CompareFunc {
 func OSIdentities(inv model.Inventory) []cpe.CPE {
 	asset := inv.Asset
 	var out []cpe.CPE
-	os := strings.ToLower(asset.OS)
-	if os == "" {
-		os = strings.ToLower(asset.DistroID)
+	osName := strings.ToLower(asset.OS)
+	if osName == "" {
+		osName = strings.ToLower(asset.DistroID)
 	}
-	if os == "" {
+	if osName == "" {
 		return nil
 	}
 	switch {
-	case strings.Contains(os, "windows"):
+	case strings.Contains(osName, "windows"):
 		product := "windows"
-		if inv.Windows != nil && inv.Windows.Build != "" {
-			// Build numbers decide the product family NVD knows:
-			// 10.0.22000+ is Windows 11, 10.0.10240..19045 is Windows 10.
-			build := inv.Windows.Build
-			base := build
-			if i := strings.IndexByte(base, '.'); i > 0 {
-				base = base[:i]
+		release := ""
+		buildNum := 0
+		ws := inv.Windows
+		if ws != nil {
+			release = strings.ToLower(strings.TrimSpace(ws.DisplayVersion))
+			if b, err := model.ParseWindowsBuild(ws.EffectiveBuild()); err == nil {
+				buildNum = b.Build
 			}
+			if release == "" && buildNum > 0 {
+				release = strings.ToLower(msrc.ReleaseFromBuild(buildNum))
+			}
+		}
+		combined := osName
+		if ws != nil {
+			combined += " " + strings.ToLower(ws.Product)
+		}
+		if strings.Contains(combined, "server") {
+			product = windowsServerProduct(combined, buildNum)
+		} else {
 			switch {
-			case strings.HasPrefix(build, "10.0.26"), strings.HasPrefix(build, "10.0.25"),
-				strings.HasPrefix(build, "10.0.24"), strings.HasPrefix(build, "10.0.23"),
-				strings.HasPrefix(build, "10.0.22"):
+			case buildNum >= 22000:
 				product = "windows_11"
-			case strings.HasPrefix(build, "10.0.2"), strings.HasPrefix(build, "10.0.1"):
+			case buildNum >= 10240:
+				product = "windows_10"
+			case strings.Contains(combined, "windows 11"):
+				product = "windows_11"
+			case strings.Contains(combined, "windows 10"):
 				product = "windows_10"
 			}
 		}
-		if inv.Windows != nil && strings.Contains(strings.ToLower(inv.Windows.Product), "server") {
-			product = "windows_server"
+		version := cpe.Any
+		if release != "" {
+			version = release
 		}
-		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: product, Version: cpe.Any})
-		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: "windows", Version: cpe.Any})
-	case strings.Contains(os, "darwin") || strings.Contains(os, "mac"):
+		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: product, Version: version})
+		if product != "windows_server" && strings.HasPrefix(product, "windows_server_") {
+			out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: "windows_server", Version: version})
+		}
+		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "microsoft", Product: "windows", Version: version})
+	case strings.Contains(osName, "darwin") || strings.Contains(osName, "mac"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "apple", Product: "macos", Version: cpe.Any})
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "apple", Product: "mac_os_x", Version: cpe.Any})
-	case strings.Contains(os, "ubuntu"):
+	case strings.Contains(osName, "ubuntu"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "canonical", Product: "ubuntu_linux", Version: cpe.Any})
-	case strings.Contains(os, "debian"):
+	case strings.Contains(osName, "debian"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "debian", Product: "debian_linux", Version: cpe.Any})
-	case strings.Contains(os, "alpine"):
+	case strings.Contains(osName, "alpine"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "alpinelinux", Product: "alpine_linux", Version: cpe.Any})
-	case strings.Contains(os, "centos"), strings.Contains(os, "red hat"), strings.Contains(os, "rhel"):
+	case strings.Contains(osName, "centos"), strings.Contains(osName, "red hat"), strings.Contains(osName, "rhel"):
 		out = append(out, cpe.CPE{Part: cpe.PartOS, Vendor: "redhat", Product: "enterprise_linux", Version: cpe.Any})
 	}
 	return out
+}
+
+// windowsServerProduct maps a server product name/build to the year-specific
+// NVD product alias, falling back to the generic windows_server target.
+func windowsServerProduct(combined string, build int) string {
+	for _, m := range []struct{ needle, product string }{
+		{"server 2025", "windows_server_2025"},
+		{"server 2022", "windows_server_2022"},
+		{"server 2019", "windows_server_2019"},
+		{"server 2016", "windows_server_2016"},
+		{"server 2012 r2", "windows_server_2012_r2"},
+		{"server 2012", "windows_server_2012"},
+		{"server 2008 r2", "windows_server_2008_r2"},
+		{"server 2008", "windows_server_2008"},
+	} {
+		if strings.Contains(combined, m.needle) {
+			return m.product
+		}
+	}
+	switch build {
+	case 26100, 26200:
+		return "windows_server_2025"
+	case 20348:
+		return "windows_server_2022"
+	case 17763:
+		return "windows_server_2019"
+	case 14393:
+		return "windows_server_2016"
+	case 9600:
+		return "windows_server_2012_r2"
+	case 9200:
+		return "windows_server_2012"
+	case 7601:
+		return "windows_server_2008_r2"
+	case 7600:
+		return "windows_server_2008"
+	}
+	return "windows_server"
 }
 
 // dotnetFrameworks converts WindowsState .NET records into app packages.

@@ -39,16 +39,16 @@ CLANKER_GUARD_LOAD_REPORT=docs/quality/read-model-scale-results.txt \
 go test ./internal/vuln/api -run '^TestAgentFleetSteadyState$' -count=1 -timeout=180s -v
 ```
 
-Result: 10,000 agents enrolled directly in 22.1 s, then 64 concurrent HTTP workers performed one `POST /api/agents/checkin` and one `POST /api/agents/tasks/claim?wait=0` per agent. Check-in p50/p95 **42.9 / 115.7 ms**; claim p50/p95 **115.7 / 228.1 ms**; zero HTTP or SQLite-busy errors. This validates steady-state request/write serialization at 10k agents; it does **not** hold 10,000 simultaneous 25-second long-poll claim connections (documented remaining gate).
+Result: 10,000 agents enrolled directly in 20.9 s, then 64 concurrent HTTP workers performed one `POST /api/agents/checkin` and one `POST /api/agents/tasks/claim?wait=0` per agent. Check-in p50/p95 **44.8 / 125.5 ms**; claim p50/p95 **123.2 / 240.0 ms**; zero HTTP or SQLite-busy errors. This validates steady-state request/write serialization at 10k agents; it does **not** hold 10,000 simultaneous 25-second long-poll claim connections (documented remaining gate).
 
 | Endpoints | Findings | Ingest (SaveRun all) | Projection | Overview p50 / p95 | Assets p50 / p95 | Vulnerabilities p50 / p95 | Filtered page p50 / p95 | Asset detail p50 / p95 | Finding detail p50 / p95 |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 10 | 100 | 10 ms | 40 ms | 10.3 / 15.9 ms | 1.7 / 2.0 ms | 7.1 / 7.4 ms | 2.7 / 2.7 ms | 3.9 / 5.8 ms | 2.0 / 6.1 ms |
-| 100 | 1,000 | 85 ms | 300 ms | 11.1 / 22.5 ms | 3.2 / 3.9 ms | 7.7 / 12.8 ms | 7.5 / 8.8 ms | 4.7 / 5.1 ms | 1.8 / 1.8 ms |
-| 1,000 | 10,000 | 804 ms | 3,770 ms | 86.0 / 88.5 ms | 18.7 / 24.0 ms | 62.5 / 63.7 ms | 62.5 / 64.0 ms | 4.0 / 5.3 ms | 1.8 / 1.9 ms |
-| 10,000 | 100,000 | 7,608 ms | 48,184 ms | 758.8 / 763.7 ms | 231.7 / 312.4 ms | 633.7 / 635.0 ms | 567.3 / 576.7 ms | 5.3 / 6.7 ms | 2.2 / 2.6 ms |
+| 10 | 100 | 11 ms | 35 ms | 9.3 / 13.0 ms | 1.7 / 1.8 ms | 5.4 / 6.7 ms | 2.0 / 2.3 ms | 3.8 / 5.0 ms | 1.5 / 1.6 ms |
+| 100 | 1,000 | 114 ms | 303 ms | 13.3 / 21.3 ms | 2.7 / 3.5 ms | 7.8 / 10.4 ms | 7.4 / 8.7 ms | 3.8 / 4.1 ms | 1.7 / 3.0 ms |
+| 1,000 | 10,000 | 1,002 ms | 3,779 ms | 76.9 / 82.3 ms | 17.5 / 23.9 ms | 57.2 / 60.1 ms | 58.2 / 60.7 ms | 4.9 / 6.0 ms | 2.0 / 2.0 ms |
+| 10,000 | 100,000 | 9,752 ms | 46,553 ms | 700.1 / 711.1 ms | 239.8 / 255.0 ms | 556.5 / 570.8 ms | 536.0 / 549.1 ms | 4.7 / 7.3 ms | 2.0 / 2.2 ms |
 
-All runs verified `read_model_hosts == endpoints`, `read_model_findings == endpoints × 10`, and `read_model_pending == 0` after projection (no lost reports). The harness enforces SLO thresholds: p95 < 1,000 ms for up to 1,000 endpoints and < 2,000 ms at 10,000 endpoints for every measured read path. The 10,000-endpoint run passes with substantial headroom (worst p95 763.7 ms overview; 635.0 ms vulnerabilities).
+All runs verified `read_model_hosts == endpoints`, `read_model_findings == endpoints × 10`, and `read_model_pending == 0` after projection (no lost reports). The harness enforces SLO thresholds: p95 < 1,000 ms for up to 1,000 endpoints and < 2,000 ms at 10,000 endpoints for every measured read path. The 10,000-endpoint run passes with substantial headroom (worst p95 711.1 ms overview; 570.8 ms vulnerabilities).
 
 ## Failure/recovery and concurrency coverage
 
@@ -60,6 +60,8 @@ All runs verified `read_model_hosts == endpoints`, `read_model_findings == endpo
 
 ## Capacity statement and remaining limits
 
-- **SQLite path validated to 10,000 endpoints / 100,000 findings** for read APIs with <1 s worst p95. Initial backfill/projection is ~48 s for 10,000 stored reports (one-time upgrade/restart; incremental report projection is a single host ~5 ms + transaction sync). Report ingest without projection ran ~1,300 reports/s in this synthetic harness.
-- The load harness measures real HTTP handlers, SQLite, JSON encoding/decoding and read-model projection. The agent harness used `wait=0` (no held long-poll); 10,000 simultaneous 25-second held claim connections, full scan execution under concurrent ingest, and PostgreSQL were not exercised. Those remain the next capacity gates before claiming production fleet readiness; documented limits: single SQLite writer, no PostgreSQL adapter, no retention default (unbounded raw report history), and unbounded local scan concurrency still apply. The queued scan concurrency queue and retention defaults from the broader P1-11 plan are follow-up work.
+- **SQLite path validated to 10,000 endpoints / 100,000 findings** for read APIs with <1 s worst p95. Initial backfill/projection is ~47 s for 10,000 stored reports (one-time upgrade/restart; incremental report projection is a single host ~5 ms + transaction sync). Report ingest without projection ran ~1,300 reports/s in this synthetic harness.
+- The load harness measures real HTTP handlers, SQLite, JSON encoding/decoding and read-model projection. The agent harness used `wait=0` (no held long-poll); 10,000 simultaneous 25-second held claim connections and PostgreSQL were not exercised. Those remain the next capacity gates before claiming production fleet readiness; documented limits: single SQLite writer and no PostgreSQL adapter.
+- `TestReadModelConcurrentIngestAndScan` exercises concurrent `SaveRun` ingestion, real local `scan.Run` processes sharing the cache (separate SQLite pools), and concurrent overview/assets/vulnerabilities HTTP reads; reports are not lost and no SQLite-busy or 5xx errors occur.
+- **Retention and scan concurrency (P1-9/P1-11 follow-ups):** stored raw assessments are pruned by default after 365 days (`--retention-days`, `-1` keeps everything); trend snapshots and remediation work items survive pruning, and the read model is refreshed after a prune. Local scans are bounded by `MaxConcurrentScans` (default 4, configurable). Persistent report-derivation failures are tracked in a durable outbox and surfaced through `/api/meta`, `/api/health` and repair sweeps.
 - Memory is bounded for list/detail/overview endpoints by page size and host aggregate rows; the compatibility `buildDataset` path used by a few lower-frequency endpoints (ticketing, ask, improvement views) still loads all projected hosts/findings and should be migrated to direct queries when those paths get fleet-scale tests.

@@ -43,6 +43,33 @@ func (s *Server) acceptReport(ctx context.Context, rec model.RunRecord, payload 
 		if rec.TaskID == "" && rec.Sequence > 0 && rec.Sequence < last {
 			return false, last, errSequence
 		}
+		// ACK-losing retry: if derived state never completed (crash or a
+		// transient derivation error), enqueue repair now instead of treating
+		// the duplicate as proof that everything was derived.
+		var status string
+		derr := tx.QueryRowContext(ctx, `SELECT status FROM report_derivations WHERE report_id = ?`, rec.ID).Scan(&status)
+		if errors.Is(derr, sql.ErrNoRows) {
+			now := s.opts.Now().UTC().Format(time.RFC3339)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO report_derivations
+				(report_id, host, status, enqueued_at, updated_at) VALUES (?,?,'pending',?,?)`,
+				rec.ID, rec.Host, now, now); err != nil {
+				return false, last, err
+			}
+			if err := tx.Commit(); err != nil {
+				return false, last, err
+			}
+		} else if derr != nil {
+			return false, last, derr
+		} else if status != "done" {
+			now := s.opts.Now().UTC().Format(time.RFC3339)
+			if _, err := tx.ExecContext(ctx, `UPDATE report_derivations
+				SET status='pending', updated_at=? WHERE report_id=? AND status <> 'done'`, now, rec.ID); err != nil {
+				return false, last, err
+			}
+			if err := tx.Commit(); err != nil {
+				return false, last, err
+			}
+		}
 		return true, last, nil
 	case !errors.Is(err, sql.ErrNoRows):
 		return false, last, err

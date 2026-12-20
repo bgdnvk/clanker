@@ -785,3 +785,50 @@ func db2Open(t *testing.T, path string) *sql.DB {
 	t.Cleanup(func() { db.Close() })
 	return db
 }
+
+func TestEndpointReconcileRejectsCrossHostFinding(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	rep := report("hostA", finding("hostB", "Ubuntu:24.04", "openssl", "3.0.1", "CVE-2026-7777", "high"))
+	if _, _, _, err := st.Reconcile(rep, DefaultPolicy()); err == nil {
+		t.Fatal("endpoint report naming another host must be rejected")
+	}
+	items, err := st.List(ctx, Filter{}, DefaultPolicy())
+	if err != nil || len(items) != 0 {
+		t.Fatalf("cross-host finding created work items: %+v %v", items, err)
+	}
+}
+
+func TestNetworkReportMapsFindingsToTargetAssetPrincipal(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	f := finding("10.0.0.5", "unknown", "nginx", "1.18", "CVE-2026-7778", "high")
+	rep := model.Report{ReportID: "NET-1", Metadata: model.ScanMetadata{Host: "scope:lan", Mode: "network"},
+		Findings: []model.Finding{f}}
+	if _, _, _, err := st.Reconcile(rep, DefaultPolicy()); err != nil {
+		t.Fatalf("Reconcile network: %v", err)
+	}
+	items, err := st.List(ctx, Filter{}, DefaultPolicy())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items=%+v err=%v", items, err)
+	}
+	if items[0].Asset != "10.0.0.5" {
+		t.Fatalf("network remediation asset = %q, want explicit target 10.0.0.5", items[0].Asset)
+	}
+	if items[0].FindingKey != FindingKey("10.0.0.5", f) {
+		t.Fatalf("network finding key = %q, want target-scoped key", items[0].FindingKey)
+	}
+}
+
+func TestFindingAssetRules(t *testing.T) {
+	f := model.Finding{Asset: "web02", VulnerabilityID: "CVE-1", Affected: model.ApplicabilityConfirmed}
+	if _, err := FindingAsset(model.Report{Metadata: model.ScanMetadata{Host: "web01", Mode: "local"}}, f); err == nil {
+		t.Fatal("local report must reject mismatched finding asset")
+	}
+	if got, err := FindingAsset(model.Report{Metadata: model.ScanMetadata{Host: "web01", Mode: "sbom"}}, model.Finding{Asset: "", VulnerabilityID: "CVE-1"}); err != nil || got != "web01" {
+		t.Fatalf("sbom asset = %q, %v", got, err)
+	}
+	if got, err := FindingAsset(model.Report{Metadata: model.ScanMetadata{Host: "scope:lan", Mode: "network"}}, f); err != nil || got != "web02" {
+		t.Fatalf("network asset = %q, %v", got, err)
+	}
+}

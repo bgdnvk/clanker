@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { KeyRound, Loader2, ShieldCheck, Trash2, UserPlus } from "lucide-react";
+import { KeyRound, Loader2, LogOut, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 import { api, type Account } from "../lib/api";
+import { navigate } from "../lib/router";
 import { useAsync } from "../lib/useApi";
 import { Banner } from "./ui/Feedback";
 import { Badge } from "./ui/Badge";
@@ -27,6 +28,7 @@ const ROLE_HELP: Record<string, string> = {
 export function AccessPanel() {
   const me = useAsync(() => api.accessMe());
   const users = useAsync(() => api.users());
+  const sessions = useAsync(() => api.sessions());
   const { push } = useToast();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -84,6 +86,35 @@ export function AccessPanel() {
     }
   }
 
+  async function revokeSessions(account: Account) {
+    setBusy(account.username);
+    setError(null);
+    try {
+      const res = await api.revokeUserSessions(account.username);
+      push(`Signed out ${res.revoked} session${res.revoked === 1 ? "" : "s"} for ${account.username}`);
+      sessions.reload();
+      if (account.username === me.data?.username) {
+        navigate("/login", { replace: true });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not revoke sessions");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function signOutEverywhere() {
+    setBusy("sessions");
+    setError(null);
+    try {
+      await api.logoutAll();
+      navigate("/login", { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not sign out sessions");
+      setBusy(null);
+    }
+  }
+
   async function remove(account: Account) {
     setBusy(account.username);
     setError(null);
@@ -113,6 +144,36 @@ export function AccessPanel() {
           expires. The shared deployment token (<span className="mono">X-Guard-Token</span>) always acts as an
           administrator.
         </p>
+      </div>
+
+      <div className="rounded-md border border-border p-3" data-testid="active-sessions">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-medium">Active sessions</p>
+            <p className="text-xs text-muted">
+              Sessions are revocable on the server and expire after inactivity. Signing out everywhere ends every
+              browser session for your account.
+            </p>
+          </div>
+          <Button size="sm" variant="secondary" onClick={() => void signOutEverywhere()} disabled={busy === "sessions"}>
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            Sign out everywhere
+          </Button>
+        </div>
+        {sessions.data?.sessions?.length ? (
+          <ul className="mt-3 space-y-1 text-xs text-muted">
+            {sessions.data.sessions.map((sess) => (
+              <li key={sess.id} className="flex flex-wrap items-center gap-2">
+                <span className="mono">{sess.id.slice(0, 8)}</span>
+                <span>last used {formatDate(sess.last_seen_at)}</span>
+                <span>expires {formatDate(sess.expires_at)}</span>
+                {sess.current ? <Badge className="border-accent/40 bg-accent-soft text-accent">this session</Badge> : null}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-xs text-subtle">No active password sessions.</p>
+        )}
       </div>
 
       {!isAdmin ? (
@@ -189,6 +250,15 @@ export function AccessPanel() {
                         >
                           <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
                           Reset password
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!isAdmin || busy === u.username}
+                          onClick={() => void revokeSessions(u)}
+                        >
+                          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                          Revoke sessions
                         </Button>
                         <Button
                           size="sm"

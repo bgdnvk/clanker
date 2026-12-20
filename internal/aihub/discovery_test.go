@@ -187,8 +187,11 @@ func TestProviderAuthPlacement(t *testing.T) {
 	google, _ := Lookup("google")
 	req = httptest.NewRequest(http.MethodGet, "https://example.test/v1beta/models", nil)
 	applyAuth(req, google, "AIza-key")
-	if req.URL.Query().Get("key") != "AIza-key" {
-		t.Fatalf("google key not placed in the query: %s", req.URL.RawQuery)
+	if req.Header.Get("x-goog-api-key") != "AIza-key" {
+		t.Fatalf("google key not placed in the x-goog-api-key header: %v", req.Header)
+	}
+	if strings.Contains(req.URL.RawQuery, "AIza-key") {
+		t.Fatalf("google key must not be sent in the URL: %s", req.URL.RawQuery)
 	}
 
 	azure, _ := Lookup("azure-openai")

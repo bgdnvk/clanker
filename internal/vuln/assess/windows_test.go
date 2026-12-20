@@ -644,3 +644,139 @@ func TestPartialAdvisorySyncIsReportedIncomplete(t *testing.T) {
 		t.Fatalf("partial warning missing: %v", res.Diagnostics.Warnings)
 	}
 }
+
+func TestMissingReleaseIsDerivedFromBuildForBranchScopedFixes(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	product24 := msrc.Product{ID: "p24", Name: "Windows 11 Version 24H2 for x64-based Systems", Family: []string{"Microsoft", "Windows"}}
+	doc := msrc.Document{
+		ID: "2025-Nov", Products: map[string]msrc.Product{"p24": product24},
+		CVEs: []msrc.CVE{{ID: "CVE-2026-60001", Title: "Windows RCE", Severity: "Important", CVSS: 8.0, Fixes: []msrc.Fix{{
+			ProductID: "p24", ProductName: product24.Name, KB: "KB5070001", FixedBuild: "10.0.26100.2000",
+		}}}},
+	}
+	db := buildFixtureDB(t, 2*time.Hour, doc)
+	inv := windowsBuildInventory("10.0.26100.1000", "ok")
+	inv.Windows.DisplayVersion = ""
+	inv.Asset.OSVersion = ""
+	res, err := (&WindowsAssessor{DB: db, Now: func() time.Time { return now }}).Assess(context.Background(), inv, "win01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].VulnerabilityID != "CVE-2026-60001" {
+		t.Fatalf("24H2 build with missing DisplayVersion should derive release and detect the fix: %+v", res.Findings)
+	}
+	if res.Diagnostics.DisplayVersion != "24H2" {
+		t.Fatalf("derived release = %q, want 24H2", res.Diagnostics.DisplayVersion)
+	}
+}
+
+func TestUnknownReleaseNeverUsesAnotherBranchesFixedBuild(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	// Advisory only has a 23H2 fix (22631.x). Host is 24H2 (26100.x) with
+	// DisplayVersion missing. The old behaviour matched all Windows 11 releases
+	// and took the lower 23H2 fix, marking the 24H2 host patched.
+	db := buildFixtureDB(t, 2*time.Hour, buildDoc("2025-Nov",
+		buildCVE("CVE-2025-59505", "Critical", "KB5068865", "10.0.22631.6199")))
+	inv := windowsBuildInventory("10.0.26100.1000", "ok")
+	inv.Windows.DisplayVersion = ""
+	inv.Asset.OSVersion = ""
+	res, err := (&WindowsAssessor{DB: db, Now: func() time.Time { return now }}).Assess(context.Background(), inv, "win01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 0 {
+		t.Fatalf("24H2 must not be declared vulnerable by a 23H2-only fix, got %+v", res.Findings)
+	}
+	if res.Completeness[model.EvidenceScopeWindowsBuild].Complete {
+		t.Fatal("no branch-matched advisory must not be complete")
+	}
+	for _, ex := range res.Diagnostics.Excluded {
+		if ex.CVE == "CVE-2025-59505" && ex.Status == "patched" {
+			t.Fatalf("24H2 host marked patched by 23H2 fix: %+v", ex)
+		}
+	}
+}
+
+func TestCrossBranchFixedBuildIsNotAppliedAsPatched(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	// Even if a product name matches 24H2, a fixed build from 23H2 must never
+	// be used to mark the host patched.
+	product24 := msrc.Product{ID: "p24", Name: "Windows 11 Version 24H2 for x64-based Systems", Family: []string{"Microsoft", "Windows"}}
+	doc := msrc.Document{
+		ID: "2025-Nov", Products: map[string]msrc.Product{"p24": product24},
+		CVEs: []msrc.CVE{{ID: "CVE-2026-60002", Title: "Windows RCE", Severity: "Important", CVSS: 8.0, Fixes: []msrc.Fix{{
+			ProductID: "p24", ProductName: product24.Name, KB: "KB5068865", FixedBuild: "10.0.22631.6199",
+		}}}},
+	}
+	db := buildFixtureDB(t, 2*time.Hour, doc)
+	inv := windowsBuildInventory("10.0.26100.1000", "ok")
+	inv.Windows.DisplayVersion = "24H2"
+	inv.Asset.OSVersion = "24H2"
+	res, err := (&WindowsAssessor{DB: db, Now: func() time.Time { return now }}).Assess(context.Background(), inv, "win01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 0 {
+		t.Fatalf("cross-branch fix must not create/clear findings: %+v", res.Findings)
+	}
+	foundBranchNote := false
+	for _, ex := range res.Diagnostics.Excluded {
+		if ex.CVE == "CVE-2026-60002" && ex.Status == "not_applicable" && strings.Contains(ex.Reason, "branch") {
+			foundBranchNote = true
+		}
+	}
+	if !foundBranchNote {
+		t.Fatalf("missing branch-mismatch exclusion: %+v", res.Diagnostics.Excluded)
+	}
+	if res.Completeness[model.EvidenceScopeWindowsBuild].Complete {
+		t.Fatal("cross-branch advisory must leave build scope incomplete")
+	}
+}
+
+func TestAmbiguousReleaseWithoutBuildRefusesPatchedVerdicts(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	db := buildFixtureDB(t, 2*time.Hour, buildDoc("2025-Nov",
+		buildCVE("CVE-2025-59505", "Critical", "KB5068865", "10.0.22631.6199")))
+	inv := windowsBuildInventory("not-a-build", "ok")
+	inv.Windows.DisplayVersion = ""
+	inv.Asset.OSVersion = ""
+	res, err := (&WindowsAssessor{DB: db, Now: func() time.Time { return now }}).Assess(context.Background(), inv, "win01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Completeness[model.EvidenceScopeWindowsBuild].Complete {
+		t.Fatal("unknown release and invalid build must not be complete")
+	}
+	joined := strings.Join(res.Limitations, " ")
+	if !strings.Contains(joined, "release is unknown") {
+		t.Fatalf("missing ambiguous-release limitation: %v", res.Limitations)
+	}
+	for _, ex := range res.Diagnostics.Excluded {
+		if ex.CVE == "CVE-2025-59505" && ex.Status == "patched" {
+			t.Fatalf("patched verdict issued without a resolvable branch: %+v", ex)
+		}
+	}
+}
+
+func TestRefreshedMSRCAdvisoryUsesCorrectedFixedBuild(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	db := buildFixtureDB(t, 2*time.Hour, buildDoc("2025-Nov",
+		buildCVE("CVE-2025-59505", "Critical", "KB5068865", "10.0.22631.1000")))
+	// Publisher corrects the fixed build upward in the same document.
+	corrected := buildDoc("2025-Nov",
+		buildCVE("CVE-2025-59505", "Critical", "KB5068866", "10.0.22631.2000"))
+	if err := msrc.StoreDocumentForTest(db, corrected); err != nil {
+		t.Fatal(err)
+	}
+	inv := windowsBuildInventory("10.0.22631.1500", "ok")
+	res, err := (&WindowsAssessor{DB: db, Now: func() time.Time { return now }}).Assess(context.Background(), inv, "win01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 1 {
+		t.Fatalf("stale lower fixed build masked vulnerable host: findings=%+v excluded=%+v", res.Findings, res.Diagnostics.Excluded)
+	}
+	if res.Findings[0].RequiredBuild != "10.0.22631.2000" || res.Findings[0].FixedVersion != "KB5068866" {
+		t.Fatalf("finding used stale advisory row: %+v", res.Findings[0])
+	}
+}

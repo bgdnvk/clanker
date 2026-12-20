@@ -78,8 +78,11 @@ func TestInferenceAnthropicShape(t *testing.T) {
 
 func TestInferenceGoogleShape(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("key") != "AIza" {
-			t.Errorf("google key must be a query parameter, got %q", r.URL.RawQuery)
+		if r.Header.Get("x-goog-api-key") != "AIza" {
+			t.Errorf("google key must be sent in x-goog-api-key header, got %q", r.Header.Get("x-goog-api-key"))
+		}
+		if strings.Contains(r.URL.RawQuery, "AIza") {
+			t.Errorf("google key must not appear in the URL, got %q", r.URL.RawQuery)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"candidates": []map[string]any{{

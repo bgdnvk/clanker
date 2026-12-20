@@ -88,6 +88,10 @@ export function AISettings() {
       const res = await api.saveAISettings({ provider: id });
       setSettings(res.settings);
       setCredential(res.credential);
+      // Endpoint overrides are per provider: never carry the previous
+      // provider's URL into the newly selected provider.
+      setEndpoint(res.settings.endpoint ?? "");
+      setApiVersion(res.settings.api_version ?? "");
       // A provider with no listing API still needs a model name to be useful.
       if (next?.needs_deployment) setModel(res.settings.model ?? "");
     } catch (err) {
@@ -180,7 +184,9 @@ export function AISettings() {
         provider: settings.provider,
         model: chosenModel,
         reasoning_effort: chosenEffort,
-        endpoint: next?.endpoint ?? endpoint,
+        // Only providers that need an endpoint expose the override field; omit it
+        // otherwise so another provider's saved URL cannot follow this selection.
+        endpoint: provider?.needs_endpoint ? (next?.endpoint ?? endpoint) : undefined,
         api_version: next?.api_version ?? apiVersion,
         allow_preview: next?.allow_preview ?? allowPreview,
       });
@@ -214,7 +220,7 @@ export function AISettings() {
   async function discoverModels(providerID: string, announce: boolean) {
     setRefreshing(true);
     try {
-      const res = await api.aiModels(providerID, true);
+      const res = await api.refreshAIModels(providerID);
       setCatalog({
         models: res.models,
         stale: res.stale,

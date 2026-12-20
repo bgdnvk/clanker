@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -133,6 +134,32 @@ func (s *Server) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "user.delete", name, "")
 	s.log.Info("account deleted", "user", name, "by", s.actorName(r))
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+}
+
+// handleUserSessionsRevoke revokes every active session for an account. It is
+// administrator-only through the central route table (/api/users/).
+func (s *Server) handleUserSessionsRevoke(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusConflict, "password_auth_disabled", "password sign-in is not configured")
+		return
+	}
+	name := strings.TrimSpace(r.PathValue("username"))
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "username is required")
+		return
+	}
+	revoked, err := s.auth.RevokeAllSessions(name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "session_error", "could not revoke sessions")
+		return
+	}
+	s.audit(r, "user.sessions_revoke", name, fmt.Sprintf("revoked=%d", revoked))
+	// Revoking the caller's own account ends the current cookie as well.
+	method, sess := s.authenticate(r)
+	if method == authViaCookie && strings.EqualFold(sess.Username, name) {
+		s.clearSessionCookie(w, r)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"username": name, "revoked": revoked})
 }
 
 // handleAccessMe tells the UI who it is and what it may do.

@@ -137,6 +137,7 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
 
 function GeneralTab() {
   const { data, error, loading, reload } = useAsync(() => api.settings());
+  const meta = useAsync(() => api.meta());
   const { push } = useToast();
   const [failOn, setFailOn] = useState("");
   const [failOnKev, setFailOnKev] = useState(false);
@@ -169,9 +170,18 @@ function GeneralTab() {
     }
   }
 
+  const deriv = meta.data?.derivations;
   return (
-    <Card>
-      <CardHeader title="Assessment policy" description="Applied to new scans and the CLI exit code. Detection is unchanged." />
+    <div className="space-y-3">
+      {deriv && (deriv.failed > 0 || deriv.pending > 0) ? (
+        <Banner tone={deriv.failed > 0 ? "danger" : "warn"} title="Report derivations need repair">
+          {deriv.failed > 0
+            ? `${deriv.failed} report derivation${deriv.failed === 1 ? "" : "s"} failed: ${deriv.last_error || "see server logs"}. The next repair sweep and duplicate uploads retry automatically.`
+            : `${deriv.pending} report derivation${deriv.pending === 1 ? "" : "s"} are pending repair. Remediation, trends and diagnostics will update as they complete.`}
+        </Banner>
+      ) : null}
+      <Card>
+        <CardHeader title="Assessment policy" description="Applied to new scans and the CLI exit code. Detection is unchanged." />
       <CardBody className="max-w-2xl space-y-4">
         <Field
           label="Failure threshold"
@@ -210,6 +220,7 @@ function GeneralTab() {
         </div>
       </CardBody>
     </Card>
+    </div>
   );
 }
 
@@ -741,7 +752,7 @@ function AccessTab() {
           <Field
             label="API token"
             htmlFor="api-token"
-            hint="Only needed without a password sign-in: scripts and the endpoint agent send it as X-Guard-Token. Stored in this browser only."
+            hint="Only needed without a password sign-in: scripts and the endpoint agent send it as X-Guard-Token. Kept in memory for this tab only, never stored in the browser."
           >
             <div className="flex gap-2">
               <Input
@@ -755,7 +766,7 @@ function AccessTab() {
               <Button
                 onClick={() => {
                   setToken(token);
-                  push(token ? "Token saved for this browser" : "Token cleared");
+                  push(token ? "Token set for this tab" : "Token cleared");
                   reload();
                 }}
               >
@@ -942,6 +953,8 @@ function GeneralOperations() {
   const { push } = useToast();
   const [webhook, setWebhook] = useState("");
   const [secret, setSecret] = useState("");
+  const [secretSet, setSecretSet] = useState(false);
+  const [clearSecret, setClearSecret] = useState(false);
   const [digestHours, setDigestHours] = useState(24);
   const [refreshHours, setRefreshHours] = useState(24);
   const [runbookTemplate, setRunbookTemplate] = useState("");
@@ -954,6 +967,7 @@ function GeneralOperations() {
     if (!vals || loaded) return;
     const ops = (vals.operations ?? {}) as Record<string, string>;
     setWebhook(ops["notify.webhook_url"] ?? "");
+    setSecretSet(Boolean(vals.webhook_secret_set));
     setDigestHours(Number(ops["notify.digest_hours"] ?? "24") || 24);
     setRefreshHours(Number(ops["feeds.refresh_hours"] ?? "24") || 24);
     setRunbookTemplate(ops["runbook.template"] ?? "");
@@ -963,15 +977,19 @@ function GeneralOperations() {
   async function save() {
     setSaving(true);
     try {
-      await api.saveSettings({
-        operations: {
-          "notify.webhook_url": webhook.trim(),
-          "notify.webhook_secret": secret.trim(),
-          "notify.digest_hours": String(digestHours),
-          "feeds.refresh_hours": String(refreshHours),
-          "runbook.template": runbookTemplate,
-        },
-      });
+      const operations: Record<string, string> = {
+        "notify.webhook_url": webhook.trim(),
+        "notify.digest_hours": String(digestHours),
+        "feeds.refresh_hours": String(refreshHours),
+        "runbook.template": runbookTemplate,
+      };
+      // The server never returns the secret. Blank means "leave unchanged";
+      // removing it requires the explicit clear control.
+      if (secret.trim()) operations["notify.webhook_secret"] = secret.trim();
+      const saved = await api.saveSettings({ operations, clear_webhook_secret: clearSecret });
+      setSecret("");
+      setClearSecret(false);
+      setSecretSet(Boolean(saved.webhook_secret_set));
       push("Operational settings saved");
       settings.reload();
     } catch (err) {
@@ -1016,8 +1034,34 @@ function GeneralOperations() {
           <Field label="Notification webhook" htmlFor="ops-webhook" hint="Receives a JSON digest when work is overdue. One message per interval, signed when a secret is set.">
             <Input id="ops-webhook" value={webhook} onChange={(e) => setWebhook(e.target.value)} placeholder="https://hooks.example.com/clanker" />
           </Field>
-          <Field label="Webhook signing secret" htmlFor="ops-secret" hint="Optional. Sent as X-Guard-Signature (HMAC-SHA256 of the body).">
-            <Input id="ops-secret" type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" />
+          <Field
+            label="Webhook signing secret"
+            htmlFor="ops-secret"
+            hint={
+              secretSet
+                ? "A signing secret is saved and never returned by the API. Leave blank to keep it, or check the clear option below."
+                : "Optional. Sent as X-Guard-Signature (HMAC-SHA256 of the body)."
+            }
+          >
+            <Input
+              id="ops-secret"
+              type="password"
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+              placeholder={secretSet ? "•••• saved — leave blank to keep" : ""}
+              autoComplete="off"
+            />
+            {secretSet ? (
+              <label className="mt-1 flex items-center gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={clearSecret}
+                  onChange={(e) => setClearSecret(e.target.checked)}
+                  aria-label="Clear saved webhook signing secret"
+                />
+                Clear the saved signing secret
+              </label>
+            ) : null}
           </Field>
           <Field label="Digest interval (hours)" htmlFor="ops-digest">
             <Input id="ops-digest" type="number" min={1} max={168} value={digestHours} onChange={(e) => setDigestHours(Number(e.target.value))} />

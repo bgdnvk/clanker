@@ -496,8 +496,10 @@ func EvaluateConfigs(nodes []Node, targets Targets, cmp CompareFunc) TreeResult 
 			collectFixed(&n, targets, &res)
 		}
 	}
-	sort.Strings(res.FixedVersions)
-	res.FixedVersions = uniqueSorted(res.FixedVersions)
+	if cmp == nil {
+		cmp = defaultCmp()
+	}
+	res.FixedVersions = semanticUniqueSorted(res.FixedVersions, cmp)
 	res.MatchedCPEs = uniqueSorted(res.MatchedCPEs)
 	return res
 }
@@ -556,6 +558,32 @@ func collectFixed(n *Node, targets Targets, res *TreeResult) {
 			res.FixedVersions = append(res.FixedVersions, m.Range.StartIncluding)
 		}
 	}
+}
+
+// semanticUniqueSorted deduplicates fixed versions and orders them with the
+// caller's version comparator so "120.0.10" sorts after "120.0.9". The caller
+// picks the last (newest) fixed version for remediation.
+func semanticUniqueSorted(in []string, cmp CompareFunc) []string {
+	if len(in) == 0 {
+		return in
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		c, err := cmp(out[i], out[j])
+		if err != nil {
+			return out[i] < out[j]
+		}
+		return c < 0
+	})
+	return out
 }
 
 func uniqueSorted(in []string) []string {

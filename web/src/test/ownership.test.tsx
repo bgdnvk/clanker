@@ -9,7 +9,30 @@ import { ToastProvider } from "../components/ui/Toast";
  * one asset at a time, and several at once.
  */
 const ROWS = [
-  { asset: "web01", team: "Infrastructure", owner: "dana", exposure: "internal", items: 12, open: 12, critical: 2, overdue: 1, triaged: false, status: "owned", updated_at: "2026-03-04T09:00:00Z" },
+  {
+    asset: "web01",
+    team: "Infrastructure",
+    owner: "dana",
+    service: "payments",
+    environment: "production",
+    criticality: "high",
+    exposure: "internal",
+    contact: "oncall@example.com",
+    mechanism: "manual",
+    maintenance_window: "Sun 02:00",
+    ssh_user: "deploy",
+    ssh_port: 2222,
+    ssh_host: "web01.internal",
+    ssh_jump: "bastion",
+    runbook_url: "https://wiki.example/web01",
+    items: 12,
+    open: 12,
+    critical: 2,
+    overdue: 1,
+    triaged: false,
+    status: "owned",
+    updated_at: "2026-03-04T09:00:00Z",
+  },
   { asset: "odd01", team: "", owner: "", items: 3, open: 3, critical: 0, overdue: 0, triaged: true, status: "", updated_at: "" },
   { asset: "odd02", team: "", owner: "", items: 1, open: 1, critical: 0, overdue: 0, triaged: true, status: "", updated_at: "" },
 ];
@@ -112,6 +135,35 @@ describe("ownership inventory", () => {
       expect(JSON.parse(String(put?.body))).toMatchObject({ team: "Development" });
     });
   });
+
+  it("preserves service, mechanism, maintenance and access fields when changing the team", async () => {
+    const calls = mockFetch();
+    render(
+      <ToastProvider>
+        <Ownership />
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("web01")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("Team for web01"), { target: { value: "Development" } });
+    await waitFor(() => {
+      const put = calls.find((c) => c.method === "PUT" && c.url === "/api/ownership/web01");
+      expect(put).toBeDefined();
+      expect(JSON.parse(String(put?.body))).toMatchObject({
+        team: "Development",
+        service: "payments",
+        mechanism: "manual",
+        maintenance_window: "Sun 02:00",
+        ssh_user: "deploy",
+        ssh_port: 2222,
+        ssh_host: "web01.internal",
+        ssh_jump: "bastion",
+        runbook_url: "https://wiki.example/web01",
+        environment: "production",
+        criticality: "high",
+        contact: "oncall@example.com",
+      });
+    });
+  });
 });
 
 // A ticket is only useful to a developer if it says how to reach the box. The access editor is
@@ -143,6 +195,32 @@ describe("asset access details", () => {
         ssh_user: "deploy",
         ssh_jump: "bastion.prod",
         runbook_url: "https://wiki.example/x",
+      });
+    });
+  });
+
+  it("preserves classification fields when saving access details", async () => {
+    const calls = mockFetch();
+    render(
+      <ToastProvider>
+        <Ownership />
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(screen.getByText("web01")).toBeInTheDocument());
+    const row = screen.getByText("web01").closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: /Access/ }));
+    fireEvent.change(screen.getByLabelText("SSH user"), { target: { value: "ops" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save access/ }));
+    await waitFor(() => {
+      const put = calls.find((c) => c.method === "PUT" && c.url === "/api/ownership/web01");
+      expect(put).toBeDefined();
+      expect(JSON.parse(String(put?.body))).toMatchObject({
+        team: "Infrastructure",
+        owner: "dana",
+        environment: "production",
+        criticality: "high",
+        contact: "oncall@example.com",
+        ssh_user: "ops",
       });
     });
   });

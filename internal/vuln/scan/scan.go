@@ -392,6 +392,7 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 	coverage.Sources = appendUnique(coverage.Sources, in.ExtraSources...)
 	coverage.Limitations = appendUnique(coverage.Limitations, in.ExtraLimitations...)
 	coverage.Limitations = appendUnique(coverage.Limitations, winLimitations...)
+	coverage.Limitations = appendUnique(coverage.Limitations, res.Stats.AdvisoryWarnings...)
 	coverage.Notes = appendUnique(coverage.Notes, winNotes...)
 	coverage.Apps = appCoverage
 	if appCoverage != nil {
@@ -663,6 +664,9 @@ func notCovered(stats assess.Stats) []string {
 			name = "packages with no ecosystem mapping"
 		}
 		out = append(out, fmt.Sprintf("%s: no public advisory ecosystem available (%d packages)", name, stats.UncoveredEcosystems[k]))
+	}
+	if stats.ProSkippedAdvisories > 0 {
+		out = append(out, fmt.Sprintf("Ubuntu Pro/ESM advisory entries skipped (%d): Pro/ESM is a separate entitlement and was not evaluated", stats.ProSkippedAdvisories))
 	}
 	return out
 }

@@ -1041,9 +1041,13 @@ func (s *Store) LatestTask(ctx context.Context, agentID string) (*Task, error) {
 }
 
 func (s *Store) pendingTask(ctx context.Context, agentID string) (*Task, error) {
+	// Queued work is preferred over a stale running row: a failed requeue or
+	// an expired-lease edge must not hide claimable work behind a running task
+	// while that row waits for its lease or repair.
 	row := s.db.QueryRowContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
-		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? AND status IN (?, ?) ORDER BY requested_at, rowid LIMIT 1`,
-		agentID, TaskQueued, TaskRunning)
+		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? AND status IN (?, ?)
+		ORDER BY CASE status WHEN ? THEN 0 ELSE 1 END, requested_at, rowid LIMIT 1`,
+		agentID, TaskQueued, TaskRunning, TaskQueued)
 	t, err := scanTask(row)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil

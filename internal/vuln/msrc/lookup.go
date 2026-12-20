@@ -106,6 +106,51 @@ func AdvisoryCount(ctx context.Context, db *sql.DB) (int, error) {
 	return n, nil
 }
 
+// IsClientWindowsProduct reports whether product names a Windows 10/11 client
+// family (not Windows Server). Legacy clients (7/8/8.1) are excluded because
+// their MSRC product names carry no release label.
+func IsClientWindowsProduct(product string) bool {
+	p := strings.ToLower(strings.TrimSpace(product))
+	if strings.Contains(p, "server") {
+		return false
+	}
+	return strings.Contains(p, "windows 11") || strings.Contains(p, "windows 10")
+}
+
+// ReleaseFromBuild derives the Windows client release label (e.g. "24H2")
+// from the build number's third component. It returns "" when the build does
+// not identify a known release so callers remain conservative instead of
+// guessing across branches.
+func ReleaseFromBuild(build int) string {
+	switch build {
+	case 22000:
+		return "21H2"
+	case 22621:
+		return "22H2"
+	case 22631:
+		return "23H2"
+	case 26100:
+		return "24H2"
+	case 26200:
+		return "25H2"
+	case 19041:
+		return "2004"
+	case 19042:
+		return "20H2"
+	case 19043:
+		return "21H1"
+	case 19044:
+		return "21H2"
+	case 19045:
+		return "22H2"
+	case 17763:
+		return "1809"
+	case 18362, 18363:
+		return "1903"
+	}
+	return ""
+}
+
 // WindowsProductMatch builds the product matcher for a host.
 //
 // MSRC names products as "Windows 11 Version 24H2 for x64-based Systems". A host reports
@@ -156,7 +201,7 @@ func WindowsProductMatch(product, release, arch string) (func(string) bool, []st
 	isServer := strings.HasPrefix(family, "windows server")
 	isLegacyClient := family == "windows 7" || family == "windows 8" || family == "windows 8.1"
 	if release == "" && !isServer && !isLegacyClient {
-		notes = append(notes, "the Windows release (e.g. 24H2) is unknown, so advisory matching was limited to the product family")
+		notes = append(notes, "the Windows release (e.g. 24H2) is unknown, so advisory matching could not be scoped to a release")
 	}
 	match := func(name string) bool {
 		n := strings.ToLower(strings.TrimSpace(name))

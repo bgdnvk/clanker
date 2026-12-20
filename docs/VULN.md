@@ -631,3 +631,15 @@ clanker-guard-agent repair [--dry-run] [--yes] installation/registration repair
 never printed anywhere; repair never resets identity or credentials, and a
 dry run changes nothing. The watcher records a heartbeat on every successful
 claim cycle and writes the rotating agent log (config dir, 0600).
+
+## Remediation asset semantics
+
+Endpoint reports are bound to the authenticated enrolled host: a finding whose
+asset is non-empty and differs (case-insensitive) from `metadata.host` is
+rejected by the report endpoint and quarantined during derivation, so one
+host cannot create or move work items on another. Absence reconciliation runs
+only against the report host. Network reports are multi-target by design:
+each finding is attributed to its discovered target host (`finding.asset`) for
+both the dashboard row identity and remediation work items, and network reports
+skip absence reconciliation so a single scan scope cannot mutate unrelated
+hosts. SBOM/image reports use their single subject host.

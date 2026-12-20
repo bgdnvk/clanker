@@ -273,3 +273,87 @@ func TestEnsureSchemaAddsFixedBuildToLegacyFixes(t *testing.T) {
 		t.Fatal("legacy document without FixedBuild must be refreshed")
 	}
 }
+
+func TestRefreshedDocumentRemovesStaleLowerFixedBuild(t *testing.T) {
+	db := testDB(t)
+	if err := EnsureSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	product := Product{ID: "p1", Name: "Windows 11 Version 23H2 for x64-based Systems", Family: []string{"Microsoft", "Windows"}}
+	doc := Document{
+		ID:       "2025-Nov",
+		Products: map[string]Product{"p1": product},
+		CVEs: []CVE{{ID: "CVE-2026-50001", Title: "Windows RCE", Severity: "Important", CVSS: 8.8, Fixes: []Fix{{
+			ProductID: "p1", ProductName: product.Name, KB: "KB5068865", FixedBuild: "10.0.22631.1000",
+		}}}},
+	}
+	if err := StoreDocumentForTest(db, doc); err != nil {
+		t.Fatal(err)
+	}
+	// The publisher refreshes the same document with a corrected KB/build.
+	doc.CVEs[0].Fixes[0].KB = "KB5068866"
+	doc.CVEs[0].Fixes[0].FixedBuild = "10.0.22631.2000"
+	if err := StoreDocumentForTest(db, doc); err != nil {
+		t.Fatal(err)
+	}
+	var kb, fixed string
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM msrc_fixes WHERE cve = 'CVE-2026-50001'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("refresh left %d fix rows, want 1", count)
+	}
+	if err := db.QueryRow(`SELECT kb, fixed_build FROM msrc_fixes WHERE cve = 'CVE-2026-50001'`).Scan(&kb, &fixed); err != nil {
+		t.Fatal(err)
+	}
+	if kb != "KB5068866" || fixed != "10.0.22631.2000" {
+		t.Fatalf("stale fix survived refresh: kb=%s fixed=%s", kb, fixed)
+	}
+}
+
+func TestNewerDocumentSupersedesOlderFixRegardlessOfOrder(t *testing.T) {
+	product := Product{ID: "p1", Name: "Windows 11 Version 24H2 for x64-based Systems", Family: []string{"Microsoft", "Windows"}}
+	makeDoc := func(id, kb, build string) Document {
+		return Document{
+			ID:       id,
+			Products: map[string]Product{"p1": product},
+			CVEs: []CVE{{ID: "CVE-2026-50002", Title: "Windows RCE", Severity: "Critical", CVSS: 9.0, Fixes: []Fix{{
+				ProductID: "p1", ProductName: product.Name, KB: kb, FixedBuild: build,
+			}}}},
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		order []Document
+	}{
+		{"old then new", []Document{makeDoc("2025-Nov", "KB5068865", "10.0.26100.1000"), makeDoc("2025-Dec", "KB5070000", "10.0.26100.2000")}},
+		{"new then old", []Document{makeDoc("2025-Dec", "KB5070000", "10.0.26100.2000"), makeDoc("2025-Nov", "KB5068865", "10.0.26100.1000")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testDB(t)
+			if err := EnsureSchema(db); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range tc.order {
+				if err := StoreDocumentForTest(db, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var kb, fixed string
+			var count int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM msrc_fixes WHERE cve = 'CVE-2026-50002'`).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 1 {
+				t.Fatalf("fix rows = %d, want only the newer document", count)
+			}
+			if err := db.QueryRow(`SELECT kb, fixed_build FROM msrc_fixes WHERE cve = 'CVE-2026-50002'`).Scan(&kb, &fixed); err != nil {
+				t.Fatal(err)
+			}
+			if kb != "KB5070000" || fixed != "10.0.26100.2000" {
+				t.Fatalf("authoritative fix = %s %s", kb, fixed)
+			}
+		})
+	}
+}

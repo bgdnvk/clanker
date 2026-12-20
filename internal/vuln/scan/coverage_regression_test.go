@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/bgdnvk/clanker/internal/vuln/assess"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/inventory"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
@@ -74,5 +76,12 @@ func TestFailedHistoryWriteCannotReturnSuccess(t *testing.T) {
 	result, err := Run(t.Context(), Options{Root: fixtureRoot(t, true), CachePath: cache, Offline: true, SkipRender: true, Collectors: []inventory.Collector{&inventory.OSPackageCollector{}}})
 	if err == nil || result.ExitCode != 4 || !result.Incomplete || len(result.Report.Findings) == 0 {
 		t.Fatalf("storage failure: %+v %v", result, err)
+	}
+}
+
+func TestCoverageNotCoveredReportsSkippedProEntitlement(t *testing.T) {
+	out := notCovered(assess.Stats{ProSkippedAdvisories: 2})
+	if len(out) != 1 || !strings.Contains(out[0], "Ubuntu Pro/ESM") || !strings.Contains(out[0], "2") {
+		t.Fatalf("notCovered = %v, want a Pro/ESM coverage gap", out)
 	}
 }

@@ -23,6 +23,28 @@ function mock(role: "admin" | "operator" | "viewer") {
       const url = String(input);
       const method = (init?.method ?? "GET").toUpperCase();
       calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
+      if (url === "/api/auth/sessions") {
+        return new Response(
+          JSON.stringify({
+            sessions: [
+              {
+                id: "abcdef0123456789",
+                username: role === "admin" ? "admin" : "dana",
+                issued_at: "2026-03-01T00:00:00Z",
+                last_seen_at: "2026-03-01T01:00:00Z",
+                expires_at: "2026-03-02T00:00:00Z",
+                current: true,
+              },
+            ],
+            session_ttl: "2h0m0s",
+            session_idle_ttl: "30m0s",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/users/") && url.endsWith("/sessions/revoke")) {
+        return new Response(JSON.stringify({ username: "dana", revoked: 2 }), { status: 200 });
+      }
       if (url === "/api/access/me") {
         return new Response(
           JSON.stringify({
@@ -99,6 +121,29 @@ describe("accounts and roles", () => {
     await waitFor(() => expect(screen.getByText(/Managing accounts needs the administrator role/)).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: /Create account/ })).not.toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Role for dana" })).toBeDisabled();
+  });
+
+  it("shows active sessions and signs out another account's sessions", async () => {
+    const calls = mock("admin");
+    renderPanel();
+    await waitFor(() => expect(screen.getByTestId("active-sessions")).toHaveTextContent(/abcdef01/));
+    const danaRow = screen.getByText("dana").closest("tr")!;
+    const revoke = Array.from(danaRow.querySelectorAll("button")).find((b) =>
+      /Revoke sessions/.test(b.textContent ?? ""),
+    );
+    expect(revoke).toBeDefined();
+    fireEvent.click(revoke!);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url === "/api/users/dana/sessions/revoke" && c.method === "POST")).toBe(true),
+    );
+  });
+
+  it("offers sign out everywhere", async () => {
+    const calls = mock("operator");
+    renderPanel();
+    await waitFor(() => expect(screen.getByRole("button", { name: /Sign out everywhere/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Sign out everywhere/i }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/auth/logout-all" && c.method === "POST")).toBe(true));
   });
 
   it("disables self-deletion so an administrator cannot remove themselves", async () => {

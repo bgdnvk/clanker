@@ -39,6 +39,8 @@ type Outcome struct {
 var distroSources = map[string]bool{
 	"Ubuntu": true, "Debian": true, "Alpine": true,
 	"Red Hat": true, "Rocky Linux": true, "AlmaLinux": true, "Fedora": true,
+	"SUSE": true, "openSUSE": true, "Oracle Linux": true, "Amazon Linux": true,
+	"Mageia": true, "Photon OS": true,
 }
 
 // IsDistroAdvisory reports whether an advisory was published by a distribution
@@ -50,6 +52,29 @@ var distroSources = map[string]bool{
 // version verdicts must not be treated as authoritative for a distro build.
 func IsDistroAdvisory(a intel.Advisory) bool {
 	return distroSources[a.Source]
+}
+
+// SkippedProAdvisory reports whether an advisory carries an Ubuntu Pro/ESM
+// entry for this package that cannot be applied to a non-Pro ecosystem. The
+// assessment engine counts these so skipped entitlement data is reported as a
+// coverage gap rather than silently disappearing.
+func SkippedProAdvisory(pkg model.Package, adv intel.Advisory) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(pkg.Ecosystem)), "ubuntu:pro") {
+		return false
+	}
+	for _, aff := range adv.Affected {
+		eco := strings.ToLower(strings.TrimSpace(aff.Ecosystem))
+		if !strings.HasPrefix(eco, "ubuntu:pro") {
+			continue
+		}
+		if namesMatch(pkg.Name, aff.Name) {
+			return true
+		}
+		if _, ok := findBinary(aff.Binaries, pkg.Name); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func isDistroEcosystem(eco string) bool {
@@ -155,6 +180,23 @@ func evaluateEntry(pkg model.Package, adv intel.Advisory, aff intel.Affected, po
 					Detail: "package version carries a snap transition marker; the vulnerable code lives in the snap",
 				})
 				out.Raise = append(out.Raise, "the snap's own version is inspected and mapped to the advisory")
+				return out, true
+			}
+			// Exact enumeration wins over a binary boundary. Ubuntu advisory
+			// records often list only the latest build in `binaries` while
+			// enumerating older affected builds in `versions`; the older exact
+			// build is confirmed affected, not "needs investigation".
+			if enumerated := exactEnumeratedAffected(pkg, aff); enumerated {
+				out.Applicability = model.ApplicabilityConfirmed
+				out.Confidence = model.ConfidenceHigh
+				out.PatchStatus = model.PatchVulnerable
+				out.Explanation = fmt.Sprintf(
+					"%s lists the installed build %s (%s) as affected.", adv.Source, pkg.Version, pkg.Name)
+				out.Evidence = append(out.Evidence, evidenceVersion(adv, pkg, aff.Ecosystem),
+					model.Evidence{Kind: "vendor_binary_enumerated", Source: adv.Source,
+						Detail: fmt.Sprintf("%s enumerates installed binary %s version %s as affected", adv.Source, pkg.Name, pkg.Version),
+						URL:    advURL(adv)})
+				out.Lower = append(out.Lower, "vendor publishes a fixed version newer than the installed build")
 				return out, true
 			}
 			cmp, err := version.Compare(pkg.Ecosystem, pkg.Version, bv)
@@ -598,6 +640,30 @@ func IdentifyBuildMarker(ecosystem, installed string) string {
 
 // IsSnapStub reports whether a version identifies a snap transition wrapper.
 func IsSnapStub(version string) bool { return isSnapStub(version) }
+
+// exactEnumeratedAffected reports whether the installed binary version appears
+// in an explicit affected-version list or binary row for this package (not just
+// as a boundary from a single binary entry).
+func exactEnumeratedAffected(pkg model.Package, aff intel.Affected) bool {
+	same := func(a, b string) bool {
+		if strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b)) {
+			return true
+		}
+		cmp, err := version.Compare(pkg.Ecosystem, a, b)
+		return err == nil && cmp == 0
+	}
+	for _, v := range aff.Versions {
+		if same(pkg.Version, v) {
+			return true
+		}
+	}
+	for _, b := range aff.Binaries {
+		if strings.EqualFold(b.Name, pkg.Name) && same(pkg.Version, b.Version) {
+			return true
+		}
+	}
+	return false
+}
 
 // findBinary matches an installed package name against OSV binary entries.
 // Distribution binary names are sometimes suffixed (libssl3t64), so an exact

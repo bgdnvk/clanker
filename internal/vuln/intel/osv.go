@@ -311,24 +311,40 @@ func parseOSVRecord(raw map[string]any, now time.Time) (Advisory, error) {
 
 // advisorySource derives the feed name from an advisory ID prefix.
 func advisorySource(id string) string {
+	up := strings.ToUpper(strings.TrimSpace(id))
 	switch {
-	case strings.HasPrefix(id, "UBUNTU-"):
+	case strings.HasPrefix(up, "UBUNTU-"):
 		return "Ubuntu"
-	case strings.HasPrefix(id, "DEBIAN-"):
+	case strings.HasPrefix(up, "DEBIAN-"):
 		return "Debian"
-	case strings.HasPrefix(id, "ALPINE-"):
+	case strings.HasPrefix(up, "ALPINE-"):
 		return "Alpine"
-	case strings.HasPrefix(id, "RLSA-"), strings.HasPrefix(id, "RHSA-"):
+	case strings.HasPrefix(up, "RHSA-"), strings.HasPrefix(up, "RHBA-"), strings.HasPrefix(up, "RHEA-"):
 		return "Red Hat"
-	case strings.HasPrefix(id, "CVE-"):
+	case strings.HasPrefix(up, "RLSA-"):
+		return "Rocky Linux"
+	case strings.HasPrefix(up, "ALSA-"), strings.HasPrefix(up, "ALMA-"):
+		return "AlmaLinux"
+	case strings.HasPrefix(up, "FEDORA-"):
+		return "Fedora"
+	case strings.HasPrefix(up, "OPENSUSE-"):
+		return "openSUSE"
+	case strings.HasPrefix(up, "SUSE-"):
+		return "SUSE"
+	case strings.HasPrefix(up, "ELSA-"):
+		return "Oracle Linux"
+	case strings.HasPrefix(up, "ALAS-"), strings.HasPrefix(up, "ALAS2-"):
+		return "Amazon Linux"
+	case strings.HasPrefix(up, "MGASA-"):
+		return "Mageia"
+	case strings.HasPrefix(up, "PHSA-"):
+		return "Photon OS"
+	case strings.HasPrefix(up, "CVE-"):
 		return "CVE"
-	case strings.HasPrefix(id, "GHSA-"):
+	case strings.HasPrefix(up, "GHSA-"):
 		return "GitHub"
-	case strings.HasPrefix(id, "PYSEC-"):
-		return "OSV"
-	case strings.HasPrefix(id, "GO-"):
-		return "OSV"
-	case strings.HasPrefix(id, "RUSTSEC-"):
+	case strings.HasPrefix(up, "PYSEC-"), strings.HasPrefix(up, "GO-"), strings.HasPrefix(up, "RUSTSEC-"),
+		strings.HasPrefix(up, "OSV-"), strings.HasPrefix(up, "NPM-"):
 		return "OSV"
 	default:
 		return "OSV"

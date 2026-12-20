@@ -88,6 +88,13 @@ See `CLANKER_ENGINEERING_ASSESSMENT.md` for the full evidence record, scorecard,
 
 ## P1 — High priority
 
+> **Implementation status (2026-12-20):** P0-1 through P0-4 and P1-1 through
+> P1-11 are implemented in the working tree with regression tests and passing
+> Go/Vitest suites (P1-11 retains the documented capacity limits: no 10,000
+> simultaneous held long-poll claim test and no PostgreSQL adapter). The notes
+> below remain the historical problem descriptions and acceptance criteria used
+> to verify the fixes.
+
 ### P1-1 — Make report ingestion and derived state repairable and idempotent
 
 - **Problem:** Report receipt commit and derived state (remediation reconciliation, Windows diagnostics update, trend snapshot) are separate operations. If the process crashes or a derivation fails after the receipt commits, an ACK-losing retry is treated as a duplicate and skips reconciliation/snapshot creation; errors from reconcile and trend recording are logged and discarded. The report exists while remediation/trends are missing or stale, and backfill runs only at startup.

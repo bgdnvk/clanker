@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "../components/AppShell";
 import Login, { humanizeTTL } from "../pages/Login";
+import { getToken } from "../lib/api";
 
 const TOKEN_KEY = "clanker-guard.token";
 
@@ -122,7 +123,8 @@ describe("sign-in page", () => {
     await userEvent.type(screen.getByLabelText("API token"), "  s3cret-token  ");
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
 
-    await waitFor(() => expect(localStorage.getItem(TOKEN_KEY)).toBe("s3cret-token"));
+    await waitFor(() => expect(getToken()).toBe("s3cret-token"));
+    expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
     expect(window.location.pathname).toBe("/");
     expect(fetchMock).not.toHaveBeenCalledWith("/api/auth/login", expect.anything());
   });

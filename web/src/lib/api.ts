@@ -27,6 +27,8 @@ export interface Meta {
     agent_push: boolean;
   };
   release: { published: boolean; base_url: string };
+  derivations?: { pending: number; failed: number; last_error?: string };
+  read_model?: { ready: boolean; pending: number; last_error?: string };
 }
 
 export interface Overview {
@@ -803,7 +805,8 @@ export interface Settings {
   tool_version: string;
   token_required: boolean;
   password_required?: boolean;
-  auth?: { required: boolean; session_ttl: string; auth_file: string };
+  webhook_secret_set?: boolean;
+  auth?: { required: boolean; session_ttl: string; session_idle_ttl?: string; auth_file: string };
   capabilities: Record<string, boolean>;
 }
 
@@ -820,7 +823,17 @@ export interface AuthSession {
   role?: "viewer" | "operator" | "admin" | "";
   expires_at?: string;
   session_ttl?: string;
+  session_idle_ttl?: string;
   methods: { password: boolean; token: boolean };
+}
+
+export interface AuthSessionInfo {
+  id: string;
+  username?: string;
+  issued_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
 }
 
 export interface AskResponse {
@@ -839,22 +852,29 @@ export class ApiError extends Error {
   }
 }
 
-const TOKEN_KEY = "clanker-guard.token";
+// The legacy browser token key is removed on load. Admin tokens are kept in
+// memory only for the current tab, never persisted in localStorage where any
+// XSS payload could read them. Password sign-in (HttpOnly cookie) is the
+// browser path; scripts and agents use X-Guard-Token directly.
+const LEGACY_TOKEN_KEY = "clanker-guard.token";
+try {
+  globalThis.localStorage?.removeItem(LEGACY_TOKEN_KEY);
+} catch {
+  /* storage unavailable */
+}
+let memoryToken = "";
 
 export function getToken(): string {
-  try {
-    return localStorage.getItem(TOKEN_KEY) ?? "";
-  } catch {
-    return "";
-  }
+  return memoryToken;
 }
 
 export function setToken(token: string): void {
+  memoryToken = token;
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
+    // Ensure a token left by an older build never lingers in browser storage.
+    globalThis.localStorage?.removeItem(LEGACY_TOKEN_KEY);
   } catch {
-    /* storage disabled: token stays in memory for this session only */
+    /* storage unavailable */
   }
 }
 
@@ -998,6 +1018,15 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () => request<{ authenticated: boolean }>("/api/auth/logout", { method: "POST" }),
+  sessions: () =>
+    request<{ sessions: AuthSessionInfo[]; session_ttl: string; session_idle_ttl: string }>("/api/auth/sessions"),
+  logoutAll: () =>
+    request<{ authenticated: boolean; revoked: number }>("/api/auth/logout-all", { method: "POST" }),
+  revokeUserSessions: (username: string) =>
+    request<{ username: string; revoked: number }>(
+      `/api/users/${encodeURIComponent(username)}/sessions/revoke`,
+      { method: "POST" },
+    ),
   overview: () => request<Overview>("/api/overview"),
   assets: () => request<{ items: Asset[]; total: number }>("/api/assets"),
   asset: (host: string) => request<AssetDetail>(`/api/assets/${encodeURIComponent(host)}`),
@@ -1077,9 +1106,16 @@ export const api = {
     }),
   testAI: () =>
     request<{ connected: boolean; detail: string; settings: AISettings }>("/api/settings/ai/test", { method: "POST" }),
-  aiModels: (provider: string, refresh = false) =>
+  // GET is cache-only and side-effect free. Refreshing the provider catalog is an
+  // explicit admin POST.
+  aiModels: (provider: string) =>
     request<{ provider: string; models: AIModel[]; total: number; stale: boolean; source: string; warning?: string; fetched_at?: string }>(
-      `/api/settings/ai/models?provider=${encodeURIComponent(provider)}${refresh ? "&refresh=1" : ""}`,
+      `/api/settings/ai/models?provider=${encodeURIComponent(provider)}`,
+    ),
+  refreshAIModels: (provider: string) =>
+    request<{ provider: string; models: AIModel[]; total: number; stale: boolean; source: string; warning?: string; fetched_at?: string }>(
+      "/api/settings/ai/models/refresh",
+      { method: "POST", body: JSON.stringify({ provider }) },
     ),
   automation: () =>
     request<{ config: AutomationConfig; modes: AutomationMode[]; store_dir: string; gitlab_project: number }>(
@@ -1329,6 +1365,7 @@ export const api = {
     offline_default?: boolean;
     release_base?: string;
     operations?: Record<string, string>;
+    clear_webhook_secret?: boolean;
   }) => request<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(body) }),
   feedback: (id: string, body: { verdict: Verdict; reason_code?: ReasonCode; reason_text?: string; analyst?: string }) =>
     request<FeedbackResponse>(`/api/vulnerabilities/${encodeURIComponent(id)}/feedback`, {

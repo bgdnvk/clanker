@@ -13,6 +13,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
+	"github.com/bgdnvk/clanker/internal/vuln/trends"
 )
 
 // Remediation orchestration (Milestone 1): ownership → routing → work items.
@@ -36,15 +37,28 @@ func (s *Server) currentPolicy(r *http.Request) remediate.Policy {
 	return remediate.PolicyFromSettings(vals)
 }
 
-// reconcileReport folds a finished assessment into remediation work. Called from the
-// report-ingest path and from local scan completion, so every route into the store is
-// covered exactly once.
+// reconcileReport folds a finished assessment into remediation work. Called
+// from tests and legacy in-memory paths; derivation errors are logged and the
+// durable outbox keeps the report pending for repair.
 func (s *Server) reconcileReport(rep model.Report) (reopened, remediated int) {
-	policy := remediate.PolicyFromSettings(s.mustSettings())
-	created, updated, reopened, err := s.remediate.Reconcile(rep, policy)
+	r, m, err := s.deriveReport(context.Background(), rep, trends.SourceScan)
 	if err != nil {
-		s.log.Warn("reconcile remediation work", "report", rep.ReportID, "err", err)
-		return 0, 0
+		s.log.Warn("derive report state", "report", rep.ReportID, "host", rep.Metadata.Host, "err", err)
+	}
+	return r, m
+}
+
+// deriveReport performs all derived-state updates for one report and returns
+// any error instead of swallowing it, so the report_derivations outbox can
+// retry idempotently and surface persistent failures. Every step is idempotent:
+// Reconcile keys work by stable finding id, absence moves skip pending items,
+// snapshot Record dedupes by (asset, scan_id), and read-model projection is
+// replace-by-host.
+func (s *Server) deriveReport(ctx context.Context, rep model.Report, snapshotSource string) (reopened, remediated int, err error) {
+	policy := remediate.PolicyFromSettings(s.mustSettings())
+	created, updated, reopened, rerr := s.remediate.Reconcile(rep, policy)
+	if rerr != nil {
+		return 0, 0, fmt.Errorf("reconcile remediation work: %w", rerr)
 	}
 	if created+updated+reopened > 0 {
 		s.log.Info("remediation reconciled", "report", rep.ReportID, "created", created,
@@ -59,34 +73,28 @@ func (s *Server) reconcileReport(rep model.Report) (reopened, remediated int) {
 	if !rep.Metadata.AllScopesComplete() {
 		s.log.Info("remediation absences limited to complete evidence scopes", "report", rep.ReportID)
 	}
-	assets := map[string]bool{rep.Metadata.Host: true}
-	for _, f := range rep.Findings {
-		if strings.TrimSpace(f.Asset) != "" {
-			assets[strings.TrimSpace(f.Asset)] = true
+	// Absence reconciliation is restricted to the report host. A report (or a
+	// finding inside it) must never move another asset's work items toward
+	// resolution; network reports cover several targets and explicitly skip
+	// absence reconciliation because a missing target in one scope is not proof
+	// that an unrelated host's finding was fixed.
+	mode := strings.ToLower(strings.TrimSpace(rep.Metadata.Mode))
+	host := strings.TrimSpace(rep.Metadata.Host)
+	if mode != "network" && host != "" {
+		moved, aerr := s.remediate.ReconcileAbsencesScoped(ctx, rep, []string{host}, policy)
+		if aerr != nil {
+			return reopened, 0, fmt.Errorf("reconcile remediation absences: %w", aerr)
 		}
-	}
-	list := make([]string, 0, len(assets))
-	for a := range assets {
-		if a != "" {
-			list = append(list, a)
+		if len(moved) > 0 {
+			s.log.Info("remediation moved to pending verification", "report", rep.ReportID, "items", len(moved))
 		}
+		remediated = len(moved)
 	}
-	if len(list) == 0 {
-		return reopened, 0
-	}
-	moved, err := s.remediate.ReconcileAbsencesScoped(context.Background(), rep, list, policy)
-	if err != nil {
-		s.log.Warn("reconcile remediation absences", "report", rep.ReportID, "err", err)
-		return reopened, 0
-	}
-	if len(moved) > 0 {
-		s.log.Info("remediation moved to pending verification", "report", rep.ReportID, "items", len(moved))
-	}
-	remediated = len(moved)
 	if rep.WindowsDiagnostics != nil {
-		if err := s.store.UpdateReportWindowsDiagnostics(context.Background(), rep.ReportID, reopened, remediated); err != nil {
-			s.log.Warn("update Windows diagnostics counts", "report", rep.ReportID, "err", err)
-		} else if reopened > 0 || remediated > 0 {
+		if werr := s.store.UpdateReportWindowsDiagnostics(ctx, rep.ReportID, reopened, remediated); werr != nil {
+			return reopened, remediated, fmt.Errorf("update Windows diagnostics counts: %w", werr)
+		}
+		if reopened > 0 || remediated > 0 {
 			rep.WindowsDiagnostics.Reopened = reopened
 			rep.WindowsDiagnostics.Remediated = remediated
 		}
@@ -100,14 +108,16 @@ func (s *Server) reconcileReport(rep model.Report) (reopened, remediated int) {
 	// Only after remediation reconciliation has succeeded does a complete report
 	// become an immutable historical trend snapshot. Incomplete/failed reports
 	// are skipped by FromReport.
-	s.recordVulnerabilitySnapshot(rep, reopened)
+	if terr := s.recordVulnerabilitySnapshot(ctx, rep, reopened, snapshotSource); terr != nil {
+		return reopened, remediated, fmt.Errorf("record vulnerability trend snapshot: %w", terr)
+	}
 	// Refresh the materialized read model before the upload/scan response is
 	// sent. If projection fails, the pending row remains and read handlers
 	// surface a read_model_lag error rather than serving stale zeros.
-	if err := s.ensureReadModel(context.Background()); err != nil {
-		s.log.Warn("refresh read model after report", "report", rep.ReportID, "err", err)
+	if merr := s.ensureReadModel(ctx); merr != nil {
+		return reopened, remediated, fmt.Errorf("refresh read model: %w", merr)
 	}
-	return reopened, remediated
+	return reopened, remediated, nil
 }
 
 // backfillRemediation reconciles the newest stored report per host once at startup.
@@ -225,16 +235,32 @@ func (s *Server) handleOwnershipBulk(w http.ResponseWriter, r *http.Request) {
 	updated := make([]string, 0, len(assets))
 	failed := map[string]string{}
 	for _, asset := range assets {
-		_, err := s.remediate.SetOwnership(r.Context(), remediate.Ownership{
-			Asset:       asset,
-			Team:        team,
-			Owner:       strings.TrimSpace(body.Owner),
-			Exposure:    strings.TrimSpace(body.Exposure),
-			Environment: strings.TrimSpace(body.Environment),
-			Criticality: strings.TrimSpace(body.Criticality),
-			Contact:     strings.TrimSpace(body.Contact),
-			Source:      "manual",
-		})
+		own, err := s.remediate.Ownership(asset)
+		if err != nil {
+			failed[asset] = err.Error()
+			continue
+		}
+		own.Asset = asset
+		own.Team = team
+		// Bulk assignment is a merge: optional fields only overwrite when
+		// supplied, preserving access/service/maintenance metadata.
+		if v := strings.TrimSpace(body.Owner); v != "" {
+			own.Owner = v
+		}
+		if v := strings.TrimSpace(body.Exposure); v != "" {
+			own.Exposure = v
+		}
+		if v := strings.TrimSpace(body.Environment); v != "" {
+			own.Environment = v
+		}
+		if v := strings.TrimSpace(body.Criticality); v != "" {
+			own.Criticality = v
+		}
+		if v := strings.TrimSpace(body.Contact); v != "" {
+			own.Contact = v
+		}
+		own.Source = "manual"
+		_, err = s.remediate.SetOwnership(r.Context(), own)
 		if err != nil {
 			failed[asset] = err.Error()
 			continue
@@ -262,18 +288,66 @@ func (s *Server) handleOwnershipGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleOwnershipPut records responsibility for an asset.
+//
+// The request is a merge patch: omitted fields keep their stored values, while
+// an explicitly supplied empty string clears that field. The dashboard sends
+// the full record, and older/partial clients cannot silently erase SSH,
+// runbook, service, mechanism or maintenance-window data.
 func (s *Server) handleOwnershipPut(w http.ResponseWriter, r *http.Request) {
-	var body remediate.Ownership
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+	var p struct {
+		Team              *string `json:"team"`
+		Owner             *string `json:"owner"`
+		Service           *string `json:"service"`
+		Environment       *string `json:"environment"`
+		Criticality       *string `json:"criticality"`
+		Exposure          *string `json:"exposure"`
+		Contact           *string `json:"contact"`
+		Mechanism         *string `json:"mechanism"`
+		MaintenanceWindow *string `json:"maintenance_window"`
+		SSHUser           *string `json:"ssh_user"`
+		SSHPort           *int    `json:"ssh_port"`
+		SSHHost           *string `json:"ssh_host"`
+		SSHJump           *string `json:"ssh_jump"`
+		RunbookURL        *string `json:"runbook_url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&p); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
 		return
 	}
-	body.Asset = r.PathValue("host")
-	if err := validateAccess(body); err != nil {
+	host := r.PathValue("host")
+	existing, err := s.remediate.Ownership(host)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "ownership_error", err.Error())
+		return
+	}
+	apply := func(dst *string, src *string) {
+		if src != nil {
+			*dst = *src
+		}
+	}
+	apply(&existing.Team, p.Team)
+	apply(&existing.Owner, p.Owner)
+	apply(&existing.Service, p.Service)
+	apply(&existing.Environment, p.Environment)
+	apply(&existing.Criticality, p.Criticality)
+	apply(&existing.Exposure, p.Exposure)
+	apply(&existing.Contact, p.Contact)
+	apply(&existing.Mechanism, p.Mechanism)
+	apply(&existing.MaintenanceWindow, p.MaintenanceWindow)
+	apply(&existing.SSHUser, p.SSHUser)
+	apply(&existing.SSHHost, p.SSHHost)
+	apply(&existing.SSHJump, p.SSHJump)
+	apply(&existing.RunbookURL, p.RunbookURL)
+	if p.SSHPort != nil {
+		existing.SSHPort = *p.SSHPort
+	}
+	existing.Asset = host
+	existing.Source = "manual"
+	if err := validateAccess(existing); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_access", err.Error())
 		return
 	}
-	own, err := s.remediate.SetOwnership(r.Context(), body)
+	own, err := s.remediate.SetOwnership(r.Context(), existing)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "ownership_error", err.Error())
 		return

@@ -622,7 +622,7 @@ func (s *Server) buildHostProjection(ctx context.Context, host string, runs []in
 			if suppressed[f.FindingID] {
 				continue
 			}
-			row := toVulnRow(hv.Host, doc.ReportID, f)
+			row := toVulnRow(hv.Host, doc.ReportID, doc.Metadata.Mode, f)
 			if seen[row.ID] {
 				continue
 			}

@@ -479,3 +479,90 @@ func TestUnsupportedEcosystemIsACoverageGap(t *testing.T) {
 		t.Fatal("fingerprinted services are correlated through NVD, not OSV")
 	}
 }
+
+func TestMatchUbuntuOlderExactEnumeratedBinaryIsConfirmed(t *testing.T) {
+	adv := ubuntuAdvisory()
+	// 3.0.13-0ubuntu3.4 is enumerated in aff.Versions while the binary row
+	// carries the newer 3.0.13-0ubuntu3.6 build. It must be confirmed affected,
+	// not downgraded to needs_investigation by the binary boundary.
+	out, ok := Match(ubuntuPkg("libssl3t64", "3.0.13-0ubuntu3.4"), adv)
+	if !ok {
+		t.Fatal("expected match")
+	}
+	if out.Applicability != model.ApplicabilityConfirmed || out.Confidence != model.ConfidenceHigh {
+		t.Fatalf("exact enumerated older binary must be confirmed: %+v", out)
+	}
+	if out.Explanation == "" || len(out.Evidence) == 0 {
+		t.Fatalf("missing evidence/explanation: %+v", out)
+	}
+}
+
+func TestUbuntuProEntriesAreCountedAsCoverageGap(t *testing.T) {
+	ctx := context.Background()
+	store, err := intel.OpenStore(t.TempDir() + "/intel.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	adv := ubuntuAdvisory()
+	adv.Affected = append(adv.Affected, intel.Affected{
+		Ecosystem: "Ubuntu:Pro:24.04:LTS",
+		Name:      "openssl",
+		Versions:  []string{"3.0.13-0ubuntu3.4"},
+		Binaries:  []intel.Binary{{Name: "openssl", Version: "3.0.13-0ubuntu3.4"}},
+	})
+	if err := store.SaveAdvisories(ctx, []intel.Advisory{adv}); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: store, Online: false, Vendor: "Ubuntu", Host: "u01"}
+	res, err := e.Assess(ctx, model.Inventory{
+		Asset:    model.Asset{Hostname: "u01", OS: "Ubuntu 24.04"},
+		Packages: []model.Package{ubuntuPkg("openssl", "3.0.13-0ubuntu3.6")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stats.ProSkippedAdvisories != 1 {
+		t.Fatalf("ProSkippedAdvisories = %d, want 1", res.Stats.ProSkippedAdvisories)
+	}
+	if len(res.Findings) != 1 {
+		t.Fatalf("normal Ubuntu entry should still produce its finding: %+v", res.Findings)
+	}
+}
+
+func TestDistroSourceLabelsPreserveVendorVerdict(t *testing.T) {
+	cases := []struct {
+		source    string
+		ecosystem string
+		version   string
+	}{
+		{"Rocky Linux", "Rocky Linux:9", "1.0-1.el9"},
+		{"AlmaLinux", "AlmaLinux:9", "1.0-1.el9"},
+		{"Fedora", "Fedora:40", "1.0-1.fc40"},
+		{"SUSE", "SUSE:15.5", "1.0-150500.1.1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.source, func(t *testing.T) {
+			adv := intel.Advisory{
+				ID: "TEST-ADV-1", Source: tc.source,
+				Affected: []intel.Affected{{
+					Ecosystem: tc.ecosystem, Name: "openssl",
+					Ranges: []intel.Range{{Type: "ECOSYSTEM", Events: []intel.Event{
+						{Introduced: "0"}, {Fixed: "2.0-1"},
+					}}},
+				}},
+			}
+			pkg := model.Package{Name: "openssl", Version: tc.version, Ecosystem: tc.ecosystem, Source: model.OriginDpkg, Vendor: tc.source}
+			out, ok := Classify(pkg, adv, DefaultPolicy())
+			if !ok {
+				t.Fatal("expected match")
+			}
+			if !out.DistroAdvisory {
+				t.Fatalf("source %q must be treated as a distribution advisory", tc.source)
+			}
+			if out.Applicability != model.ApplicabilityConfirmed {
+				t.Fatalf("distro advisory must preserve confirmed verdict, got %s (%s)", out.Applicability, out.Explanation)
+			}
+		})
+	}
+}

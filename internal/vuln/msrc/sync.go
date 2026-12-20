@@ -451,7 +451,11 @@ func fetchDocument(ctx context.Context, opts SyncOptions, e indexEntry) (Documen
 	return doc, nil
 }
 
-// storeDocument upserts one parsed document. Returns how many CVEs and fixes it wrote.
+// storeDocument upserts one parsed document and reconciles fix rows.
+//
+// A refreshed document replaces its own fix rows, and a newer document becomes
+// authoritative for a CVE/product pair: older lower FixedBuild rows are removed
+// or skipped so they cannot survive and mask a vulnerable host.
 func storeDocument(db *sql.DB, doc Document) (int, int, error) {
 	tx, err := db.Begin()
 	if err != nil {
@@ -459,6 +463,11 @@ func storeDocument(db *sql.DB, doc Document) (int, int, error) {
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC().Format(time.RFC3339)
+	// Refreshing a published document must not leave rows that disappeared
+	// from the new revision (for example, a replaced KB/fixed build).
+	if _, err := tx.Exec(`DELETE FROM msrc_fixes WHERE document = ?`, doc.ID); err != nil {
+		return 0, 0, err
+	}
 	for id, p := range doc.Products {
 		if _, err := tx.Exec(`INSERT INTO msrc_products (product_id, name, family) VALUES (?,?,?)
 			ON CONFLICT(product_id) DO UPDATE SET name=excluded.name, family=excluded.family`,
@@ -467,6 +476,7 @@ func storeDocument(db *sql.DB, doc Document) (int, int, error) {
 		}
 	}
 	cves, fixes := 0, 0
+	docOrder := DocumentOrder(doc.ID)
 	for _, c := range doc.CVEs {
 		if _, err := tx.Exec(`INSERT INTO msrc_cves (cve, title, severity, cvss, document, updated)
 			VALUES (?,?,?,?,?,?)
@@ -479,6 +489,19 @@ func storeDocument(db *sql.DB, doc Document) (int, int, error) {
 		}
 		cves++
 		for _, f := range c.Fixes {
+			newer, err := hasNewerFixDocument(tx, c.ID, f.ProductID, docOrder, doc.ID)
+			if err != nil {
+				return 0, 0, err
+			}
+			if newer {
+				// A later advisory document already carries the authoritative
+				// fix for this CVE/product; never resurrect an older row.
+				continue
+			}
+			if _, err := tx.Exec(`DELETE FROM msrc_fixes WHERE cve = ? AND product_id = ? AND document <> ?`,
+				c.ID, f.ProductID, doc.ID); err != nil {
+				return 0, 0, err
+			}
 			if _, err := tx.Exec(`INSERT INTO msrc_fixes (cve, kb, product_id, fixed_build, restart_required, supersedes, url, document)
 				VALUES (?,?,?,?,?,?,?,?)
 				ON CONFLICT(cve, kb, product_id) DO UPDATE SET
@@ -492,6 +515,41 @@ func storeDocument(db *sql.DB, doc Document) (int, int, error) {
 		}
 	}
 	return cves, fixes, tx.Commit()
+}
+
+// hasNewerFixDocument reports whether a later advisory document already has a
+// fix row for this CVE/product pair. Same-order id spellings are treated as
+// the same release, not as newer.
+func hasNewerFixDocument(tx *sql.Tx, cve, productID string, order int, currentDoc string) (bool, error) {
+	rows, err := tx.Query(`SELECT DISTINCT document FROM msrc_fixes WHERE cve = ? AND product_id = ?`,
+		cve, productID)
+	if err != nil {
+		return false, err
+	}
+	var docs []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if strings.TrimSpace(d) != "" && !strings.EqualFold(strings.TrimSpace(d), strings.TrimSpace(currentDoc)) {
+			docs = append(docs, d)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	if err := rows.Close(); err != nil {
+		return false, err
+	}
+	for _, d := range docs {
+		if DocumentOrder(d) > order {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func recordSync(db *sql.DB, state SyncState) {

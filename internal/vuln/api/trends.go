@@ -230,25 +230,28 @@ func summarizeTrend(points []trendPoint) *trendSummary {
 // recordVulnerabilitySnapshot stores a trend point after a complete report has
 // been reconciled into remediation state. Errors are logged, never allowed to
 // fail the assessment that already succeeded.
-func (s *Server) recordVulnerabilitySnapshot(rep model.Report, reopened int) {
+func (s *Server) recordVulnerabilitySnapshot(ctx context.Context, rep model.Report, reopened int, source string) error {
 	if s.trends == nil {
-		return
+		return nil
+	}
+	if source == "" {
+		source = trends.SourceScan
 	}
 	in, ok := trends.FromReport(rep, trends.BuildOptions{
-		CompletedAt: s.opts.Now(), Reopened: &reopened, Source: trends.SourceScan,
+		CompletedAt: s.opts.Now(), Reopened: &reopened, Source: source,
 	})
 	if !ok {
-		return
+		return nil
 	}
-	created, err := s.trends.Record(context.Background(), in)
+	created, err := s.trends.Record(ctx, in)
 	if err != nil {
-		s.log.Warn("record vulnerability trend snapshot", "report", rep.ReportID, "host", rep.Metadata.Host, "err", err)
-		return
+		return err
 	}
 	if created {
 		s.log.Debug("vulnerability trend snapshot recorded", "report", rep.ReportID, "host", rep.Metadata.Host,
 			"total", in.Total)
 	}
+	return nil
 }
 
 // backfillVulnerabilityTrends builds snapshots from complete historical reports

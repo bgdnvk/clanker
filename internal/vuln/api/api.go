@@ -32,6 +32,10 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
 )
 
+// DefaultRetentionDays bounds raw historical assessment storage by default.
+// Trend snapshots and remediation work items are separate and survive pruning.
+const DefaultRetentionDays = 365
+
 // Options configures the HTTP server.
 type Options struct {
 	// CachePath is the SQLite intelligence/history database.
@@ -47,8 +51,10 @@ type Options struct {
 	AuthPath string
 	// Auth overrides AuthPath (tests). When nil, AuthPath is loaded.
 	Auth *auth.Store
-	// SessionTTL is how long a sign-in lasts. Defaults to auth.DefaultSessionTTL.
+	// SessionTTL is the absolute lifetime of a sign-in. Defaults to auth.DefaultSessionTTL.
 	SessionTTL time.Duration
+	// SessionIdleTTL ends a session after inactivity. Defaults to auth.DefaultSessionIdleTTL.
+	SessionIdleTTL time.Duration
 	// TrustedProxies lists the addresses of reverse proxies (IPs or CIDRs) whose
 	// X-Forwarded-For header is trusted. Empty means "no proxy": the header is
 	// ignored and rate limits key on the real peer address.
@@ -71,10 +77,13 @@ type Options struct {
 	GitHubPath string
 	// Getenv overrides os.Getenv for integration credentials (tests).
 	Getenv func(string) string
-	// RetentionDays prunes stored assessments older than this. Zero keeps everything.
+	// RetentionDays prunes stored assessments older than this. Zero uses
+	// DefaultRetentionDays (365); a negative value keeps everything.
 	RetentionDays int
 	// BackupDir is where POST /api/maintenance/backup writes a snapshot. Empty disables it.
 	BackupDir string
+	// MaxConcurrentScans bounds how many assessments execute at once. Zero uses 4.
+	MaxConcurrentScans int
 	// DisableBackgroundJobs stops the maintenance ticker (tests and one-shot CLIs).
 	DisableBackgroundJobs bool
 	// Logger receives request and job logs.
@@ -91,6 +100,7 @@ type Server struct {
 	store   *intel.Store
 	improve *improve.Engine
 	jobs    *jobManager
+	scanSem chan struct{}
 	mux     *http.ServeMux
 	// syncMu serialises scheduled and manual intelligence syncs so two runs
 	// never double-spend the NVD rate limit.
@@ -107,7 +117,8 @@ type Server struct {
 	// snapshot caches the filtered intelligence snapshot agents pull.
 	snapshot snapshotCache
 	// readModelMu serializes projection/allocation of pending read-model hosts.
-	readModelMu sync.Mutex
+	readModelMu  sync.Mutex
+	derivationMu sync.Mutex
 	// syncViewCached memoizes the intelligence status view between polls.
 	syncViewCached *intelSyncView
 	syncViewAt     time.Time
@@ -155,8 +166,19 @@ func New(opts Options) (*Server, error) {
 	if opts.RunScan == nil {
 		opts.RunScan = scan.Run
 	}
+	if opts.MaxConcurrentScans <= 0 {
+		opts.MaxConcurrentScans = 4
+	}
+	if opts.RetentionDays == 0 {
+		opts.RetentionDays = DefaultRetentionDays
+	} else if opts.RetentionDays < 0 {
+		opts.RetentionDays = 0
+	}
 	if opts.SessionTTL <= 0 {
 		opts.SessionTTL = auth.DefaultSessionTTL
+	}
+	if opts.SessionIdleTTL <= 0 {
+		opts.SessionIdleTTL = auth.DefaultSessionIdleTTL
 	}
 	trustedProxies, err := parseTrustedProxies(opts.TrustedProxies)
 	if err != nil {
@@ -196,6 +218,7 @@ func New(opts Options) (*Server, error) {
 		store:          store,
 		improve:        improveEngine,
 		jobs:           newJobManager(),
+		scanSem:        make(chan struct{}, opts.MaxConcurrentScans),
 		mux:            http.NewServeMux(),
 		log:            opts.Logger,
 		started:        opts.Now(),
@@ -251,14 +274,14 @@ func New(opts Options) (*Server, error) {
 		store.Close()
 		return nil, fmt.Errorf("initialise read model: %w", err)
 	}
-	// Existing deployments already hold assessments: route them into remediation work
-	// once, so the queue is not empty until the next scan. Idempotent by item id.
-	s.backfillRemediation()
-	// Existing complete reports become immutable historical trend snapshots.
-	s.backfillVulnerabilityTrends()
 	// Reports ingested before the collector stopped reading distro-managed Python paths left
 	// findings against a package pip does not own; close those work items honestly.
 	s.sweepDistroPythonDuplicates(context.Background())
+	// Derivation outbox: enqueue existing reports without a completed derivation
+	// and repair pending/failed rows at startup, then periodically. This replaces
+	// the old startup-only remediation/trend backfills; both are idempotent and
+	// now share one durable retry path.
+	s.startDerivations()
 	// Expired exceptions, retention and the notification digest: the jobs that must not
 	// depend on somebody remembering to click something.
 	s.startMaintenance()
@@ -320,6 +343,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/auth/session", s.handleAuthSession)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
+	s.mux.HandleFunc("GET /api/auth/sessions", s.handleAuthSessions)
+	s.mux.HandleFunc("POST /api/auth/logout-all", s.handleAuthLogoutAll)
 	s.mux.HandleFunc("GET /api/meta", s.handleMeta)
 
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
@@ -382,6 +407,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/intel/sync/{source}", s.handleIntelSyncStart)
 	s.mux.HandleFunc("POST /api/intel/sync/{source}/cancel", s.handleIntelSyncCancel)
 	s.mux.HandleFunc("GET /api/settings/ai/models", s.handleAIModels)
+	s.mux.HandleFunc("POST /api/settings/ai/models/refresh", s.handleAIModelsRefresh)
 	s.mux.HandleFunc("GET /api/settings/automation", s.handleAutomationGet)
 	s.mux.HandleFunc("PUT /api/settings/automation", s.handleAutomationPut)
 	s.mux.HandleFunc("POST /api/settings/automation/preview", s.handleAutomationPreview)
@@ -433,6 +459,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/users", s.handleUserCreate)
 	s.mux.HandleFunc("PATCH /api/users/{username}", s.handleUserUpdate)
 	s.mux.HandleFunc("DELETE /api/users/{username}", s.handleUserDelete)
+	s.mux.HandleFunc("POST /api/users/{username}/sessions/revoke", s.handleUserSessionsRevoke)
 	s.mux.HandleFunc("GET /api/audit", s.handleAudit)
 	s.mux.HandleFunc("POST /api/maintenance/run", s.handleMaintenanceRun)
 	s.mux.HandleFunc("POST /api/maintenance/backup", s.handleBackup)
@@ -560,10 +587,17 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	pending, failed, _, _ := s.store.DerivationSummary(r.Context())
+	status := "ok"
+	if failed > 0 {
+		status = "degraded"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"uptime":  s.opts.Now().Sub(s.started).String(),
-		"version": s.opts.ToolVersion,
+		"status":              status,
+		"uptime":              s.opts.Now().Sub(s.started).String(),
+		"version":             s.opts.ToolVersion,
+		"derivations":         s.derivationStatusNow(r.Context()),
+		"derivations_pending": pending,
 	})
 }
 
@@ -600,6 +634,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"web_dir":      s.opts.WebDir,
 		"capabilities": s.capabilities(),
 		"read_model":   s.readModelStatusNow(r.Context()),
+		"derivations":  s.derivationStatusNow(r.Context()),
 		"release": map[string]any{
 			"published": s.opts.ReleaseBase != "",
 			"base_url":  s.opts.ReleaseBase,

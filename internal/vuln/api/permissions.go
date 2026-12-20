@@ -23,9 +23,21 @@ func requiredPermission(r *http.Request) auth.Permission {
 	switch {
 	case strings.HasPrefix(path, "/api/users"), strings.HasPrefix(path, "/api/access"):
 		return auth.PermAdmin
-	case path == "/api/settings" || strings.HasPrefix(path, "/api/integrations/"):
+	case path == "/api/settings" || strings.HasPrefix(path, "/api/settings/"),
+		strings.HasPrefix(path, "/api/integrations/"):
+		// Configuration — AI provider credentials/settings, automation policy,
+		// NVD key, ticketing/integration credentials — is administrator-only.
+		// The exact path and every child route are covered so new settings
+		// endpoints inherit admin instead of falling through to operator.
+		return auth.PermAdmin
+	case path == "/api/remediation/policy":
+		// SLA and routing policy changes affect the whole fleet.
 		return auth.PermAdmin
 	case strings.HasPrefix(path, "/api/maintenance/"):
+		return auth.PermAdmin
+	case path == "/api/feeds/update":
+		// Updating the intelligence feeds mutates the assessment substrate,
+		// just like /api/intel/sync.
 		return auth.PermAdmin
 	case strings.HasPrefix(path, "/api/intel/sync"):
 		// Starting or cancelling intelligence synchronization changes the
@@ -34,6 +46,13 @@ func requiredPermission(r *http.Request) auth.Permission {
 	case path == "/api/agents/enroll-token" || strings.HasPrefix(path, "/api/agents/enroll-token/"):
 		// Minting an enrollment token creates a credential for a new machine.
 		return auth.PermAdmin
+	case path == "/api/auth/logout-all":
+		// Ending one's own sessions is allowed to every authenticated role.
+		return auth.PermRead
+	case path == "/api/ask":
+		// Ask Guard runs an analysis query and may consult configured AI;
+		// operators can ask, viewers cannot trigger outbound model calls.
+		return auth.PermWrite
 	}
 	return auth.PermWrite
 }

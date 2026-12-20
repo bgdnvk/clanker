@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -107,6 +106,33 @@ func (m *Manager) Models(ctx context.Context, providerID string, refresh bool) (
 		Source: "live", Stale: false}, nil
 }
 
+// CachedModels returns the cached model list for a provider without any
+// network call or state change. GET requests use this; refreshing is an
+// explicit admin-only POST.
+func (m *Manager) CachedModels(providerID string) (DiscoveryResult, error) {
+	p, ok := Lookup(providerID)
+	if !ok {
+		return DiscoveryResult{}, fmt.Errorf("unknown provider %q", providerID)
+	}
+	if !p.Ready() {
+		return DiscoveryResult{}, fmt.Errorf("%s is not supported by this build", p.Label)
+	}
+	cached, haveCache, err := m.store.LoadCatalog(p.ID)
+	if err != nil {
+		return DiscoveryResult{}, err
+	}
+	if !haveCache {
+		return DiscoveryResult{
+			Provider: p.ID, Models: []Model{}, Source: "cache", Stale: true,
+			Warning: "No model list is cached yet; refresh the list explicitly.",
+		}, nil
+	}
+	return DiscoveryResult{
+		Provider: p.ID, Models: cached.Models, FetchedAt: cached.FetchedAt,
+		Source: "cache", Stale: cached.Stale, Warning: cached.Error,
+	}, nil
+}
+
 // Visible applies the operator's preview preference and hides retired models. The API
 // layer calls it so the dropdown only ever receives models it is allowed to show.
 func Visible(models []Model, allowPreview bool) []Model {
@@ -142,9 +168,20 @@ func Find(models []Model, id string) (Model, bool) {
 
 // discover performs the provider call and normalizes the answer.
 func (m *Manager) discover(ctx context.Context, p Provider, secret string, s Settings) ([]Model, error) {
-	base := strings.TrimSpace(s.Endpoint)
+	// Endpoint overrides are scoped to the provider that owns them. A URL
+	// saved for Ollama/Azure must never receive another provider's credential.
+	base := endpointForProvider(s, p.ID)
 	if base == "" {
 		base = p.BaseURL
+	}
+	if strings.TrimSpace(base) == "" {
+		if p.NeedsEndpoint {
+			return nil, fmt.Errorf("%s needs an endpoint URL configured for this provider", p.Label)
+		}
+		return nil, fmt.Errorf("%s has no base URL configured", p.Label)
+	}
+	if err := validateEndpointConfig(base, p.ID); err != nil {
+		return nil, err
 	}
 
 	// Azure has no /models endpoint; the deployments API needs a different credential
@@ -169,8 +206,11 @@ func (m *Manager) discover(ctx context.Context, p Provider, secret string, s Set
 		return nil, err
 	}
 	applyAuth(req, p, secret)
-
-	res, err := m.http.Do(req)
+	client, err := preparePinnedHTTPClient(ctx, m.http, modelsURL, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("could not reach %s: %w", p.Label, err)
 	}
@@ -214,9 +254,10 @@ func applyAuth(req *http.Request, p Provider, secret string) {
 		}
 		req.Header.Set(name, secret)
 	case AuthQuery:
-		q := req.URL.Query()
-		q.Set("key", secret)
-		req.URL.RawQuery = q.Encode()
+		// Google's Generative Language API accepts the key in a header.
+		// Keeping it out of the URL prevents it from landing in proxy/access
+		// logs and redirect/error strings.
+		req.Header.Set("x-goog-api-key", secret)
 	case AuthAzure:
 		req.Header.Set("api-key", secret)
 	case AuthNone:
@@ -521,16 +562,14 @@ func (s *Store) QuerySecret(provider string) (string, bool, error) {
 	return "", false, nil
 }
 
-// BaseURLFor resolves the effective endpoint for a provider.
+// BaseURLFor resolves the effective endpoint for the selected provider.
 func BaseURLFor(cfg Settings) string {
 	p, ok := Lookup(cfg.Provider)
 	if !ok {
 		return ""
 	}
-	if strings.TrimSpace(cfg.Endpoint) != "" {
-		return strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+	if ep := endpointForProvider(cfg, p.ID); ep != "" {
+		return ep
 	}
 	return p.BaseURL
 }
-
-var _ = url.Values{} // keep net/url imported for future query building

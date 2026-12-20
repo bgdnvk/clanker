@@ -4,8 +4,8 @@ const BASE = `http://127.0.0.1:${process.env.E2E_PORT ?? 8789}`;
 const TOKEN = process.env.CLANKER_GUARD_TOKEN ?? "e2e-token";
 
 test.describe("authentication", () => {
-  // No stored token: exercise the gate exactly as a first-time visitor would.
-  test.use({ storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [] }] } });
+  // No token header or stored token: exercise the gate exactly as a first-time visitor would.
+  test.use({ extraHTTPHeaders: {}, storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [] }] } });
 
   test("the token dialog appears and rejects a wrong token", async ({ page }) => {
     await page.goto("/");
@@ -17,7 +17,7 @@ test.describe("authentication", () => {
     await dialog.getByRole("button", { name: /Unlock/i }).click();
 
     // A rejected token is reported and cleared so retries cannot loop silently.
-    await expect(dialog.getByText(/stored token was rejected/i)).toBeVisible();
+    await expect(dialog.getByText(/token was rejected/i)).toBeVisible();
     expect(await page.evaluate(() => localStorage.getItem("clanker-guard.token"))).toBeNull();
   });
 
@@ -44,10 +44,15 @@ test.describe("authentication", () => {
     await expect(page.getByRole("heading", { level: 1, name: /^Overview$/i })).toBeVisible();
     const html = await page.content();
     expect(html.includes(TOKEN)).toBe(false);
-    await page.goto("/settings?tab=access");
+    expect(await page.evaluate(() => localStorage.getItem("clanker-guard.token"))).toBeNull();
+    // In-memory token works for client-side navigation without being persisted;
+    // a full reload would intentionally ask again on a token-only server.
+    await page.getByRole("link", { name: /^Administration$/i }).click();
+    await page.getByRole("tab", { name: "Access" }).click();
     const value = await page.getByPlaceholder("CLANKER_GUARD_TOKEN value").inputValue();
     expect(value).toBe(TOKEN); // password field, never rendered as text
     const type = await page.getByPlaceholder("CLANKER_GUARD_TOKEN value").getAttribute("type");
     expect(type).toBe("password");
+    expect(await page.evaluate(() => localStorage.getItem("clanker-guard.token"))).toBeNull();
   });
 });

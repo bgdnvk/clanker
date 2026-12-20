@@ -72,3 +72,37 @@ func TestConcurrentQueueCreatesOneTask(t *testing.T) {
 		t.Fatalf("got %d tasks: %v", len(rows), err)
 	}
 }
+
+// A queued task must remain claimable while a stale running row waits for its
+// lease or requeue; ordering running before queued wedged the endpoint.
+func TestQueuedTaskIsClaimedWhileStaleRunningAwaitsLease(t *testing.T) {
+	st, now := newStore(t)
+	ctx := t.Context()
+	a, _, err := st.Enroll(ctx, "host-a", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldQueued, _, err := st.QueueScan(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := st.ClaimTask(ctx, a.ID)
+	if err != nil || claimed == nil || claimed.ID != oldQueued.ID {
+		t.Fatalf("claim old queue: %+v %v", claimed, err)
+	}
+	// Simulate a stale running row plus newly queued work (e.g. recovery/race).
+	if _, err := st.db.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, lease_expires_at = ? WHERE id = ?`,
+		TaskRunning, now.Add(TaskLease).Format(time.RFC3339), claimed.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Insert a queued task directly because QueueScan intentionally de-dupes while running.
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO agent_tasks
+		(id, agent_id, kind, status, requested_at) VALUES (?,?,?,?,?)`,
+		"TASK-NEW-QUEUED", a.ID, TaskScan, TaskQueued, now.Add(time.Second).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	next, err := st.ClaimTask(ctx, a.ID)
+	if err != nil || next == nil || next.ID != "TASK-NEW-QUEUED" {
+		t.Fatalf("queued task was hidden behind stale running row: %+v %v", next, err)
+	}
+}

@@ -311,3 +311,26 @@ func TestValidEcosystem(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvisorySourceLabelsDistroPrefixes(t *testing.T) {
+	cases := map[string]string{
+		"UBUNTU-CVE-2024-1":   "Ubuntu",
+		"DEBIAN-CVE-2024-1":   "Debian",
+		"ALPINE-CVE-2024-1":   "Alpine",
+		"RLSA-2024:1234":      "Rocky Linux",
+		"ALSA-2024:1234":      "AlmaLinux",
+		"FEDORA-2024-abcdef":  "Fedora",
+		"SUSE-SU-2024:1234":   "SUSE",
+		"openSUSE-SU-2024:12": "openSUSE",
+		"RHSA-2024:1234":      "Red Hat",
+		"ELSA-2024-1234":      "Oracle Linux",
+		"ALAS2-2024-1234":     "Amazon Linux",
+		"MGASA-2024-1234":     "Mageia",
+		"PHSA-2024-1234":      "Photon OS",
+	}
+	for id, want := range cases {
+		if got := advisorySource(id); got != want {
+			t.Errorf("advisorySource(%q) = %q, want %q", id, got, want)
+		}
+	}
+}

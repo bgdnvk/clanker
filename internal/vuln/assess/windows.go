@@ -139,6 +139,26 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 		res.Limitations = append(res.Limitations, msg)
 		addBuildReason(msg)
 	}
+	// A missing release label must not turn into "match every branch and take
+	// the lowest fixed build" — that lets a 24H2 host look patched by a 23H2
+	// fix. Derive the branch from the installed build when possible; if that
+	// is impossible, refuse to issue build-level patched verdicts.
+	ambiguousRelease := false
+	if msrc.IsClientWindowsProduct(product) && strings.TrimSpace(release) == "" {
+		if buildErr == nil {
+			if derived := msrc.ReleaseFromBuild(build.Build); derived != "" {
+				release = derived
+				diag.DisplayVersion = release
+			}
+		}
+		if strings.TrimSpace(release) == "" {
+			ambiguousRelease = true
+			msg := "the Windows release is unknown and the build number does not identify a branch; Microsoft fixes cannot be scoped, so no build-level patched verdicts were issued"
+			res.Limitations = append(res.Limitations, msg)
+			diag.Warnings = append(diag.Warnings, msg)
+			addBuildReason(msg)
+		}
+	}
 
 	// ---------------------------------------------------------------- advisory data
 	msrcCount := 0
@@ -244,7 +264,7 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 		}
 	}
 
-	if buildErr == nil && w.DB != nil && msrcCount > 0 {
+	if buildErr == nil && w.DB != nil && msrcCount > 0 && !ambiguousRelease {
 		fixes, err := msrc.FixesForProduct(ctx, w.DB, match)
 		if err != nil {
 			return res, fmt.Errorf("read Microsoft fixes: %w", err)
@@ -268,12 +288,33 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 		for _, cve := range cveIDs {
 			fixesForCVE := groups[cve]
 			valid := make([]msrc.CVEForKB, 0, len(fixesForCVE))
+			branchMismatch := 0
+			var mismatchDetail string
 			for _, f := range fixesForCVE {
-				if _, err := model.ParseWindowsBuild(f.FixedBuild); err == nil {
-					valid = append(valid, f)
+				fb, err := model.ParseWindowsBuild(f.FixedBuild)
+				if err != nil {
+					continue
 				}
+				// Never compare builds across product branches. A fixed build
+				// from 23H2 (22631.x) must not satisfy a 24H2 (26100.x) host.
+				if fb.Major != build.Major || fb.Minor != build.Minor || fb.Build != build.Build {
+					branchMismatch++
+					if mismatchDetail == "" {
+						mismatchDetail = fmt.Sprintf("installed build %s, advisory fix %s", build.String(), fb.String())
+					}
+					continue
+				}
+				valid = append(valid, f)
 			}
 			if len(valid) == 0 {
+				if branchMismatch > 0 {
+					addExclusion(model.WindowsCVEExclusion{
+						CVE: cve, Status: "not_applicable", Method: "windows_build",
+						Reason: "advisory fixes target another Windows build branch (" + mismatchDetail + ")",
+						KB:     firstFixKB(fixesForCVE), Document: firstFixDocument(fixesForCVE),
+					})
+					continue
+				}
 				// The fix exists but carries no usable build threshold. Do not translate
 				// an incomplete advisory into a vulnerability or a silent pass.
 				diag.UncertainAssessments++

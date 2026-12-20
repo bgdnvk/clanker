@@ -254,7 +254,7 @@ export default function Login() {
                 htmlFor="login-token"
                 hint={
                   <>
-                    Stored in this browser only. Replace it with a password sign-in:{" "}
+                    Used for this tab only (never stored in the browser). Replace it with a password sign-in:{" "}
                     <span className="mono">clanker vuln auth set-password</span>
                   </>
                 }

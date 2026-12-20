@@ -252,17 +252,21 @@ func rpmVerCmp(a, b string) int {
 				ib++
 				continue
 			}
-			// "^" sorts newer than nothing but older than anything else
+			if acaret {
+				// "^" sorts newer than the bare version (nothing after it)
+				// but older than any following segment: 1.0^git1 > 1.0,
+				// yet 1.0^git1 < 1.0.1.
+				if ib >= len(b) {
+					return 1
+				}
+				return -1
+			}
+			// b has the caret: a is newer when a still has a segment,
+			// otherwise a is the bare version and sorts older.
 			if ia >= len(a) {
 				return -1
 			}
-			if ib >= len(b) {
-				return 1
-			}
-			if acaret {
-				return 1
-			}
-			return -1
+			return 1
 		}
 
 		if ia >= len(a) || ib >= len(b) {

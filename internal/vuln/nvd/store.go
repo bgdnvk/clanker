@@ -444,6 +444,32 @@ func (s *Store) CVEsForProduct(ctx context.Context, vendor, product string) ([]s
 	return out, rows.Err()
 }
 
+// BoundedCVEsForProduct returns CVEs whose configurations mention vendor+product
+// with a version-scoped or range-scoped criterion. It is used for compatibility
+// aliases (microsoft:edge -> edge_chromium) where an unbounded legacy wildcard
+// must never be pulled into the modern product's candidate set.
+func (s *Store) BoundedCVEsForProduct(ctx context.Context, vendor, product string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT cve_id FROM nvd_cpe_matches
+		WHERE vendor = ? AND product = ? AND (
+			(version <> '' AND version <> '*' AND version <> '-') OR
+			COALESCE(start_incl,'') <> '' OR COALESCE(start_excl,'') <> '' OR
+			COALESCE(end_incl,'') <> '' OR COALESCE(end_excl,'') <> ''
+		)`, strings.ToLower(vendor), strings.ToLower(product))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // DictionaryFor returns non-deprecated dictionary entries for vendor+product,
 // plus any deprecated ones (with their replacement), so callers can resolve
 // deprecations explicitly.

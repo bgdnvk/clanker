@@ -89,11 +89,8 @@ func cmdWatch(args []string) int {
 		// A revoked credential is terminal for uploads as well as claims.
 		var task *agent.Task
 		err := flushPending(*configPath)
-		if err == nil && recoverInterrupted {
-			if requeueErr := client.RequeueInterrupted(ctx); requeueErr != nil {
-				fmt.Fprintf(os.Stderr, "warning: could not requeue interrupted work: %v\n", requeueErr)
-			}
-			recoverInterrupted = false
+		if err == nil {
+			tryRequeueInterrupted(ctx, client, &recoverInterrupted)
 		}
 		if err == nil {
 			task, err = client.ClaimTaskWait(ctx, *hold)
@@ -159,6 +156,21 @@ func cmdWatch(args []string) int {
 			return 0
 		}
 	}
+}
+
+// tryRequeueInterrupted retries an interrupted-task requeue until the server
+// confirms it. The pending flag stays set on failure so a transient outage
+// cannot silently forget the requeue and wedge the endpoint behind a stale
+// running task until lease expiry.
+func tryRequeueInterrupted(ctx context.Context, client *agent.Client, pending *bool) {
+	if pending == nil || !*pending {
+		return
+	}
+	if err := client.RequeueInterrupted(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not requeue interrupted work: %v\n", err)
+		return
+	}
+	*pending = false
 }
 
 // maxTaskDuration bounds one claimed task end to end, including the
