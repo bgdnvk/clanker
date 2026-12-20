@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,7 +16,6 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
-	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
 	"github.com/bgdnvk/clanker/internal/vuln/sbom"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
@@ -108,401 +106,15 @@ type activityRow struct {
 const staleAfterDays = 7
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	ds, err := s.buildDataset(ctx)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
-		return
-	}
-	resp := overviewResponse{
-		HasData:  len(ds.Hosts) > 0,
-		Severity: []countRow{},
-		Priority: []vulnRow{},
-		Activity: []activityRow{},
-		Feeds:    []feedRow{},
-		Limits:   []string{},
-		Errors:   []string{},
-	}
-	// Keep accepted evidence visible, but exclude removed hosts from coverage.
-	removed := map[string]bool{}
-	live := map[string]bool{}
-	if s.fleet != nil {
-		var err error
-		removed, err = s.fleet.RemovedHosts(ctx)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "fleet_error", err.Error())
-			return
-		}
-		agents, err := s.fleet.List(ctx)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "fleet_error", err.Error())
-			return
-		}
-		for _, a := range agents {
-			if !a.Revoked {
-				live[strings.ToLower(a.Host)] = true
-			}
-		}
-	}
-	counts := map[string]int{}
-	limitations := map[string]bool{}
-	appsAgg := &appCoverageSummary{}
-	appsSeen := false
-	for _, hv := range ds.Hosts {
-		if hv.Coverage.Apps != nil {
-			appsSeen = true
-			appsAgg.AppsDiscovered += hv.Coverage.Apps.Discovered
-			appsAgg.AppsEvaluated += hv.Coverage.Apps.Evaluated
-			appsAgg.AppsUnmapped += len(hv.Coverage.Apps.Unrecognized)
-			if hv.Coverage.Apps.IntelFreshness == "never synchronized" {
-				appsAgg.NVDMissing++
-			}
-		}
-		appProducts := map[string]bool{}
-		for _, f := range hv.Findings {
-			if f.Analyst != nil {
-				resp.Reviewed++
-			}
-			effective := f.effective()
-			if effective == string(model.ApplicabilityNotAffected) {
-				continue
-			}
-			resp.Metrics.Total++
-			counts[f.Severity]++
-			switch effective {
-			case string(model.ApplicabilityConfirmed), string(model.ApplicabilityValidated), string(model.ApplicabilityProbable):
-				resp.Metrics.Actionable++
-			case string(model.ApplicabilityNeedsInvestigation):
-				resp.Metrics.NeedsInvestigation++
-			}
-			if f.KEV {
-				resp.Metrics.KEV++
-			}
-			// OS vs application split: NVD-correlated desktop software and
-			// language packages are application findings; distribution
-			// advisories and Windows servicing findings are OS findings.
-			if findingCategory(f) == "application" {
-				resp.Metrics.AppFindings++
-				if f.KEV {
-					resp.Metrics.AppKEV++
-				}
-				if effective != string(model.ApplicabilityNeedsInvestigation) {
-					resp.Metrics.AppActionable++
-				}
-				appProducts[f.Product] = true
-			} else {
-				resp.Metrics.OSFindings++
-				if effective != string(model.ApplicabilityNeedsInvestigation) {
-					resp.Metrics.OSActionable++
-				}
-			}
-		}
-		appsAgg.AppsWithFindings += len(appProducts)
-		for _, l := range hv.Coverage.Limitations {
-			limitations[l] = true
-		}
-		for _, e := range hv.Errors {
-			resp.Errors = append(resp.Errors, hv.Host+": "+e)
-		}
-	}
-	if appsSeen {
-		resp.Apps = appsAgg
-	}
-	resp.Metrics.Critical = counts["critical"]
-	resp.Metrics.High = counts["high"]
-	resp.Metrics.Medium = counts["medium"]
-	resp.Metrics.Low = counts["low"]
-	for _, sev := range []string{"critical", "high", "medium", "low", "unknown"} {
-		resp.Severity = append(resp.Severity, countRow{Key: sev, Count: counts[sev]})
-	}
-
-	sorted := append([]vulnRow(nil), ds.Vulns...)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].RiskScore > sorted[j].RiskScore })
-	for i := 0; i < len(sorted) && i < 8; i++ {
-		if sorted[i].effective() == string(model.ApplicabilityNotAffected) {
-			continue
-		}
-		resp.Priority = append(resp.Priority, sorted[i])
-	}
-	if counts, err := s.improve.CountByStatus(ctx); err == nil {
-		// Everything not yet decided is reviewable, including research-only items.
-		resp.ImprovementsAvailable = counts["awaiting_approval"] + counts["proposed"] +
-			counts["testing"] + counts["discovered"] + counts["researching"]
-	}
-
-	now := s.opts.Now()
-	for _, hv := range ds.Hosts {
-		key := strings.ToLower(hv.Host)
-		if removed[key] && !live[key] {
-			continue
-		}
-		delete(live, key)
-		resp.Metrics.Assets++
-		if hv.Complete != nil && *hv.Complete {
-			resp.Coverage.Assessed++
-		} else {
-			resp.Coverage.Incomplete++
-		}
-		for _, reason := range hv.IncompleteReasons {
-			limitations[hv.Host+": "+reason] = true
-		}
-		if now.Sub(hv.FinishedAt) > staleAfterDays*24*time.Hour && !isPseudoAsset(hv.Host) {
-			resp.Coverage.Stale++
-		}
-		if resp.Coverage.LastScanAt == "" || hv.FinishedAt.Format(time.RFC3339) > resp.Coverage.LastScanAt {
-			resp.Coverage.LastScanAt = hv.FinishedAt.UTC().Format(time.RFC3339)
-		}
-	}
-	// An enrolled endpoint with no report is unassessed.
-	resp.Coverage.Incomplete += len(live)
-	resp.Coverage.StaleAfterDays = staleAfterDays
-
-	jobs, _ := s.store.ListJobs(ctx, 12)
-	linked := map[string]bool{}
-	for _, j := range jobs {
-		if j.ReportID != "" {
-			linked[j.ReportID] = true
-		}
-		row := activityRow{ID: j.ID, Kind: j.Kind, Host: j.Host, Status: j.Status,
-			Stage: j.Stage, Percent: j.Percent, Error: j.Error}
-		if j.FinishedAt != nil {
-			row.FinishedAt = j.FinishedAt.UTC().Format(time.RFC3339)
-		}
-		if j.Status == intel.JobFailed && j.FinishedAt != nil && now.Sub(*j.FinishedAt) < 24*time.Hour {
-			resp.Coverage.FailedRecent++
-		}
-		resp.Activity = append(resp.Activity, row)
-	}
-	// Include historical assessments without a matching activity row.
-	for _, run := range ds.Runs {
-		if len(resp.Activity) >= 12 {
-			break
-		}
-		if linked[run.ID] {
-			continue
-		}
-		status, kind := "completed", run.Mode
-		if kind == "" {
-			kind = "unknown"
-		}
-		if run.Complete == nil {
-			status = "unknown"
-		} else if !*run.Complete {
-			status = "incomplete"
-		}
-		resp.Activity = append(resp.Activity, activityRow{
-			ID: run.ID, Kind: kind, Host: run.Host, Status: status, Error: strings.Join(run.IncompleteReasons, ", "),
-			FinishedAt: run.FinishedAt.UTC().Format(time.RFC3339),
-			Findings:   run.Findings, Actionable: run.Actionable, KEV: run.KEVCount, Percent: 100,
-		})
-	}
-
-	resp.Feeds, _ = s.feedRows(ctx)
-	for l := range limitations {
-		resp.Limits = append(resp.Limits, l)
-	}
-	sort.Strings(resp.Limits)
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// -------------------------------------------------------------------- assets ---
-
-type assetRow struct {
-	Host       string `json:"host"`
-	OS         string `json:"os"`
-	OSVersion  string `json:"os_version"`
-	Arch       string `json:"arch,omitempty"`
-	Packages   int    `json:"packages"`
-	Findings   int    `json:"findings"`
-	Actionable int    `json:"actionable"`
-	Critical   int    `json:"critical"`
-	High       int    `json:"high"`
-	KEV        int    `json:"kev"`
-	LastScan   string `json:"last_scan"`
-	Stale      bool   `json:"stale"`
-	// ScanTool is the build that produced the last stored report. For an enrolled endpoint it is
-	// usually the agent, but it is not the same fact as the agent's *current* version: after an
-	// upgrade the last report still says the old build until a new scan runs.
-	ScanTool string `json:"scan_tool,omitempty"`
-	// AgentVersion is what the enrolled agent reports about itself right now (empty for
-	// assets that are not enrolled endpoints).
-	AgentVersion string `json:"agent_version,omitempty"`
-	// AgentID lets the dashboard queue a scan for this asset.
-	AgentID string `json:"agent_id,omitempty"`
-	// StaleReason explains why an asset is stale, when it cannot simply be rescanned.
-	StaleReason string `json:"stale_reason,omitempty"`
-	// AgentOutdated is true when the last report came from a different build than the agent is
-	// running, i.e. the numbers on this row are from the previous version.
-	AgentOutdated bool   `json:"agent_outdated,omitempty"`
-	Mode          string `json:"mode,omitempty"`
-	ReportID      string `json:"report_id,omitempty"`
-	IsContainer   bool   `json:"is_container,omitempty"`
+	s.handleOverviewFast(w, r)
 }
 
 func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
-	ds, err := s.buildDataset(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
-		return
-	}
-	now := s.opts.Now()
-	// The enrolled agent's own view, by host. This is what "agent version" means; the report
-	// carries the version of whatever build produced it.
-	agentByHost := map[string]fleet.Agent{}
-	if s.fleet != nil {
-		if agents, err := s.fleet.List(r.Context()); err == nil {
-			for _, a := range agents {
-				if !a.Revoked {
-					agentByHost[strings.ToLower(a.Host)] = a
-				}
-			}
-		}
-	}
-	// Hosts whose enrollment was revoked (or removed) leave the assets list.
-	// A host with a live, non-revoked agent is an asset regardless — the
-	// registry is a hint, never the authority.
-	removed := map[string]bool{}
-	if s.fleet != nil {
-		if rh, err := s.fleet.RemovedHosts(r.Context()); err == nil {
-			removed = rh
-		}
-	}
-	items := make([]assetRow, 0, len(ds.Hosts))
-	for _, hv := range ds.Hosts {
-		if removed[strings.ToLower(hv.Host)] {
-			if _, live := agentByHost[strings.ToLower(hv.Host)]; !live {
-				continue
-			}
-		}
-		row := assetRow{
-			Host: hv.Host, OS: hv.Asset.OS, OSVersion: hv.Asset.OSVersion, Arch: hv.Asset.Arch,
-			Packages: len(hv.Packages), LastScan: hv.FinishedAt.UTC().Format(time.RFC3339),
-			Stale:    now.Sub(hv.FinishedAt) > staleAfterDays*24*time.Hour,
-			ScanTool: hv.ToolVersion, Mode: hv.Mode, ReportID: hv.ReportID,
-			IsContainer: hv.Asset.IsContainer,
-		}
-		if a, ok := agentByHost[strings.ToLower(hv.Host)]; ok {
-			row.AgentVersion = a.Version
-			row.AgentID = a.ID
-			row.AgentOutdated = a.Version != "" && hv.ToolVersion != "" && a.Version != hv.ToolVersion
-		}
-		// A stale machine can be rescanned; a stale artifact has to be produced again.
-		if row.Stale && isPseudoAsset(hv.Host) {
-			row.StaleReason = "created from a file or image, not a machine: re-run that scan to refresh it"
-		} else if row.Stale && row.AgentID == "" {
-			row.StaleReason = "no agent is enrolled for this host, so it cannot be rescanned from here"
-		}
-		for _, f := range hv.Findings {
-			effective := f.effective()
-			if effective == string(model.ApplicabilityNotAffected) {
-				continue
-			}
-			row.Findings++
-			if effective != string(model.ApplicabilityNeedsInvestigation) {
-				row.Actionable++
-			}
-			switch f.Severity {
-			case "critical":
-				row.Critical++
-			case "high":
-				row.High++
-			}
-			if f.KEV {
-				row.KEV++
-			}
-		}
-		items = append(items, row)
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Actionable != items[j].Actionable {
-			return items[i].Actionable > items[j].Actionable
-		}
-		return items[i].Host < items[j].Host
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+	s.handleAssetsFast(w, r)
 }
 
 func (s *Server) handleAssetDetail(w http.ResponseWriter, r *http.Request) {
-	host := r.PathValue("host")
-	ds, err := s.buildDataset(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
-		return
-	}
-	hv, ok := ds.Hosts[host]
-	if !ok {
-		writeError(w, http.StatusNotFound, "asset_not_found", "no assessment recorded for this asset")
-		return
-	}
-	// scan history for this host
-	history, err := s.store.ListHostRuns(r.Context(), host, 200)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "history_error", err.Error())
-		return
-	}
-	findings := hv.Findings
-	if findings == nil {
-		findings = []vulnRow{}
-	}
-	skipped := hv.Skipped
-	if skipped == nil {
-		skipped = []skippedRow{}
-	}
-	errorsList := hv.Errors
-	if errorsList == nil {
-		errorsList = []string{}
-	}
-	if history == nil {
-		history = []intel.RunSummary{}
-	}
-	pkgs := hv.Packages
-	limit := 500
-	if len(pkgs) > limit {
-		pkgs = pkgs[:limit]
-	}
-	agentID := ""
-	agentVersion := ""
-	if s.fleet != nil {
-		if agents, err := s.fleet.List(r.Context()); err == nil {
-			for _, a := range agents {
-				if !a.Revoked && strings.EqualFold(a.Host, hv.Host) {
-					agentID = a.ID
-					agentVersion = a.Version
-					break
-				}
-			}
-		}
-	}
-	if agentVersion == "" {
-		agentVersion = s.enrolledAgentVersion(r, hv.Host)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"host":      hv.Host,
-		"asset":     hv.Asset,
-		"report_id": hv.ReportID,
-		"last_scan": hv.FinishedAt.UTC().Format(time.RFC3339),
-		"mode":      hv.Mode,
-		"offline":   hv.Offline,
-		"agent_id":  agentID,
-		"agent": map[string]any{
-			"scan_tool": hv.ToolVersion,
-			"last_scan": hv.FinishedAt.UTC().Format(time.RFC3339),
-			"version":   agentVersion,
-		},
-		"packages":           pkgs,
-		"package_count":      len(hv.Packages),
-		"packages_truncated": len(hv.Packages) > limit,
-		"findings":           findings,
-		"coverage":           hv.Coverage,
-		"complete":           hv.Complete, "incomplete_reasons": hv.IncompleteReasons,
-		"evidence_completeness": hv.EvidenceCompleteness,
-		"skipped":               skipped,
-		// Findings deliberately not listed because the OS package manager owns the package.
-		"suppressed": suppressedList(hv.Suppressed),
-		"errors":     errorsList,
-		"policy":     hv.Policy,
-		"history":    history,
-	})
+	s.handleAssetDetailFast(w, r)
 }
 
 // ----------------------------------------------------------- vulnerabilities ---
@@ -565,118 +177,7 @@ func findingCategory(v vulnRow) string {
 }
 
 func (s *Server) handleVulnerabilities(w http.ResponseWriter, r *http.Request) {
-	ds, err := s.buildDataset(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
-		return
-	}
-	q := r.URL.Query()
-	state := filterState{
-		Query:         strings.TrimSpace(q.Get("q")),
-		Severity:      splitList(q.Get("severity")),
-		Applicability: splitList(q.Get("applicability")),
-		Category:      strings.TrimSpace(q.Get("category")),
-		KEV:           q.Get("kev") == "true",
-		Fix:           q.Get("fix"),
-		Asset:         q.Get("asset"),
-		Sort:          q.Get("sort"),
-		Order:         q.Get("order"),
-	}
-	if state.Sort == "" {
-		state.Sort = "risk"
-	}
-	if state.Order == "" {
-		state.Order = "desc"
-	}
-
-	all := ds.Vulns
-	facets := vulnFacets{}
-	sevCounts := map[string]int{}
-	appCounts := map[string]int{}
-	assetCounts := map[string]int{}
-	catCounts := map[string]int{}
-	for _, v := range all {
-		sevCounts[v.Severity]++
-		appCounts[v.effective()]++
-		assetCounts[v.Asset]++
-		catCounts[findingCategory(v)]++
-		if v.KEV {
-			facets.KEV++
-		}
-		if v.FixedVersion != "" {
-			facets.FixAvailable++
-		}
-	}
-	for _, sev := range []string{"critical", "high", "medium", "low", "unknown"} {
-		facets.Severity = append(facets.Severity, countRow{Key: sev, Count: sevCounts[sev]})
-	}
-	for _, app := range []string{"confirmed_applicability", "validated_behavior", "probable", "potential", "needs_investigation", "not_affected"} {
-		if appCounts[app] == 0 {
-			continue
-		}
-		facets.Applicability = append(facets.Applicability, countRow{Key: app, Count: appCounts[app]})
-	}
-	for _, cat := range []string{"os", "application", "service"} {
-		if catCounts[cat] == 0 {
-			continue
-		}
-		facets.Category = append(facets.Category, countRow{Key: cat, Count: catCounts[cat]})
-	}
-	for host, n := range assetCounts {
-		facets.Assets = append(facets.Assets, countRow{Key: host, Count: n})
-	}
-	sort.Slice(facets.Assets, func(i, j int) bool { return facets.Assets[i].Key < facets.Assets[j].Key })
-
-	filtered := make([]vulnRow, 0, len(all))
-	for _, v := range all {
-		effective := v.effective()
-		if !state.includeNotAffected() && effective == string(model.ApplicabilityNotAffected) {
-			continue
-		}
-		if len(state.Severity) > 0 && !contains(state.Severity, v.Severity) {
-			continue
-		}
-		if len(state.Applicability) > 0 && !contains(state.Applicability, effective) {
-			continue
-		}
-		if state.KEV && !v.KEV {
-			continue
-		}
-		switch state.Fix {
-		case "available":
-			if v.FixedVersion == "" {
-				continue
-			}
-		case "none":
-			if v.FixedVersion != "" {
-				continue
-			}
-		}
-		if state.Asset != "" && !strings.EqualFold(state.Asset, v.Asset) {
-			continue
-		}
-		if state.Category != "" && findingCategory(v) != state.Category {
-			continue
-		}
-		if state.Query != "" && !v.matches(state.Query) {
-			continue
-		}
-		filtered = append(filtered, v)
-	}
-
-	sortRows(filtered, state.Sort, state.Order)
-	total := len(filtered)
-	offset, limit := paginate(q)
-	if offset > total {
-		offset = total
-	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	writeJSON(w, http.StatusOK, vulnListResponse{
-		Total: total, Items: filtered[offset:end], Facets: facets, Applied: state,
-	})
+	s.handleVulnerabilitiesFast(w, r)
 }
 
 func (st filterState) includeNotAffected() bool {
@@ -753,43 +254,7 @@ func epssOf(v vulnRow) float64 {
 }
 
 func (s *Server) handleVulnerabilityDetail(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	ds, err := s.buildDataset(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
-		return
-	}
-	v, ok := ds.ByID[id]
-	if !ok {
-		writeError(w, http.StatusNotFound, "finding_not_found", "no finding with that identifier in the stored assessments")
-		return
-	}
-	// Ownership and the deadline live on the work item, not on the finding: findings are
-	// evidence and never change, while who owes the fix and when can.
-	var findingKey string
-	if s.remediate != nil {
-		item, err := s.remediate.FindForFinding(r.Context(), v.Asset, v.CVE, v.Product, v.InstalledVersion)
-		switch {
-		case err == nil:
-			v.WorkItem = &remediationView{Item: *item, Overdue: item.Overdue(s.opts.Now())}
-			findingKey = item.FindingKey
-		case !errors.Is(err, remediate.ErrNotFound):
-			s.log.Warn("look up remediation item for finding", "finding", id, "err", err)
-		}
-	}
-	// The ticket link travels with the finding so the detail panel can show the issue
-	// instead of offering to create a second one.
-	if s.tickets != nil {
-		if findingKey == "" {
-			findingKey = remediate.FindingKey(v.Asset, modelFindingFor(v))
-		}
-		if tickets, err := s.tickets.ForFinding(r.Context(), findingKey); err != nil {
-			s.log.Warn("look up tickets for finding", "finding", id, "err", err)
-		} else {
-			v.GitLabTickets = tickets
-		}
-	}
-	writeJSON(w, http.StatusOK, v)
+	s.handleVulnerabilityDetailFast(w, r)
 }
 
 // --------------------------------------------------------------------- scans ---
@@ -1316,7 +781,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	hostname, _ := os.Hostname()
 	ds, err := s.buildDataset(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+		s.writeDatasetError(w, err)
 		return
 	}
 	endpoints := []map[string]any{}
@@ -1336,7 +801,7 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	// The install command is generated for *this* server: an endpoint that pastes
 	// it enrolls straight back here, which is what makes "install and report" one
 	// step instead of two.
-	serverURL := requestBaseURL(r)
+	serverURL := s.requestBaseURL(r)
 	// Enrollment tokens are minted on demand (single use, short lived), so the
 	// dashboard advertises how to get one rather than printing a standing secret.
 	install := map[string]any{
@@ -1535,7 +1000,7 @@ func (s *Server) handleAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	ds, err := s.buildDataset(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+		s.writeDatasetError(w, err)
 		return
 	}
 	hv, ok := ds.Hosts[body.Host]

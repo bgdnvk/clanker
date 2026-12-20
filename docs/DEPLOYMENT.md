@@ -54,11 +54,15 @@ steps 2–4 in one go:
 
 ## Behind the TLS proxy
 
-The dashboard is internet-facing, so three things matter:
+The dashboard is internet-facing, so four things matter:
 
-1. **Trust the proxy for client addresses.** Otherwise every request arrives from
-   the proxy's address, so the login rate limit becomes one shared bucket — ten
-   wrong passwords from anyone would lock you out too. Find the proxy's address:
+1. **Trust the proxy for client addresses and HTTPS signalling.** Otherwise
+   every request arrives from the proxy's address (one shared login-rate-limit
+   bucket — ten wrong passwords from anyone would lock you out too), and the
+   server cannot trust `X-Forwarded-Proto: https`. Forwarded headers are ignored
+   unless the immediate peer is in `--trusted-proxies`; without it the session
+   cookie is not marked `Secure`, HSTS is not emitted, and generated agent
+   install commands use `http://`. Find the proxy's address:
 
    ```bash
    ssh docker4.test.intra "docker logs --since 10m clanker-guard | grep 'unauthenticated api request' | tail -1"
@@ -70,15 +74,25 @@ The dashboard is internet-facing, so three things matter:
    ./scripts/deploy-docker4.sh --version <v> --trusted-proxies 192.168.20.<proxy-ip>
    ```
 
-   Only the configured addresses' `X-Forwarded-For` is believed (walked right to
-   left, so a client cannot forge its way past the limiter). Until it is set, the
-   peer address is used and nothing is spoofable — just coarse.
+   Only the configured addresses' `X-Forwarded-For` and `X-Forwarded-Proto`
+   headers are believed (`X-Forwarded-For` is walked right to left, so a client
+   cannot forge its way past the limiter). Until it is set, the peer address is
+   used and spoofed forwarded headers are ignored — safe, but coarse.
 
-2. **Cookies.** The session cookie is marked `Secure` automatically when the
-   request arrives with `X-Forwarded-Proto: https` (NPM sends it). If you ever see
-   a cookie without `Secure` in DevTools, the proxy is not forwarding that header.
+2. **Cookies.** The session cookie is marked `Secure` (and HSTS is emitted) only
+   when the request is directly TLS or arrives with `X-Forwarded-Proto: https`
+   from a configured trusted-proxy peer (NPM sends it). If you see a cookie
+   without `Secure` in DevTools, either the proxy is not forwarding that header
+   or its address is not in `--trusted-proxies`.
 
-3. **Proxy settings that must stay on:** *Force SSL*, *HTTP/2* (optional), *Block
+3. **Do not publish plain HTTP beyond loopback by default.**
+   `deploy-docker4.sh` now publishes the container port on `127.0.0.1:8787` by
+   default so only a local TLS-terminating proxy can reach the plain-HTTP origin.
+   If the proxy runs elsewhere, pass `--publish-addr <address>` together with
+   `--allow-insecure-public-listen` only after confirming network/firewall
+   isolation; the server itself has no TLS listener.
+
+4. **Proxy settings that must stay on:** *Force SSL*, *HTTP/2* (optional), *Block
    common exploits*, and **no caching for `/api/*`** (a cached 401 or stale JSON
    will confuse both the UI and agents). Websockets are not used.
 

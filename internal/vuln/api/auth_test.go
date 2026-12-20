@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -462,6 +463,76 @@ func TestPasswordAuthenticationSatisfiesTheListenGuard(t *testing.T) {
 // TLS proxy every request arrives from one address, so rate limits and logs must see
 // the real client — but only when the peer really is the proxy, or any client could
 // forge X-Forwarded-For and escape the login limiter.
+func TestHTTPSDetectionRequiresTrustedProxy(t *testing.T) {
+	clk := newClock()
+	srv, _ := newAuthedServer(t, clk, func(o *Options) {
+		o.TrustedProxies = []string{"127.0.0.1/32"}
+	})
+	cases := []struct {
+		name      string
+		remote    string
+		proto     string
+		tls       bool
+		wantHTTPS bool
+	}{
+		{"trusted proxy https", "127.0.0.1:41000", "https", false, true},
+		{"trusted proxy http", "127.0.0.1:41000", "http", false, false},
+		{"untrusted peer spoofed https", "192.0.2.50:41000", "https", false, false},
+		{"direct tls", "192.0.2.50:41000", "", true, true},
+		{"direct http", "192.0.2.50:41000", "", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "http://example.com/", nil)
+			req.RemoteAddr = tc.remote
+			if tc.proto != "" {
+				req.Header.Set("X-Forwarded-Proto", tc.proto)
+			}
+			if tc.tls {
+				req.TLS = &tls.ConnectionState{}
+			}
+			if got := srv.requestIsHTTPS(req); got != tc.wantHTTPS {
+				t.Fatalf("requestIsHTTPS = %v, want %v", got, tc.wantHTTPS)
+			}
+		})
+	}
+
+	// A spoofed forwarded proto from an untrusted peer must not mark the
+	// session cookie Secure or emit HSTS. A trusted proxy still gets both.
+	loginReq := func(remote string) *http.Request {
+		req := httptest.NewRequest("POST", "http://example.com/api/auth/login",
+			strings.NewReader(`{"username":"admin","password":"`+testPassword+`"}`))
+		req.RemoteAddr = remote
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		return req
+	}
+	spoofed := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(spoofed, loginReq("192.0.2.50:41000"))
+	if spoofed.Code != http.StatusOK {
+		t.Fatalf("untrusted login = %d: %s", spoofed.Code, spoofed.Body.String())
+	}
+	if cookie := sessionCookie(t, spoofed); cookie.Secure {
+		t.Fatal("untrusted X-Forwarded-Proto must not set Secure on the cookie")
+	}
+	if hsts := spoofed.Header().Get("Strict-Transport-Security"); hsts != "" {
+		t.Fatalf("untrusted X-Forwarded-Proto must not emit HSTS: %q", hsts)
+	}
+
+	clk.Advance(time.Second)
+	trusted := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(trusted, loginReq("127.0.0.1:41000"))
+	if trusted.Code != http.StatusOK {
+		t.Fatalf("trusted login = %d: %s", trusted.Code, trusted.Body.String())
+	}
+	if cookie := sessionCookie(t, trusted); !cookie.Secure {
+		t.Fatal("trusted proxy HTTPS must set Secure on the cookie")
+	}
+	if hsts := trusted.Header().Get("Strict-Transport-Security"); hsts == "" {
+		t.Fatal("trusted proxy HTTPS must emit HSTS")
+	}
+}
+
 func TestClientIPBehindATrustedProxy(t *testing.T) {
 	srv, err := New(Options{DisableBackgroundJobs: true,
 		CachePath:      filepath.Join(t.TempDir(), "intel.db"),

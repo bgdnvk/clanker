@@ -442,7 +442,7 @@ func (s *Server) gitlabFindingFromRequest(w http.ResponseWriter, r *http.Request
 	}
 	ds, err := s.buildDataset(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+		s.writeDatasetError(w, err)
 		return ticketing.Finding{}, settings, false
 	}
 	row, ok := ds.ByID[strings.TrimSpace(body.FindingID)]
@@ -504,7 +504,7 @@ func (s *Server) handleGitLabCreateTicket(w http.ResponseWriter, r *http.Request
 
 	ds, err := s.buildDataset(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+		s.writeDatasetError(w, err)
 		return
 	}
 	row, ok := ds.ByID[strings.TrimSpace(body.FindingID)]

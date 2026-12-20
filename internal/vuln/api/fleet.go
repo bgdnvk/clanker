@@ -521,13 +521,14 @@ func runningTask(tasks []fleet.Task) bool {
 
 // requestBaseURL is the origin the operator reached the dashboard on, so the
 // generated install command points at this server rather than a guessed host.
-func requestBaseURL(r *http.Request) string {
+// Forwarded HTTPS is only honored from a trusted proxy (see requestIsHTTPS).
+func (s *Server) requestBaseURL(r *http.Request) string {
 	host := r.Host
 	if host == "" {
 		return ""
 	}
 	scheme := "http"
-	if requestIsHTTPS(r) {
+	if s.requestIsHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + host
@@ -752,7 +753,7 @@ func (s *Server) enrollCommandTemplate(r *http.Request) map[string]string {
 func (s *Server) enrollCommands(r *http.Request, enrollToken string, extra ...string) map[string]string {
 	base := strings.TrimRight(s.opts.ReleaseBase, "/")
 	version := s.AgentVersion()
-	serverURL := requestBaseURL(r)
+	serverURL := s.requestBaseURL(r)
 	shellExtra, winExtra := "", ""
 	// Only the flags the installers actually understand are accepted here, and
 	// each has an explicit PowerShell spelling rather than a guessed one.

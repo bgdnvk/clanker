@@ -21,8 +21,10 @@ package apps
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -529,23 +531,32 @@ func (a *Assessor) dictionaryIdentity(ctx context.Context, store *nvd.Store, dis
 	}, true
 }
 
+// evalCacheScope fingerprints every input besides the CVE record that can
+// change a cached verdict: mapping method, edition/channel/architecture, and the
+// OS/hardware targets used for NVD configuration prerequisites.
+func evalCacheScope(m mapping, app norm.App, targets cpe.Targets) string {
+	var b strings.Builder
+	b.WriteString(m.method)
+	b.WriteByte('\x1f')
+	b.WriteString(app.Edition)
+	b.WriteByte('\x1f')
+	b.WriteString(app.Channel)
+	b.WriteByte('\x1f')
+	b.WriteString(app.Arch)
+	for _, os := range targets.OS {
+		b.WriteByte('\x1f')
+		b.WriteString(os.String())
+	}
+	b.WriteByte('\x1f')
+	b.WriteString(targets.Hardware.String())
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
 // evaluateCVE decides one CVE against one application and builds the finding.
 func (a *Assessor) evaluateCVE(ctx context.Context, store *nvd.Store, pkg model.Package, app norm.App, m mapping, targets cpe.Targets, cveID string, cmp cpe.CompareFunc) (model.Finding, outcome, error) {
-	// Reuse a previous evaluation when the CVE data has not changed since.
-	if verdict, ok, _ := store.EvalCacheGet(ctx, m.vendor, m.product, app.Version, cveID); ok {
-		if verdict == "vulnerable" || verdict == "not_affected" {
-			rec, _, err := store.CVEByID(ctx, cveID)
-			if err != nil {
-				return model.Finding{}, 0, err
-			}
-			if verdict == "vulnerable" {
-				f, _ := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, true)
-				return f, outcomeVulnerable, nil
-			}
-			f, _ := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, false)
-			return f, outcomeNotAffected, nil
-		}
-	}
+	now := a.now()
+	scope := evalCacheScope(m, app, targets)
 
 	rec, ok, err := store.CVEByID(ctx, cveID)
 	if err != nil {
@@ -556,9 +567,37 @@ func (a *Assessor) evaluateCVE(ctx context.Context, store *nvd.Store, pkg model.
 		// never a silent pass.
 		return model.Finding{}, 0, fmt.Errorf("candidate CVE %s is missing from the NVD dataset; re-synchronize", cveID)
 	}
+	// Rejected status is authoritative and is checked before any cache reuse;
+	// a legacy or raced cache row must never resurrect a rejected CVE.
 	if nvd.Rejected(rec.Status) {
-		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, "excluded", "CVE rejected by NVD", a.now())
+		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, scope, "excluded", "CVE rejected by NVD", now)
 		return model.Finding{}, outcomeExcluded, nil
+	}
+
+	// Reuse a scoped, unexpired verdict when the CVE data has not been updated.
+	// Cache hits still rebuild the finding from current data and apply the
+	// vendor-advisory override, so safety overrides cannot be bypassed.
+	if verdict, ok, err := store.EvalCacheGet(ctx, m.vendor, m.product, app.Version, cveID, scope, now, a.CacheTTL); err != nil {
+		return model.Finding{}, 0, fmt.Errorf("read evaluation cache: %w", err)
+	} else if ok {
+		switch verdict {
+		case "vulnerable":
+			f, err := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, true)
+			if err != nil {
+				return model.Finding{}, 0, err
+			}
+			f = a.applyVendorAdvisory(f, app, m, rec)
+			if f.Affected == model.ApplicabilityNotAffected {
+				return f, outcomeNotAffected, nil
+			}
+			return f, outcomeVulnerable, nil
+		case "not_affected":
+			f, err := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, false)
+			if err != nil {
+				return model.Finding{}, 0, err
+			}
+			return f, outcomeNotAffected, nil
+		}
 	}
 
 	tree := cpe.EvaluateConfigs(rec.Configs, targets, cmp)
@@ -575,19 +614,19 @@ func (a *Assessor) evaluateCVE(ctx context.Context, store *nvd.Store, pkg model.
 		if f.Affected == model.ApplicabilityNotAffected {
 			verdict, out = "not_affected", outcomeNotAffected
 		}
-		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, verdict, f.Explanation, a.now())
+		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, scope, verdict, f.Explanation, now)
 		return f, out, nil
 	case tree.MatchedNotVulnerable:
 		f, err := a.buildFinding(ctx, rec, pkg, app, m, targets, cveID, cmp, false)
 		if err != nil {
 			return model.Finding{}, 0, err
 		}
-		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, "not_affected", f.Explanation, a.now())
+		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, scope, "not_affected", f.Explanation, now)
 		return f, outcomeNotAffected, nil
 	default:
 		// The CVE mentions the product but no configuration matches the
 		// installed version: not applicable, excluded from findings.
-		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, "excluded", "no configuration matched", a.now())
+		_ = store.EvalCachePut(ctx, m.vendor, m.product, app.Version, cveID, scope, "excluded", "no configuration matched", now)
 		return model.Finding{}, outcomeExcluded, nil
 	}
 }

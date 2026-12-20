@@ -17,10 +17,14 @@
 #                          none, the deploy refuses instead of silently hiding the install
 #                          commands (the dashboard shows them only when a base is configured)
 #   --no-release-base      deploy without an agent release base on purpose
-#   --trusted-proxies LIST proxy IPs/CIDRs whose X-Forwarded-For is trusted
+#   --trusted-proxies LIST proxy IPs/CIDRs whose X-Forwarded-For/Proto headers are trusted
 #   --public-url URL       also verify through the public TLS endpoint (e.g. https://clanker.example.com)
 #   --listen ADDR          container listen address (default: 0.0.0.0:8787)
 #   --port P               published host port (default: 8787)
+#   --publish-addr ADDR    host address to publish the plain-HTTP port on (default: 127.0.0.1)
+#   --allow-insecure-public-listen
+#                          explicitly allow publishing plain HTTP beyond loopback (dangerous;
+#                          put a TLS reverse proxy in front and restrict the firewall instead)
 #   --skip-tests           deploy without running the Go test suite first
 #   --commit "message"     also commit the working tree (refuses on a dirty test run)
 #   --push                 push the commit to origin (requires --commit)
@@ -37,6 +41,8 @@ PUBLIC_URL="${CLANKER_GUARD_PUBLIC_URL:-}"
 NVD_API_KEY="${CLANKER_GUARD_NVD_API_KEY:-}"
 LISTEN="0.0.0.0:8787"
 PORT="8787"
+PUBLISH_ADDR="${CLANKER_GUARD_PUBLISH_ADDR:-127.0.0.1}"
+ALLOW_INSECURE_PUBLIC="${CLANKER_GUARD_ALLOW_INSECURE_PUBLIC_LISTEN:-0}"
 RUN_TESTS=1
 COMMIT_MSG=""
 PUSH=0
@@ -53,6 +59,8 @@ while [ $# -gt 0 ]; do
     --public-url) PUBLIC_URL="${2:?}"; shift 2 ;;
     --listen) LISTEN="${2:?}"; shift 2 ;;
     --port) PORT="${2:?}"; shift 2 ;;
+    --publish-addr) PUBLISH_ADDR="${2:?}"; shift 2 ;;
+    --allow-insecure-public-listen) ALLOW_INSECURE_PUBLIC=1; shift ;;
     --skip-tests) RUN_TESTS=0; shift ;;
     --commit) COMMIT_MSG="${2:?}"; shift 2 ;;
     --push) PUSH=1; shift ;;
@@ -85,6 +93,24 @@ if [ "$PUSH" = "1" ] && [ -z "$COMMIT_MSG" ]; then
   exit 3
 fi
 
+# The published port is plain HTTP at the host edge. Publishing it beyond
+# loopback without an explicit acknowledgement would expose credentials/session
+# cookies and agent tokens in cleartext whenever the proxy/firewall is wrong.
+case "$PUBLISH_ADDR" in
+  127.0.0.1|localhost|::1) ;;
+  *)
+    if [ "$ALLOW_INSECURE_PUBLIC" != "1" ]; then
+      cat >&2 <<'EOF'
+error: refusing to publish plain HTTP beyond loopback.
+  The server has no TLS listener; expose it through a TLS-terminating reverse proxy
+  and keep the published port on 127.0.0.1 (the default), or pass --publish-addr
+  with --allow-insecure-public-listen only when you accept the cleartext exposure.
+EOF
+      exit 3
+    fi
+    ;;
+esac
+
 # A deploy without a release base does not fail: the container starts happily and the dashboard
 # simply stops showing the Linux/macOS/Windows install commands, because the server reports "no
 # artifacts published". Nothing points at the cause. So remember what the running container uses
@@ -116,7 +142,7 @@ EOF
   exit 3
 fi
 
-log "target: $HOST · image $IMAGE · listen $LISTEN · published port $PORT"
+log "target: $HOST · image $IMAGE · listen $LISTEN · published $PUBLISH_ADDR:$PORT (plain HTTP)"
 if [ -n "$RELEASE_BASE" ]; then
   echo "    release base: $RELEASE_BASE ($RELEASE_BASE_SOURCE)"
 else
@@ -165,7 +191,9 @@ log "build image and restart container on $HOST"
 # but SQLite (and Go's os.CreateTemp) need a temp location for index sorts
 # during intelligence snapshot builds. The bind-mounted data directory always
 # exists and is writable.
-RUN_ARGS="-d --name $CONTAINER --restart unless-stopped --user 1000:1000 -e TMPDIR=/data -p $PORT:8787 -v $DATA_DIR:/data -v $CONFIG_DIR:/config"
+PUBLISH_SPEC="$PUBLISH_ADDR"
+case "$PUBLISH_ADDR" in *:*) PUBLISH_SPEC="[$PUBLISH_ADDR]" ;; esac
+RUN_ARGS="-d --name $CONTAINER --restart unless-stopped --user 1000:1000 -e TMPDIR=/data -p $PUBLISH_SPEC:$PORT:8787 -v $DATA_DIR:/data -v $CONFIG_DIR:/config"
 [ -n "$RELEASE_BASE" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_RELEASE_BASE=$RELEASE_BASE"
 [ -n "$TRUSTED_PROXIES" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_TRUSTED_PROXIES=$TRUSTED_PROXIES"
 [ -n "$NVD_API_KEY" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_NVD_API_KEY=$NVD_API_KEY"

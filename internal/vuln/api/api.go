@@ -98,10 +98,16 @@ type Server struct {
 	// syncWG tracks sync goroutines so tests can wait for completion
 	// deterministically instead of polling. Production never waits on it.
 	syncWG sync.WaitGroup
+	// bgCtx is the server-owned lifetime for background work. Close cancels it
+	// so detached syncs still stop promptly on shutdown.
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
 	// registry tracks running intelligence sync jobs for the dashboard.
 	registry *syncRegistry
 	// snapshot caches the filtered intelligence snapshot agents pull.
 	snapshot snapshotCache
+	// readModelMu serializes projection/allocation of pending read-model hosts.
+	readModelMu sync.Mutex
 	// syncViewCached memoizes the intelligence status view between polls.
 	syncViewCached *intelSyncView
 	syncViewAt     time.Time
@@ -199,6 +205,7 @@ func New(opts Options) (*Server, error) {
 		presence:       newPresence(),
 		trustedProxies: trustedProxies,
 	}
+	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	// The fleet registry lives in the same SQLite file as scan history, so an
 	// ingested report and the endpoint that sent it commit against one writer.
 	fleetStore, err := fleet.New(store.DB())
@@ -240,6 +247,10 @@ func New(opts Options) (*Server, error) {
 	s.registry = newSyncRegistry()
 	_ = intel.EnsureSyncRunSchema(store.DB())
 	s.routes()
+	if err := s.initializeReadModel(context.Background()); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise read model: %w", err)
+	}
 	// Existing deployments already hold assessments: route them into remediation work
 	// once, so the queue is not empty until the next scan. Idempotent by item id.
 	s.backfillRemediation()
@@ -265,8 +276,13 @@ func New(opts Options) (*Server, error) {
 	return s, nil
 }
 
-// Close releases resources held by the server.
-func (s *Server) Close() error { return s.store.Close() }
+// Close cancels background work and releases resources held by the server.
+func (s *Server) Close() error {
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	return s.store.Close()
+}
 
 // Handler returns the fully wired HTTP handler.
 func (s *Server) Handler() http.Handler {
@@ -452,7 +468,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				"base-uri 'self'; form-action 'self'")
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		if requestIsHTTPS(r) {
+		if s.requestIsHTTPS(r) {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 
@@ -583,6 +599,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"cache":        s.opts.CachePath,
 		"web_dir":      s.opts.WebDir,
 		"capabilities": s.capabilities(),
+		"read_model":   s.readModelStatusNow(r.Context()),
 		"release": map[string]any{
 			"published": s.opts.ReleaseBase != "",
 			"base_url":  s.opts.ReleaseBase,

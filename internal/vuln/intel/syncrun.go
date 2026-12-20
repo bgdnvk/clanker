@@ -113,11 +113,14 @@ func RecordSyncRun(ctx context.Context, db *sql.DB, r SyncRun) (int64, error) {
 	return res.LastInsertId()
 }
 
-// FinishSyncRun closes a previously recorded run.
-func FinishSyncRun(ctx context.Context, db *sql.DB, seq int64, status string, totalSeen, imported, updated, failed int, detail string) error {
+// FinishSyncRun closes a previously recorded run. mode is updated when
+// non-empty so the initial placeholder can be replaced with the actual
+// full/incremental mode reported by the source.
+func FinishSyncRun(ctx context.Context, db *sql.DB, seq int64, status, mode string, totalSeen, imported, updated, failed int, detail string) error {
 	_, err := db.ExecContext(ctx, `UPDATE nvd_sync_history SET
-		finished_at=?, status=?, total_seen=?, imported=?, updated=?, failed=?, detail=?
-		WHERE seq=?`, time.Now().UTC().Format(time.RFC3339), status, totalSeen, imported, updated, failed, nullableString(detail), seq)
+		finished_at=?, status=?, mode=CASE WHEN ? <> '' THEN ? ELSE mode END,
+		total_seen=?, imported=?, updated=?, failed=?, detail=?
+		WHERE seq=?`, time.Now().UTC().Format(time.RFC3339), status, mode, mode, totalSeen, imported, updated, failed, nullableString(detail), seq)
 	return err
 }
 

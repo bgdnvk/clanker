@@ -205,6 +205,17 @@ func (s *Store) LatestRunsPerHost(ctx context.Context) ([]RunSummary, error) {
 	return collectRunSummaries(rows)
 }
 
+// AllHostRuns returns every stored run summary for one host, newest first.
+// Used by the read-model projector; the result is scoped to a single host.
+func (s *Store) AllHostRuns(ctx context.Context, host string) ([]RunSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs
+		WHERE host = ? ORDER BY finished_at DESC, id DESC`, host)
+	if err != nil {
+		return nil, err
+	}
+	return collectRunSummaries(rows)
+}
+
 // ListHostRuns limits the requested host's history independently of fleet traffic.
 func (s *Store) ListHostRuns(ctx context.Context, host string, limit int) ([]RunSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs

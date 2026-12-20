@@ -139,6 +139,13 @@ func SyncCVEs(ctx context.Context, db *sql.DB, opts SyncOptions) (SyncResult, er
 	}
 	store := NewStore(db)
 	started := opts.now()
+	// A full CVE repopulation can change any cached verdict; clear the derived
+	// evaluation cache before new rows are evaluated under a new dataset.
+	if opts.Full {
+		if err := store.InvalidateEvalCache(ctx, ""); err != nil {
+			return SyncResult{}, fmt.Errorf("invalidate evaluation cache: %w", err)
+		}
+	}
 	mode := "incremental"
 	windowStart := time.Time{}
 	if opts.Full {

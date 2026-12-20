@@ -383,9 +383,9 @@ func TestEvalCacheReuse(t *testing.T) {
 	if _, err := a.Assess(context.Background(), inv); err != nil {
 		t.Fatal(err)
 	}
-	verdict, ok, err := nvd.NewStore(db).EvalCacheGet(context.Background(), "google", "chrome", "120.0.6099.109", "CVE-2024-0519")
-	if err != nil || !ok || verdict != "vulnerable" {
-		t.Fatalf("eval cache: %q %v %v", verdict, ok, err)
+	var verdict string
+	if err := db.QueryRow(`SELECT verdict FROM nvd_eval_cache WHERE cve_id = ?`, "CVE-2024-0519").Scan(&verdict); err != nil || verdict != "vulnerable" {
+		t.Fatalf("eval cache: %q %v", verdict, err)
 	}
 	// A second scan with the same inputs reuses the cached verdict.
 	res2, err := a.Assess(context.Background(), inv)
@@ -394,6 +394,46 @@ func TestEvalCacheReuse(t *testing.T) {
 	}
 	if len(res2.Findings) != 1 {
 		t.Fatalf("cached run must produce the same findings: %+v", res2.Findings)
+	}
+}
+
+func TestEvalCacheInvalidationAndTTLPreventStaleVerdicts(t *testing.T) {
+	ctx := context.Background()
+	db := openDB(t)
+	seedChromeCVE(t, db)
+	now := time.Now().UTC()
+	_, _ = nvd.NewStore(db).RecordSyncStart(ctx, "cves", "full", time.Time{}, time.Time{}, now)
+	_ = nvd.NewStore(db).RecordSyncFinish(ctx, 1, "ok", 1, 1, 0, 0, "", now)
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	inv := windowsInventory(chromePkg("120.0.6099.109"))
+	if res, err := a.Assess(ctx, inv); err != nil || len(res.Findings) != 1 {
+		t.Fatalf("baseline assessment: findings=%d err=%v", len(res.Findings), err)
+	}
+
+	// A sync that rejects the CVE must invalidate the cached vulnerable verdict;
+	// checking rejected status before cache reuse also protects legacy rows.
+	if _, _, err := nvd.NewStore(db).SaveCVEs(ctx, []nvd.Record{{
+		ID: "CVE-2024-0519", Status: "Rejected", Description: "withdrawn",
+	}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := a.Assess(ctx, inv); err != nil || len(res.Findings) != 0 {
+		t.Fatalf("rejected CVE must not be reported from cache: findings=%d err=%v", len(res.Findings), err)
+	}
+
+	// Re-seed a vulnerable record and verify the TTL expires a cached verdict when
+	// the stored configuration changes without going through SaveCVEs.
+	seedChromeCVE(t, db)
+	if res, err := a.Assess(ctx, inv); err != nil || len(res.Findings) != 1 {
+		t.Fatalf("second baseline: findings=%d err=%v", len(res.Findings), err)
+	}
+	if _, err := db.Exec(`UPDATE nvd_cves SET configs='[]' WHERE id='CVE-2024-0519'`); err != nil {
+		t.Fatal(err)
+	}
+	// Within the TTL the cache still answers; past it the new record is evaluated.
+	now = now.Add(25 * time.Hour)
+	if res, err := a.Assess(ctx, inv); err != nil || len(res.Findings) != 0 {
+		t.Fatalf("expired cache must re-evaluate: findings=%d err=%v", len(res.Findings), err)
 	}
 }
 
@@ -652,5 +692,48 @@ func TestDuplicateEdgeInventoryProducesOneFinding(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("duplicate Edge inventory produced %d findings: %+v", count, res.Findings)
+	}
+}
+
+func TestEvalCacheHitStillAppliesVendorOverride(t *testing.T) {
+	ctx := context.Background()
+	db := openDB(t)
+	now := time.Now().UTC()
+	cfg := cpe.Node{Operator: "OR", Matches: []cpe.Match{{
+		Criteria: "cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*", MatchCriteriaID: "mc-1",
+		Vulnerable: true, Range: cpe.Range{EndExcluding: "120.0.6099.300"},
+	}}}
+	rec := nvd.Record{
+		ID: "CVE-2024-0519", Status: "Analyzed", Description: "Chrome range fixture.",
+		Metrics: []nvd.CVSSMetric{{Version: "3.1", Score: 8.8, Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H", Severity: "high", Type: "Primary"}},
+		Configs: []cpe.Node{cfg},
+	}
+	if _, _, err := nvd.NewStore(db).SaveCVEs(ctx, []nvd.Record{rec}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = nvd.NewStore(db).RecordSyncStart(ctx, "cves", "full", time.Time{}, time.Time{}, now)
+	_ = nvd.NewStore(db).RecordSyncFinish(ctx, 1, "ok", 1, 1, 0, 0, "", now)
+
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	inv := windowsInventory(chromePkg("120.0.6099.224"))
+	res, err := a.Assess(ctx, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 0 {
+		t.Fatalf("vendor override should suppress the NVD range match: %+v", res.Findings)
+	}
+	// Simulate a stale/tampered cached 'vulnerable' verdict with the same scope
+	// and CVE record. The cache hit must still rebuild the finding and apply the
+	// authoritative vendor override rather than returning the cached verdict.
+	if _, err := db.Exec(`UPDATE nvd_eval_cache SET verdict='vulnerable' WHERE cve_id='CVE-2024-0519'`); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.Assess(ctx, inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 0 {
+		t.Fatalf("cache hit bypassed vendor override: %+v", res.Findings)
 	}
 }

@@ -104,6 +104,129 @@ CREATE TABLE IF NOT EXISTS runs (
   record      TEXT NOT NULL,
   report      TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_runs_host_finished ON runs(host, finished_at DESC, id DESC);
+
+-- Materialized read model: derived, rebuildable projections of runs so
+-- dashboard reads do not parse every historical report JSON on each request.
+CREATE TABLE IF NOT EXISTS read_model_hosts (
+  host           TEXT PRIMARY KEY,
+  report_id      TEXT NOT NULL DEFAULT '',
+  started_at     TEXT NOT NULL DEFAULT '',
+  finished_at    TEXT NOT NULL DEFAULT '',
+  tool_version   TEXT NOT NULL DEFAULT '',
+  mode           TEXT NOT NULL DEFAULT '',
+  os             TEXT NOT NULL DEFAULT '',
+  os_version     TEXT NOT NULL DEFAULT '',
+  arch           TEXT NOT NULL DEFAULT '',
+  is_container   INTEGER NOT NULL DEFAULT 0,
+  package_count  INTEGER NOT NULL DEFAULT 0,
+  complete_state INTEGER NOT NULL DEFAULT -1,
+  summary_json   TEXT NOT NULL,
+  packages_json  TEXT NOT NULL DEFAULT '[]',
+  updated_at     TEXT NOT NULL,
+  -- Base aggregates over all projected findings (facets + host lists).
+  finding_count       INTEGER NOT NULL DEFAULT 0,
+  severity_critical   INTEGER NOT NULL DEFAULT 0,
+  severity_high       INTEGER NOT NULL DEFAULT 0,
+  severity_medium     INTEGER NOT NULL DEFAULT 0,
+  severity_low        INTEGER NOT NULL DEFAULT 0,
+  severity_unknown    INTEGER NOT NULL DEFAULT 0,
+  eff_confirmed       INTEGER NOT NULL DEFAULT 0,
+  eff_validated       INTEGER NOT NULL DEFAULT 0,
+  eff_probable        INTEGER NOT NULL DEFAULT 0,
+  eff_potential       INTEGER NOT NULL DEFAULT 0,
+  eff_needs           INTEGER NOT NULL DEFAULT 0,
+  eff_not_affected    INTEGER NOT NULL DEFAULT 0,
+  cat_os              INTEGER NOT NULL DEFAULT 0,
+  cat_application     INTEGER NOT NULL DEFAULT 0,
+  cat_service         INTEGER NOT NULL DEFAULT 0,
+  kev_count           INTEGER NOT NULL DEFAULT 0,
+  fix_available       INTEGER NOT NULL DEFAULT 0,
+  -- Asset-list aggregates (active = effective != not_affected).
+  asset_findings      INTEGER NOT NULL DEFAULT 0,
+  asset_actionable    INTEGER NOT NULL DEFAULT 0,
+  asset_critical      INTEGER NOT NULL DEFAULT 0,
+  asset_high          INTEGER NOT NULL DEFAULT 0,
+  asset_kev           INTEGER NOT NULL DEFAULT 0,
+  -- Overview aggregates (active findings, overview's actionable rule).
+  ov_total            INTEGER NOT NULL DEFAULT 0,
+  ov_actionable       INTEGER NOT NULL DEFAULT 0,
+  ov_needs            INTEGER NOT NULL DEFAULT 0,
+  ov_critical         INTEGER NOT NULL DEFAULT 0,
+  ov_high             INTEGER NOT NULL DEFAULT 0,
+  ov_medium           INTEGER NOT NULL DEFAULT 0,
+  ov_low              INTEGER NOT NULL DEFAULT 0,
+  ov_unknown          INTEGER NOT NULL DEFAULT 0,
+  ov_kev              INTEGER NOT NULL DEFAULT 0,
+  ov_app_findings     INTEGER NOT NULL DEFAULT 0,
+  ov_app_actionable   INTEGER NOT NULL DEFAULT 0,
+  ov_app_kev          INTEGER NOT NULL DEFAULT 0,
+  ov_os_findings      INTEGER NOT NULL DEFAULT 0,
+  ov_os_actionable    INTEGER NOT NULL DEFAULT 0,
+  app_discovered      INTEGER NOT NULL DEFAULT 0,
+  app_evaluated       INTEGER NOT NULL DEFAULT 0,
+  app_unmapped        INTEGER NOT NULL DEFAULT 0,
+  app_with_findings   INTEGER NOT NULL DEFAULT 0,
+  app_nvd_missing     INTEGER NOT NULL DEFAULT 0,
+  has_apps            INTEGER NOT NULL DEFAULT 0,
+  limitations_json    TEXT NOT NULL DEFAULT '[]',
+  errors_json         TEXT NOT NULL DEFAULT '[]',
+  incomplete_json     TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_rm_hosts_finished ON read_model_hosts(finished_at DESC);
+CREATE TABLE IF NOT EXISTS read_model_findings (
+  id                TEXT PRIMARY KEY,
+  host              TEXT NOT NULL,
+  report_id         TEXT NOT NULL DEFAULT '',
+  fingerprint       TEXT NOT NULL DEFAULT '',
+  cve               TEXT NOT NULL DEFAULT '',
+  asset             TEXT NOT NULL DEFAULT '',
+  product           TEXT NOT NULL DEFAULT '',
+  installed_version TEXT NOT NULL DEFAULT '',
+  ecosystem         TEXT NOT NULL DEFAULT '',
+  severity          TEXT NOT NULL DEFAULT '',
+  affected          TEXT NOT NULL DEFAULT '',
+  effective         TEXT NOT NULL DEFAULT '',
+  category          TEXT NOT NULL DEFAULT '',
+  kev               INTEGER NOT NULL DEFAULT 0,
+  fixed_version     TEXT NOT NULL DEFAULT '',
+  source            TEXT NOT NULL DEFAULT '',
+  advisory_id       TEXT NOT NULL DEFAULT '',
+  risk_score        REAL NOT NULL DEFAULT 0,
+  epss_score        REAL NOT NULL DEFAULT -1,
+  first_seen        TEXT NOT NULL DEFAULT '',
+  last_seen         TEXT NOT NULL DEFAULT '',
+  unverified        INTEGER NOT NULL DEFAULT 0,
+  position          INTEGER NOT NULL DEFAULT 0,
+  search_text       TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS read_model_finding_rows (
+  finding_id TEXT PRIMARY KEY,
+  row_json   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_host ON read_model_findings(host, position);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_effective ON read_model_findings(effective);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_severity ON read_model_findings(severity);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_category ON read_model_findings(category);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_kev ON read_model_findings(kev);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_risk ON read_model_findings(risk_score DESC);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_asset ON read_model_findings(asset);
+CREATE INDEX IF NOT EXISTS idx_rm_findings_fix ON read_model_findings(fixed_version);
+CREATE TABLE IF NOT EXISTS read_model_analyst (
+  finding_id    TEXT PRIMARY KEY,
+  applicability TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS read_model_pending (
+  host       TEXT PRIMARY KEY,
+  marked_at  TEXT NOT NULL,
+  reason     TEXT NOT NULL DEFAULT '',
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS read_model_meta (
+  k TEXT PRIMARY KEY,
+  v TEXT NOT NULL
+);
 `
 
 // OpenStore opens (and initialises) the cache at path.
@@ -554,6 +677,14 @@ func saveRun(ctx context.Context, db interface {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrRunOwnedByAnotherHost
+	}
+	// Mark the host dirty in the same transaction/connection as the run write.
+	// Read handlers project pending hosts before reading, so a crash or failed
+	// projection is repaired and never rendered as a silent zero.
+	if _, err := db.ExecContext(ctx, `INSERT INTO read_model_pending (host, marked_at, reason)
+		VALUES (?,?,?) ON CONFLICT(host) DO UPDATE SET marked_at=excluded.marked_at, reason=excluded.reason`,
+		rec.Host, time.Now().UTC().Format(time.RFC3339), "run "+rec.ID); err != nil {
+		return fmt.Errorf("mark read model pending: %w", err)
 	}
 	return nil
 }

@@ -46,6 +46,31 @@ jobs:
           # else fails the build, including file permissions and weak crypto.
           gosec -exclude=G104 -severity=medium -confidence=medium ./internal/vuln/...
 
+  read-model-scale:
+    name: Read model fleet-scale harness (10-10,000 endpoints)
+    # Weekly/manual capacity gate: the 10k synthetic fleet takes minutes and is
+    # sensitive to shared-runner CPU, so it reports on the scheduled run (or a
+    # manual dispatch) rather than blocking every pull request.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run fleet-scale read-model SLO harness
+        run: |
+          bash scripts/loadtest-read-model.sh 10,100,1000,10000 "$GITHUB_WORKSPACE/read-model-scale-results.txt" 3
+      - name: Upload scale report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: read-model-scale-report
+          path: read-model-scale-results.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
   image:
     name: Container image scan
     runs-on: ubuntu-latest

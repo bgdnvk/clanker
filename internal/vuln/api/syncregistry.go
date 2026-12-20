@@ -118,6 +118,23 @@ var (
 	epssFetchFunc = func(ctx context.Context) ([]intel.EPSSEntry, error) { return intel.NewFetcher().FetchEPSS(ctx) }
 )
 
+// syncOutcome carries the counts and mode a source reports for consolidated history.
+type syncOutcome struct {
+	Mode      string
+	TotalSeen int
+	Imported  int
+	Updated   int
+	Failed    int
+	Detail    string
+}
+
+func initialSyncMode(source string) string {
+	if source == "nvd" {
+		return "incremental"
+	}
+	return "full"
+}
+
 // syncOneSource runs one source's synchronization. It is the single entry
 // point for scheduled, manual and retried syncs, so duplicate prevention and
 // history recording are never bypassed.
@@ -131,6 +148,12 @@ func (s *Server) syncOneSource(ctx context.Context, source, trigger, actor strin
 	jobID := s.jobs.newID()
 	started := s.opts.Now()
 	jobCtx, cancel := context.WithCancel(ctx)
+	// Server shutdown cancels detached syncs even when the caller passed a
+	// non-cancellable request context (context.WithoutCancel).
+	stopShutdown := func() bool { return false }
+	if s.bgCtx != nil {
+		stopShutdown = context.AfterFunc(s.bgCtx, cancel)
+	}
 	s.registry.update(source, func(j *runningSync) {
 		*j = runningSync{
 			JobID: jobID, Source: source, Trigger: trigger, Actor: actor,
@@ -139,10 +162,11 @@ func (s *Server) syncOneSource(ctx context.Context, source, trigger, actor strin
 		}
 	})
 	seq, err := intel.RecordSyncRun(context.Background(), s.store.DB(), intel.SyncRun{
-		Source: source, Status: "running", Mode: "scheduled", StartedAt: started,
+		Source: source, Status: "running", Mode: initialSyncMode(source), StartedAt: started,
 		Trigger: trigger, Actor: actor,
 	})
 	if err != nil {
+		stopShutdown()
 		s.registry.finish(source)
 		cancel()
 		return "", false, err
@@ -152,44 +176,61 @@ func (s *Server) syncOneSource(ctx context.Context, source, trigger, actor strin
 	go func() { // #nosec G118 -- sync job must outlive the HTTP request; it is cancellable through the registry and its own job context
 		defer s.syncWG.Done()
 		defer cancel()
+		defer stopShutdown()
 		defer s.registry.finish(source)
 		defer s.invalidateIntelSnapshot()
 		// Stalled-job detection happens on read: a running row older than
 		// the stall threshold is closed as failed.
 		detail := ""
 		status := "ok"
-		total, imported, updated, failed := 0, 0, 0, 0
-		err := s.runSyncFor(jobCtx, source)
+		out := syncOutcome{Mode: initialSyncMode(source)}
+		result, err := s.runSyncFor(jobCtx, source)
+		if result.Mode != "" {
+			out = result
+		}
 		if jobCtx.Err() != nil {
 			status, detail = "cancelled", "cancelled by operator"
 		} else if err != nil {
 			status, detail = "failed", s.sanitizeSyncError(err)
+		} else if out.Detail != "" {
+			detail = out.Detail
 		}
 		if err == nil && status == "ok" {
-			// totals come from the per-source history below where available
 			s.registry.update(source, func(j *runningSync) { j.Status = "finalizing" })
 		}
-		_ = intel.FinishSyncRun(context.Background(), s.store.DB(), seq, status, total, imported, updated, failed, detail)
+		_ = intel.FinishSyncRun(context.Background(), s.store.DB(), seq, status, out.Mode,
+			out.TotalSeen, out.Imported, out.Updated, out.Failed, detail)
 	}()
 
 	return jobID, true, nil
 }
 
 // runSyncFor executes the actual work for one source.
-func (s *Server) runSyncFor(ctx context.Context, source string) error {
+func (s *Server) runSyncFor(ctx context.Context, source string) (syncOutcome, error) {
 	switch source {
 	case "kev":
-		return s.syncKEV(ctx, "kev")
+		n, err := s.syncKEV(ctx, "kev")
+		return syncOutcome{Mode: "full", TotalSeen: n, Imported: n}, err
 	case "epss":
-		return s.syncEPSS(ctx, "epss")
+		n, err := s.syncEPSS(ctx, "epss")
+		return syncOutcome{Mode: "full", TotalSeen: n, Imported: n}, err
 	case "nvd":
-		return s.syncNVDNow(ctx)
+		if err := s.syncNVDNow(ctx); err != nil {
+			return syncOutcome{Mode: "incremental"}, err
+		}
+		out := syncOutcome{Mode: "incremental"}
+		if st, ok, err := nvd.NewStore(s.store.DB()).LastSuccessfulSync(ctx, "cves"); err == nil && ok {
+			out.Mode = st.Mode
+			out.TotalSeen, out.Imported, out.Updated, out.Failed = st.TotalSeen, st.Imported, st.Updated, st.Failed
+		}
+		return out, nil
 	case "msrc":
-		return s.syncMSRCNow(ctx)
+		st, err := s.syncMSRCNow(ctx)
+		return syncOutcome{Mode: "full", TotalSeen: st.CVE, Imported: st.Documents, Updated: st.Fixes, Failed: len(st.Skipped)}, err
 	case "osv":
-		return fmt.Errorf("OSV advisories are fetched during assessments, not centrally synchronized on the server")
+		return syncOutcome{Mode: "n/a"}, fmt.Errorf("OSV advisories are fetched during assessments, not centrally synchronized on the server")
 	}
-	return fmt.Errorf("unknown intelligence source %q", source)
+	return syncOutcome{}, fmt.Errorf("unknown intelligence source %q", source)
 }
 
 // setProgress publishes one structured update into the registry.
@@ -208,38 +249,38 @@ func (s *Server) setProgress(source, status, stage string, percent int, bytes, e
 
 // syncKEV / syncEPSS download one feed with real byte progress and store it
 // transactionally. A failure keeps the previous dataset.
-func (s *Server) syncKEV(ctx context.Context, source string) error {
+func (s *Server) syncKEV(ctx context.Context, source string) (int, error) {
 	s.setProgress(source, "connecting", "connecting to cisa.gov", -1, 0, 0, 0, 0)
 	entries, err := kevFetchFunc(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	s.setProgress(source, "importing", "importing KEV records", -1, 0, 0, len(entries), len(entries))
 	if err := s.store.SaveKEV(ctx, entries); err != nil {
-		return err
+		return 0, err
 	}
 	if err := s.store.RecordSync(ctx, "KEV", len(entries), "CISA Known Exploited Vulnerabilities catalog"); err != nil {
-		return err
+		return 0, err
 	}
 	s.setProgress(source, "up_to_date", "up to date", 100, 0, 0, len(entries), len(entries))
-	return nil
+	return len(entries), nil
 }
 
-func (s *Server) syncEPSS(ctx context.Context, source string) error {
+func (s *Server) syncEPSS(ctx context.Context, source string) (int, error) {
 	s.setProgress(source, "connecting", "connecting to FIRST EPSS", -1, 0, 0, 0, 0)
 	entries, err := epssFetchFunc(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	s.setProgress(source, "importing", "importing EPSS scores", -1, 0, 0, len(entries), len(entries))
 	if err := s.store.SaveEPSS(ctx, entries, 5000); err != nil {
-		return err
+		return 0, err
 	}
 	if err := s.store.RecordSync(ctx, "EPSS", len(entries), "FIRST EPSS scores"); err != nil {
-		return err
+		return 0, err
 	}
 	s.setProgress(source, "up_to_date", "up to date", 100, 0, 0, len(entries), len(entries))
-	return nil
+	return len(entries), nil
 }
 
 func (s *Server) syncNVDNow(ctx context.Context) error {
@@ -266,16 +307,17 @@ func (s *Server) syncNVDNow(ctx context.Context) error {
 	}, os.Stderr)
 }
 
-func (s *Server) syncMSRCNow(ctx context.Context) error {
+func (s *Server) syncMSRCNow(ctx context.Context) (msrc.SyncState, error) {
 	s.setProgress("msrc", "connecting", "connecting to the Microsoft Security Update Guide", -1, 0, 0, 0, 0)
 	if err := msrc.EnsureSchema(s.store.DB()); err != nil {
-		return err
+		return msrc.SyncState{}, err
 	}
-	if _, err := msrcSyncFunc(ctx, s.store.DB(), msrc.SyncOptions{Months: msrc.DefaultMonths, Log: s.log}); err != nil {
-		return err
+	st, err := msrcSyncFunc(ctx, s.store.DB(), msrc.SyncOptions{Months: msrc.DefaultMonths, Log: s.log})
+	if err != nil {
+		return st, err
 	}
 	s.setProgress("msrc", "up_to_date", "up to date", 100, 0, 0, 0, 0)
-	return nil
+	return st, nil
 }
 
 // sanitizeSyncError strips anything credential-shaped from an error before it
@@ -363,7 +405,7 @@ func (s *Server) buildIntelSyncView(ctx context.Context) intelSyncView {
 	// Reap stalled jobs: a running history row older than 12h means the
 	// worker died mid-sync.
 	for _, seq := range s.stalledSyncRuns(ctx) {
-		_ = intel.FinishSyncRun(ctx, s.store.DB(), seq, "failed", 0, 0, 0, 0, "stalled: the synchronization worker died before finishing")
+		_ = intel.FinishSyncRun(ctx, s.store.DB(), seq, "failed", "", 0, 0, 0, 0, "stalled: the synchronization worker died before finishing")
 	}
 
 	view := intelSyncView{UpdatedAt: now}

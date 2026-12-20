@@ -690,7 +690,7 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 	cmd.Flags().StringVar(&agentVersion, "agent-version", os.Getenv("CLANKER_GUARD_AGENT_VERSION"),
 		"agent release version advertised in install commands (default: the tag in --release-base, else this build's version)")
 	cmd.Flags().StringVar(&trustedProxies, "trusted-proxies", os.Getenv("CLANKER_GUARD_TRUSTED_PROXIES"),
-		"comma-separated proxy IPs/CIDRs whose X-Forwarded-For is trusted (needed behind a TLS-terminating proxy so rate limits and logs see real client addresses)")
+		"comma-separated proxy IPs/CIDRs whose X-Forwarded-For/Proto headers are trusted (required behind a TLS-terminating proxy for real client IPs, Secure cookies, HSTS and HTTPS install URLs)")
 	common.register(cmd)
 	return cmd
 }

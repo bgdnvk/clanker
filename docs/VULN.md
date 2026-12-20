@@ -272,7 +272,9 @@ report, it cannot ask the endpoint to do anything.
 - **Lifecycle**: `service install|uninstall|start|stop|restart|status` and `doctor`
   (binary, enrollment, transport, server, credential, service, cache, queue).
 - **Signed releases**: `SHA256SUMS.sig` (Ed25519) is verified by the installer
-  against a pinned public key; a tampered artifact or manifest is refused.
+  against a pinned public key over HTTPS; the Linux/macOS installer fails closed
+  when the signature is missing (there is no unsigned or per-artifact checksum
+  fallback), and `scripts/build-agent-release.sh` refuses to build unsigned.
 - **Self-update**: the agent can replace itself, but only from the pinned
   signed release origin (Ed25519 + SHA-256 verified, atomic swap, watcher
   restart). Opt-in per endpoint (`enroll --auto-update`); `clanker-guard-agent

@@ -101,6 +101,12 @@ func (s *Server) reconcileReport(rep model.Report) (reopened, remediated int) {
 	// become an immutable historical trend snapshot. Incomplete/failed reports
 	// are skipped by FromReport.
 	s.recordVulnerabilitySnapshot(rep, reopened)
+	// Refresh the materialized read model before the upload/scan response is
+	// sent. If projection fails, the pending row remains and read handlers
+	// surface a read_model_lag error rather than serving stale zeros.
+	if err := s.ensureReadModel(context.Background()); err != nil {
+		s.log.Warn("refresh read model after report", "report", rep.ReportID, "err", err)
+	}
 	return reopened, remediated
 }
 

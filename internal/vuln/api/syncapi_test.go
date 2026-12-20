@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -125,6 +127,24 @@ func TestScheduledIntelligenceSyncRunsWhenDue(t *testing.T) {
 	}
 	if !byID["nvd"].DatasetAvailable {
 		t.Fatalf("nvd dataset must be marked available after a sync: %+v", byID["nvd"])
+	}
+	// Scheduled history must record the real trigger and non-zero totals for
+	// every source that imported records, not placeholder zeros.
+	for _, source := range []string{"kev", "epss", "nvd", "msrc"} {
+		rows, err := intel.SyncRunHistory(context.Background(), srv.store.DB(), intel.SyncRunFilter{Source: source, Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			t.Fatalf("%s sync history missing", source)
+		}
+		row := rows[0]
+		if row.Status != "ok" || row.Trigger != "scheduled" {
+			t.Fatalf("%s history status/trigger wrong: %+v", source, row)
+		}
+		if row.Imported == 0 && row.TotalSeen == 0 {
+			t.Fatalf("%s history totals are zero: %+v", source, row)
+		}
 	}
 }
 
@@ -353,6 +373,106 @@ func TestIntelSyncEndpoints(t *testing.T) {
 	if !foundOK {
 		t.Fatalf("history has no successful row: %+v", hist.Items)
 	}
+	for _, row := range hist.Items {
+		if row.Status == "ok" {
+			if row.Mode != "full" {
+				t.Fatalf("successful KEV sync mode = %q, want full", row.Mode)
+			}
+			if row.TotalSeen != 1 || row.Imported != 1 {
+				t.Fatalf("successful KEV sync totals = %+v, want total=1 imported=1", row)
+			}
+		}
+	}
+}
+
+// A manual sync accepted over real HTTP must keep running after the handler
+// returns. Go's HTTP server cancels r.Context() when ServeHTTP returns; the old
+// code derived the worker context from it and cancelled every manual sync.
+func TestManualIntelSyncSurvivesHTTPRequestCompletion(t *testing.T) {
+	srv, _ := newTestServer(t)
+	old := kevFetchFunc
+	t.Cleanup(func() { kevFetchFunc = old })
+	started := make(chan struct{})
+	release := make(chan struct{})
+	kevFetchFunc = func(ctx context.Context) ([]intel.KEVEntry, error) {
+		close(started)
+		select {
+		case <-release:
+			return []intel.KEVEntry{{CVEID: "CVE-2026-0001", DateAdded: "2026-11-01"}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	resp, err := ts.Client().Post(ts.URL+"/api/intel/sync/kev", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST sync: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("start sync status = %d, want 202", resp.StatusCode)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync worker did not start")
+	}
+	// Give net/http a moment to finish ServeHTTP and cancel its request context;
+	// releasing the fake fetch now proves the worker was not cancelled with it.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	srv.syncWG.Wait()
+
+	var hist struct {
+		Items []intel.SyncRunRow `json:"items"`
+	}
+	if rec := doJSON(t, srv.Handler(), "GET", "/api/intel/sync/history?source=kev", nil, &hist); rec.Code != http.StatusOK {
+		t.Fatalf("history: %d", rec.Code)
+	}
+	if len(hist.Items) == 0 {
+		t.Fatal("manual sync did not record history")
+	}
+	row := hist.Items[0]
+	if row.Status != "ok" {
+		t.Fatalf("manual sync status = %q, want ok: %+v", row.Status, row)
+	}
+	if row.Trigger != "manual" || row.Mode != "full" {
+		t.Fatalf("manual sync metadata wrong: trigger=%q mode=%q", row.Trigger, row.Mode)
+	}
+	if row.TotalSeen != 1 || row.Imported != 1 || row.Failed != 0 {
+		t.Fatalf("manual sync totals wrong: %+v", row)
+	}
+	if strings.Contains(row.Detail, "cancel") {
+		t.Fatalf("manual sync was cancelled: %+v", row)
+	}
+}
+
+// Closing the server cancels detached sync workers instead of leaking them.
+func TestServerCloseCancelsDetachedSync(t *testing.T) {
+	srv, _ := newTestServer(t)
+	old := kevFetchFunc
+	t.Cleanup(func() { kevFetchFunc = old })
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	kevFetchFunc = func(ctx context.Context) ([]intel.KEVEntry, error) {
+		close(started)
+		<-ctx.Done()
+		close(stopped)
+		return nil, ctx.Err()
+	}
+	if _, ok, err := srv.syncOneSource(context.Background(), "kev", "manual", "tester"); err != nil || !ok {
+		t.Fatalf("start sync: started=%v err=%v", ok, err)
+	}
+	<-started
+	_ = srv.Close()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server shutdown did not cancel the sync context")
+	}
+	srv.syncWG.Wait()
 }
 
 // TestIntelSyncStatusDerivation pins the user-facing lifecycle: a source

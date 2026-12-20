@@ -19,8 +19,10 @@
 #   --yes               non-interactive (accepted for scripted use; this installer never prompts)
 #
 # Security properties:
+#   * Refuses unsigned releases: the release manifest must carry a valid Ed25519
+#     signature from the pinned key, over HTTPS, before any artifact is trusted.
 #   * Never executes an unverified download: the artifact is checked against the
-#     published SHA-256 before it is moved into place.
+#     signed SHA-256 manifest before it is moved into place.
 #   * With --server, the endpoint enrolls and reports its findings and status to
 #     that server only, and installs a background service so the dashboard can
 #     ask it for scans (--no-service opts out). Without --server nothing is
@@ -127,10 +129,13 @@ agent_config_path() {
 
 verify_manifest_signature() {
   local dir="$1"
+  if [ ! -s "$dir/SHA256SUMS" ]; then
+    echo "error: this release publishes no SHA256SUMS manifest; refusing to install" >&2
+    return 3
+  fi
   if [ ! -s "$dir/SHA256SUMS.sig" ]; then
-    echo "warning: this release publishes no SHA256SUMS.sig; only SHA-256 integrity is verified." >&2
-    echo "warning: obtain the installer and checksums over a trusted channel if that matters here." >&2
-    return 0
+    echo "error: this release publishes no SHA256SUMS.sig; refusing to install an unsigned release" >&2
+    return 3
   fi
   if ! command -v openssl >/dev/null 2>&1; then
     echo "error: openssl is required to verify the release signature; refusing to install" >&2
@@ -158,18 +163,23 @@ stage() {
 
 fetch() {
   local url="$1" dest="$2"
+  case "$url" in
+    https://*) ;;
+    *)
+      echo "error: release downloads require HTTPS; refusing $url" >&2
+      return 3 ;;
+  esac
   if command -v curl >/dev/null 2>&1; then
     if [ -t 2 ]; then
       # Interactive: show a progress bar. Never pass an empty optional
-      # argument to curl — it reads an empty string as a URL.
-      curl -fL --progress-bar --proto '=https' --tlsv1.2 -o "$dest" "$url" ||
-        curl -fL --progress-bar -o "$dest" "$url"
+      # argument to curl — it reads an empty string as a URL. There is no
+      # plain-HTTP or protocol-downgrade retry here by design.
+      curl -fL --progress-bar --proto '=https' --tlsv1.2 -o "$dest" "$url"
     else
-      curl -fsSL --proto '=https' --tlsv1.2 -o "$dest" "$url" 2>/dev/null ||
-        curl -fsSL -o "$dest" "$url"
+      curl -fsSL --proto '=https' --tlsv1.2 -o "$dest" "$url"
     fi
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" "$url"
+    wget --https-only --secure-protocol=TLSv1_2 -qO "$dest" "$url"
   else
     echo "error: neither curl nor wget is available" >&2
     exit 3
@@ -180,10 +190,6 @@ verify() {
   local artifact="$1" sums="$2" name="$3"
   local expected actual
   expected="$(awk -v n="$name" '$2 == n {print $1}' "$sums" | head -n1)"
-  if [ -z "$expected" ]; then
-    # support the "<hash>  <file>" form directly next to the artifact
-    expected="$(awk '{print $1}' "$sums" | head -n1)"
-  fi
   if [ -z "$expected" ]; then
     echo "error: no checksum found for ${name}; refusing to install" >&2
     exit 3
@@ -206,29 +212,20 @@ verify() {
 echo "clanker-guard-agent ${VERSION} (${OS}/${ARCH})"
 stage "downloading the agent (${URL_BASE}/${ARTIFACT})"
 fetch "${URL_BASE}/${ARTIFACT}" "$TMPDIR_GUARD/$ARTIFACT"
-stage "verifying the release checksum"
-# Trust order matters: the aggregate manifest, when signed, is the only source of
-# truth. A per-artifact .sha256 next to a signed manifest would let a compromised
-# origin swap the artifact and its local checksum together.
-fetch "${URL_BASE}/SHA256SUMS" "$TMPDIR_GUARD/SHA256SUMS" || true
-fetch "${URL_BASE}/SHA256SUMS.sig" "$TMPDIR_GUARD/SHA256SUMS.sig" || true
-if [ -s "$TMPDIR_GUARD/SHA256SUMS" ] && [ -s "$TMPDIR_GUARD/SHA256SUMS.sig" ]; then
-  verify_manifest_signature "$TMPDIR_GUARD" || exit 3
-  verify "$TMPDIR_GUARD/$ARTIFACT" "$TMPDIR_GUARD/SHA256SUMS" "$ARTIFACT"
-elif [ -s "$TMPDIR_GUARD/SHA256SUMS" ]; then
-  verify_manifest_signature "$TMPDIR_GUARD" || exit 3
-  verify "$TMPDIR_GUARD/$ARTIFACT" "$TMPDIR_GUARD/SHA256SUMS" "$ARTIFACT"
-else
-  # Unsigned release: fall back to the per-artifact checksum, which the warning
-  # above already framed as integrity-only, not authenticity.
-  fetch "${URL_BASE}/${ARTIFACT}.sha256" "$TMPDIR_GUARD/$ARTIFACT.sha256" || true
-  if [ -s "$TMPDIR_GUARD/$ARTIFACT.sha256" ]; then
-    verify "$TMPDIR_GUARD/$ARTIFACT" "$TMPDIR_GUARD/$ARTIFACT.sha256" "$ARTIFACT"
-  else
-    echo "error: no checksums published for ${ARTIFACT}; refusing to install" >&2
-    exit 3
-  fi
+stage "verifying the signed release manifest"
+# The signed aggregate manifest is the only source of truth. There is no
+# unsigned manifest or per-artifact checksum fallback: a compromised origin or
+# mirror must not be able to swap the artifact and its checksum together.
+if ! fetch "${URL_BASE}/SHA256SUMS" "$TMPDIR_GUARD/SHA256SUMS"; then
+  echo "error: could not download the signed SHA256SUMS manifest for ${VERSION}; refusing to install" >&2
+  exit 3
 fi
+if ! fetch "${URL_BASE}/SHA256SUMS.sig" "$TMPDIR_GUARD/SHA256SUMS.sig"; then
+  echo "error: this release has no SHA256SUMS.sig signature; refusing to install" >&2
+  exit 3
+fi
+verify_manifest_signature "$TMPDIR_GUARD" || exit 3
+verify "$TMPDIR_GUARD/$ARTIFACT" "$TMPDIR_GUARD/SHA256SUMS" "$ARTIFACT"
 
 stage "installing to $BIN_DIR"
 install -m 0755 "$TMPDIR_GUARD/$ARTIFACT" "$BIN_DIR/clanker-guard-agent"

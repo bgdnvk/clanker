@@ -212,7 +212,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, value 
 		MaxAge:   int(expires.Sub(s.opts.Now()).Seconds()),
 		HttpOnly: true, // unreadable from JavaScript, so XSS cannot exfiltrate it
 		SameSite: http.SameSiteStrictMode,
-		Secure:   requestIsHTTPS(r),
+		Secure:   s.requestIsHTTPS(r),
 	})
 }
 
@@ -225,7 +225,7 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 		Expires:  time.Unix(0, 0),
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		Secure:   requestIsHTTPS(r),
+		Secure:   s.requestIsHTTPS(r),
 	})
 }
 
@@ -269,11 +269,20 @@ func cookieMutationAllowed(r *http.Request) bool {
 	}
 }
 
-func requestIsHTTPS(r *http.Request) bool {
+// requestIsHTTPS reports whether the browser-facing request arrived over HTTPS.
+// Behind a TLS-terminating proxy the forwarded scheme is only believed when the
+// immediate peer is in the configured trusted-proxy list; any client can send
+// X-Forwarded-Proto, so trusting it unconditionally would let an HTTP request
+// spoof Secure cookies, HSTS, and install-command URLs.
+func (s *Server) requestIsHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	// Behind a TLS-terminating proxy the cookie still needs the Secure flag.
+	peer := hostOnly(r.RemoteAddr)
+	ip := net.ParseIP(peer)
+	if ip == nil || s == nil || !s.isTrustedProxy(ip) {
+		return false
+	}
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
 }
 

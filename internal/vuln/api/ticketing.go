@@ -369,7 +369,7 @@ func (s *Server) ticketingFindingForRequest(w http.ResponseWriter, r *http.Reque
 		if errors.Is(err, errFindingNotFound) {
 			writeError(w, http.StatusNotFound, "finding_not_found", "no finding with that identifier in the stored assessments")
 		} else {
-			writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+			s.writeDatasetError(w, err)
 		}
 		return ticketing.Finding{}, nil, false
 	}
@@ -515,7 +515,7 @@ func (s *Server) handleGitHubCreateTicket(w http.ResponseWriter, r *http.Request
 		if errors.Is(ferr, errFindingNotFound) {
 			writeError(w, http.StatusNotFound, "finding_not_found", "no finding with that identifier in the stored assessments")
 		} else {
-			writeError(w, http.StatusInternalServerError, "dataset_error", ferr.Error())
+			s.writeDatasetError(w, ferr)
 		}
 		return
 	}
@@ -757,7 +757,7 @@ func (s *Server) handleTicketingLinkTicket(w http.ResponseWriter, r *http.Reques
 		if errors.Is(err, errFindingNotFound) {
 			writeError(w, http.StatusNotFound, "finding_not_found", "no finding with that identifier in the stored assessments")
 		} else {
-			writeError(w, http.StatusInternalServerError, "dataset_error", err.Error())
+			s.writeDatasetError(w, err)
 		}
 		return
 	}
