@@ -18,6 +18,7 @@ const PAGES: { path: string; name: string }[] = [
   { path: "/settings?tab=agents", name: "settings agents" },
   { path: "/settings?tab=improvement", name: "settings improvement" },
   { path: "/settings?tab=access", name: "settings access" },
+  { path: "/account", name: "profile and account" },
 ];
 
 for (const p of PAGES) {

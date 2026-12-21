@@ -59,6 +59,13 @@ type Manager struct {
 	WatcherStartTimeout time.Duration
 
 	goos string
+	// systemdSystem selects a system-wide systemd unit. Root installations
+	// (for example `su -` on a server with no root user manager) need this:
+	// `systemctl --user` is unavailable in that session, which previously left
+	// the endpoint installed without a running service.
+	systemdSystem bool
+	// systemUnitDir overrides /etc/systemd/system for tests.
+	systemUnitDir string
 }
 
 // NewWithOS returns a manager for a specific platform (tests and embedded
@@ -79,6 +86,7 @@ func New(exePath, configPath string) *Manager {
 		StopWatcher:         stopWatcherForConfig,
 		WatcherStartTimeout: 2 * time.Second,
 		goos:                runtime.GOOS,
+		systemdSystem:       runtime.GOOS == "linux" && os.Geteuid() == 0,
 	}
 }
 
@@ -149,7 +157,7 @@ func (m *Manager) Uninstall(ctx context.Context) (Status, error) {
 func (m *Manager) Start(ctx context.Context) error {
 	switch m.goos {
 	case "linux":
-		_, err := m.Run(ctx, "systemctl", "--user", "start", Name+".service")
+		_, err := m.systemctl(ctx, "start", Name+".service")
 		return err
 	case "darwin":
 		plist, err := m.launchdPlistPath()
@@ -169,7 +177,7 @@ func (m *Manager) Start(ctx context.Context) error {
 func (m *Manager) Stop(ctx context.Context) error {
 	switch m.goos {
 	case "linux":
-		_, err := m.Run(ctx, "systemctl", "--user", "stop", Name+".service")
+		_, err := m.systemctl(ctx, "stop", Name+".service")
 		return err
 	case "darwin":
 		plist, err := m.launchdPlistPath()
@@ -226,7 +234,7 @@ func (m *Manager) waitWatcherStopped(ctx context.Context) error {
 func (m *Manager) Restart(ctx context.Context) error {
 	switch m.goos {
 	case "linux":
-		_, err := m.Run(ctx, "systemctl", "--user", "restart", Name+".service")
+		_, err := m.systemctl(ctx, "restart", Name+".service")
 		return err
 	default:
 		// launchd and schtasks have no restart verb; stop then start is equivalent.
@@ -254,6 +262,13 @@ func (m *Manager) Current(ctx context.Context) Status {
 // ---------------------------------------------------------------- systemd ---
 
 func (m *Manager) systemdUnitPath() (string, error) {
+	if m.systemdSystem {
+		dir := m.systemUnitDir
+		if dir == "" {
+			dir = "/etc/systemd/system"
+		}
+		return filepath.Join(dir, Name+".service"), nil
+	}
 	home, err := m.home()
 	if err != nil {
 		return "", err
@@ -266,9 +281,23 @@ func (m *Manager) systemdUnitPath() (string, error) {
 	return filepath.Join(base, "systemd", "user", Name+".service"), nil
 }
 
+// systemctl invokes the service manager for this installation: the system
+// manager when running as root, or the per-user manager otherwise.
+func (m *Manager) systemctl(ctx context.Context, args ...string) (string, error) {
+	if m.systemdSystem {
+		return m.Run(ctx, "systemctl", args...)
+	}
+	full := append([]string{"--user"}, args...)
+	return m.Run(ctx, "systemctl", full...)
+}
+
 // SystemdUnit is the unit content. Exported for tests and for operators who want
 // to see exactly what gets written.
 func (m *Manager) SystemdUnit() string {
+	wantedBy := "default.target"
+	if m.systemdSystem {
+		wantedBy = "multi-user.target"
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Clanker Guard endpoint agent
 Documentation=https://github.com/derekzacharias/clanker-guard-agent
@@ -283,8 +312,8 @@ RestartSec=10
 Nice=10
 
 [Install]
-WantedBy=default.target
-`, m.ExePath, m.ConfigPath)
+WantedBy=%s
+`, m.ExePath, m.ConfigPath, wantedBy)
 }
 
 func (m *Manager) installSystemdUser(ctx context.Context) (Status, error) {
@@ -292,37 +321,48 @@ func (m *Manager) installSystemdUser(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{Platform: m.goos}, err
 	}
-	if _, err := m.Run(ctx, "systemctl", "--user", "show-environment"); err != nil {
-		// No user manager (containers, minimal images). Say so instead of writing
-		// a unit nothing will ever load.
-		return Status{Platform: m.goos}, fmt.Errorf("%w: systemctl --user is not available: %v", ErrUnsupported, err)
+	if _, err := m.systemctl(ctx, "show-environment"); err != nil {
+		// No manager (containers, minimal images). Say so instead of writing a
+		// unit nothing will ever load.
+		kind := "systemctl --user"
+		if m.systemdSystem {
+			kind = "systemctl"
+		}
+		return Status{Platform: m.goos}, fmt.Errorf("%w: %s is not available: %v", ErrUnsupported, kind, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(unitPath), 0o700); err != nil {
+	dirMode := os.FileMode(0o700)
+	fileMode := os.FileMode(0o600)
+	if m.systemdSystem {
+		dirMode, fileMode = 0o755, 0o644
+	}
+	if err := os.MkdirAll(filepath.Dir(unitPath), dirMode); err != nil {
 		return Status{Platform: m.goos}, fmt.Errorf("create %s: %w", filepath.Dir(unitPath), err)
 	}
-	if err := os.WriteFile(unitPath, []byte(m.SystemdUnit()), 0o600); err != nil {
+	if err := os.WriteFile(unitPath, []byte(m.SystemdUnit()), fileMode); err != nil {
 		return Status{Platform: m.goos}, err
 	}
-	if _, err := m.Run(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+	if _, err := m.systemctl(ctx, "daemon-reload"); err != nil {
 		return Status{Platform: m.goos, Path: unitPath}, err
 	}
-	if _, err := m.Run(ctx, "systemctl", "--user", "enable", "--now", Name+".service"); err != nil {
+	if _, err := m.systemctl(ctx, "enable", "--now", Name+".service"); err != nil {
 		return Status{Platform: m.goos, Path: unitPath}, err
 	}
 	// `enable --now` is a no-op for a unit that is already running, so an upgraded binary would keep
 	// sitting on disk while the old build held the connection. Restart explicitly: an install over an
 	// existing install must take effect, which is exactly what an agent upgrade is.
-	if _, err := m.Run(ctx, "systemctl", "--user", "restart", Name+".service"); err != nil {
+	if _, err := m.systemctl(ctx, "restart", Name+".service"); err != nil {
 		return Status{Platform: m.goos, Path: unitPath, Installed: true, Enabled: true,
 			Detail: "installed, but the restart failed: " + shortErr(err)}, err
 	}
-	// Without lingering the unit stops when the last session closes, which is the
-	// exact "it went offline" complaint this is here to prevent. Not fatal: some
-	// systems disallow it, and the service is still running for this session.
+	// Without lingering a user unit stops when the last session closes, which is
+	// the exact "it went offline" complaint this is here to prevent. A system
+	// unit (root) does not need lingering. Not fatal: some systems disallow it.
 	detail := ""
-	if u, err := user.Current(); err == nil {
-		if _, err := m.Run(ctx, "loginctl", "enable-linger", u.Username); err != nil {
-			detail = "warning: loginctl enable-linger failed; the service stops when you log out"
+	if !m.systemdSystem {
+		if u, err := user.Current(); err == nil {
+			if _, err := m.Run(ctx, "loginctl", "enable-linger", u.Username); err != nil {
+				detail = "warning: loginctl enable-linger failed; the service stops when you log out"
+			}
 		}
 	}
 	st := m.systemdStatus(ctx)
@@ -335,11 +375,11 @@ func (m *Manager) uninstallSystemdUser(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{Platform: m.goos}, err
 	}
-	_, _ = m.Run(ctx, "systemctl", "--user", "disable", "--now", Name+".service")
+	_, _ = m.systemctl(ctx, "disable", "--now", Name+".service")
 	if err := os.Remove(unitPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Status{Platform: m.goos, Path: unitPath}, err
 	}
-	_, _ = m.Run(ctx, "systemctl", "--user", "daemon-reload")
+	_, _ = m.systemctl(ctx, "daemon-reload")
 	return Status{Platform: m.goos, Path: unitPath, Installed: false}, nil
 }
 
@@ -352,10 +392,10 @@ func (m *Manager) systemdStatus(ctx context.Context) Status {
 	if _, err := os.Stat(unitPath); err == nil {
 		st.Installed = true
 	}
-	if out, err := m.Run(ctx, "systemctl", "--user", "is-enabled", Name+".service"); err == nil {
+	if out, err := m.systemctl(ctx, "is-enabled", Name+".service"); err == nil {
 		st.Enabled = strings.TrimSpace(out) == "enabled"
 	}
-	if out, err := m.Run(ctx, "systemctl", "--user", "is-active", Name+".service"); err == nil {
+	if out, err := m.systemctl(ctx, "is-active", Name+".service"); err == nil {
 		st.Running = strings.TrimSpace(out) == "active"
 	}
 	return st

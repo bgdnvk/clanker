@@ -426,3 +426,49 @@ func TestWindowsUninstallTerminatesHeadlessWatcher(t *testing.T) {
 		t.Fatalf("StopWatcher calls = %d, want 1", stopped)
 	}
 }
+
+func TestRootInstallUsesSystemdSystemUnit(t *testing.T) {
+	m, f, home := newManager(t, "linux")
+	m.systemdSystem = true
+	m.systemUnitDir = filepath.Join(home, "etc-systemd-system")
+	status, err := m.Install(context.Background())
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	unitPath := filepath.Join(m.systemUnitDir, "clanker-guard-agent.service")
+	body, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatalf("system unit not written: %v", err)
+	}
+	if !strings.Contains(string(body), "WantedBy=multi-user.target") || strings.Contains(string(body), "default.target") {
+		t.Fatalf("system unit target is wrong:\n%s", body)
+	}
+	joined := ""
+	for _, c := range f.calls {
+		joined += strings.Join(c, " ") + "\n"
+	}
+	for _, want := range []string{
+		"systemctl daemon-reload",
+		"systemctl enable --now clanker-guard-agent.service",
+		"systemctl restart clanker-guard-agent.service",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing system call %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "--user") {
+		t.Fatalf("root/system install must not call systemctl --user:\n%s", joined)
+	}
+	if strings.Contains(joined, "loginctl enable-linger") {
+		t.Fatalf("system unit must not require linger:\n%s", joined)
+	}
+	if status.Path != unitPath {
+		t.Fatalf("status path = %q, want %q", status.Path, unitPath)
+	}
+	if _, err := m.Uninstall(context.Background()); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	if _, err := os.Stat(unitPath); !os.IsNotExist(err) {
+		t.Fatalf("system unit survived uninstall: %v", err)
+	}
+}

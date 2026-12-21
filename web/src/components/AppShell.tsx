@@ -1,7 +1,6 @@
 import {
   KeyRound,
   LayoutDashboard,
-  LogOut,
   Menu,
   Moon,
   Plus,
@@ -17,7 +16,8 @@ import {
 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, navigate, usePathname } from "../lib/router";
-import { applyTheme, resolveInitialTheme, type Theme } from "../lib/theme";
+import { useTheme } from "../lib/useTheme";
+import { UserProfileMenu } from "./UserProfileMenu";
 import { Brand } from "./Brand";
 import { Button } from "./ui/Button";
 import { AskGuard } from "./AskGuard";
@@ -44,8 +44,9 @@ const ADMIN_NAV = [{ to: "/settings", label: "Administration", icon: SettingsIco
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const [theme, setTheme] = useState<Theme>(() => resolveInitialTheme());
+  const { theme, toggleTheme } = useTheme();
   const [mobileNav, setMobileNav] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [authNeeded, setAuthNeeded] = useState(false);
@@ -58,12 +59,29 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [sessionReady, setSessionReady] = useState(false);
 
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
-
-  useEffect(() => {
     setMobileNav(false);
   }, [pathname]);
+
+  // The account page and profile dialogs may update the signed-in person's
+  // name or email; refresh the session data so the header updates immediately.
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => {
+      api
+        .session()
+        .then((s) => {
+          if (!cancelled) setSession(s);
+        })
+        .catch(() => {
+          /* keep the previous label; a later request will recover */
+        });
+    };
+    window.addEventListener("guard:account-updated", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("guard:account-updated", refresh);
+    };
+  }, []);
 
   // Resolve the authentication model before painting data: a password-protected
   // server redirects to /login, a token-only server keeps the unlock dialog, and
@@ -152,6 +170,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   async function signOut() {
+    if (signingOut) return;
+    setSigningOut(true);
     try {
       await api.logout();
     } catch {
@@ -159,7 +179,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     }
     setToken("");
     setSession(null);
+    setAuthNeeded(false);
+    setAuthVersion((v) => v + 1);
     navigate("/login", { replace: true });
+    setSigningOut(false);
   }
 
 
@@ -287,19 +310,24 @@ export function AppShell({ children }: { children: ReactNode }) {
             </Button>
 
             <span className="mx-1 hidden h-6 w-px bg-border sm:block" aria-hidden="true" />
-            {/* A password session shows who is signed in and offers sign-out;
-                a token-authenticated browser keeps the key button so the token
-                can be replaced or cleared. */}
-            {session?.authenticated && session.username ? (
-              <div className="flex items-center gap-1">
-                <span className="hidden max-w-32 truncate text-xs text-muted sm:inline" title={`${session.username} (${session.role || "?" })`}>
-                  {session.username}
-                  {session.role ? <span className="text-subtle"> · {session.role}</span> : null}
-                </span>
-                <Button variant="ghost" size="sm" onClick={signOut} aria-label="Sign out" title="Sign out">
-                  <LogOut className="h-4 w-4" aria-hidden="true" />
-                </Button>
-              </div>
+            {session?.authenticated ? (
+              <UserProfileMenu
+                user={{
+                  displayName:
+                    session.full_name?.trim() || session.username?.trim() || "Account",
+                  fullName: session.full_name,
+                  email: session.email,
+                  organization: session.organization,
+                  username: session.username,
+                  role: session.role,
+                  application: "Clanker Guard",
+                  permissions: session.permissions,
+                }}
+                theme={theme}
+                onToggleTheme={toggleTheme}
+                onSignOut={signOut}
+                signingOut={signingOut}
+              />
             ) : (
               <Button
                 variant="ghost"
@@ -315,19 +343,20 @@ export function AppShell({ children }: { children: ReactNode }) {
               </Button>
             )}
 
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            <button
+              type="button"
+              className="profile-theme-toggle"
+              data-testid="theme-toggle"
+              onClick={toggleTheme}
               aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
               title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
             >
               {theme === "dark" ? (
-                <Sun className="h-4 w-4" aria-hidden="true" />
+                <Sun className="size-[17px]" strokeWidth={1.85} aria-hidden="true" />
               ) : (
-                <Moon className="h-4 w-4" aria-hidden="true" />
+                <Moon className="size-[17px]" strokeWidth={1.85} aria-hidden="true" />
               )}
-            </Button>
+            </button>
 
             {/* The sidebar carries the primary action from lg up; below that this
                 is the only visible entry point. */}

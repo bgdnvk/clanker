@@ -72,7 +72,8 @@ test.describe("password sign-in", () => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(BASE + "/");
 
-    await page.getByRole("button", { name: /Sign out/i }).click();
+    await page.getByTestId("profile-menu-trigger").click();
+    await page.getByRole("menuitem", { name: /Sign Out/i }).click();
     await expect(page).toHaveURL(/\/login/);
 
     // The cookie is gone and the API refuses the browser again.

@@ -31,11 +31,14 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Role     string `json:"role"`
+		Username     string `json:"username"`
+		Password     string `json:"password"`
+		Role         string `json:"role"`
+		FullName     string `json:"full_name"`
+		Email        string `json:"email"`
+		Organization string `json:"organization"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
 		return
 	}
@@ -44,7 +47,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_role", err.Error())
 		return
 	}
-	user, err := s.auth.AddUser(body.Username, body.Password, role)
+	user, err := s.auth.AddUserProfile(body.Username, body.Password, role, body.FullName, body.Email, body.Organization)
 	if err != nil {
 		writeError(w, userErrorStatus(err), "user_error", err.Error())
 		return

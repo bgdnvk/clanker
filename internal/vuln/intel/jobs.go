@@ -21,7 +21,7 @@ const (
 // Job is one scan request and its progress.
 type Job struct {
 	ID          string     `json:"id"`
-	Kind        string     `json:"kind"` // local | network | sbom
+	Kind        string     `json:"kind"` // local | network | sbom | endpoint | feeds
 	Status      string     `json:"status"`
 	Host        string     `json:"host,omitempty"`
 	StartedAt   time.Time  `json:"started_at"`
@@ -42,6 +42,48 @@ func (s *Store) CreateJob(ctx context.Context, j Job) error {
 		j.ID, j.Kind, j.Status, j.Host, ts(j.StartedAt), nullTimePtr(j.FinishedAt),
 		j.Stage, j.StageDetail, j.Percent, j.Error, j.ReportID, j.Request)
 	return err
+}
+
+// UpsertJobTx inserts a job or updates an existing row in the caller's
+// transaction. It lets a report receipt and its job outcome commit together, so
+// a stored scan can never be missing its job record. An existing job keeps its
+// original start time and any earlier report link when the update leaves those
+// fields empty.
+func UpsertJobTx(ctx context.Context, tx *sql.Tx, j Job) error {
+	if j.StartedAt.IsZero() {
+		j.StartedAt = time.Now().UTC()
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO scan_jobs
+		(id, kind, status, host, started_at, finished_at, stage, stage_detail, percent, error, report_id, request)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET
+			kind = excluded.kind,
+			status = excluded.status,
+			host = CASE WHEN excluded.host <> '' THEN excluded.host ELSE scan_jobs.host END,
+			started_at = CASE WHEN scan_jobs.started_at <> '' THEN scan_jobs.started_at ELSE excluded.started_at END,
+			finished_at = excluded.finished_at,
+			stage = excluded.stage,
+			stage_detail = excluded.stage_detail,
+			percent = excluded.percent,
+			error = excluded.error,
+			report_id = CASE WHEN excluded.report_id <> '' THEN excluded.report_id ELSE scan_jobs.report_id END,
+			request = CASE WHEN excluded.request <> '' THEN excluded.request ELSE scan_jobs.request END`,
+		j.ID, j.Kind, j.Status, j.Host, ts(j.StartedAt), nullTimePtr(j.FinishedAt),
+		j.Stage, j.StageDetail, j.Percent, j.Error, j.ReportID, j.Request)
+	return err
+}
+
+// UpsertJob is UpsertJobTx outside an explicit transaction.
+func (s *Store) UpsertJob(ctx context.Context, j Job) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := UpsertJobTx(ctx, tx, j); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // UpdateJobProgress writes a progress tick for a job that is still running.
@@ -125,12 +167,27 @@ func (s *Store) GetJob(ctx context.Context, id string) (*Job, error) {
 
 // ListJobs returns recent jobs, newest first.
 func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
+	return s.listJobs(ctx, limit, false)
+}
+
+// ListScanJobs returns recent assessment jobs, newest first. Feed-sync jobs
+// share the jobs table for progress tracking but are not scans, so they must
+// not appear as the "last scan job" in the dashboard.
+func (s *Store) ListScanJobs(ctx context.Context, limit int) ([]Job, error) {
+	return s.listJobs(ctx, limit, true)
+}
+
+func (s *Store) listJobs(ctx context.Context, limit int, excludeFeeds bool) ([]Job, error) {
 	if limit <= 0 {
 		limit = 50
 	}
+	where := ""
+	if excludeFeeds {
+		where = " WHERE kind <> 'feeds'"
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, kind, status, COALESCE(host,''), started_at,
 		finished_at, COALESCE(stage,''), COALESCE(stage_detail,''), percent, COALESCE(error,''),
-		COALESCE(report_id,''), COALESCE(request,'') FROM scan_jobs ORDER BY started_at DESC LIMIT ?`, limit)
+		COALESCE(report_id,''), COALESCE(request,'') FROM scan_jobs`+where+` ORDER BY started_at DESC, rowid DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

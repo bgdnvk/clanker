@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -566,11 +567,16 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 
 	// /proc cannot count Windows watchers. The exclusive lock checked
 	// above already identifies the sole watcher for this configuration.
+	duplicates := 0
 	if runtime.GOOS != "windows" {
-		if n := duplicateProcesses(); n > 1 {
-			record("Duplicate processes", "fail", fmt.Sprintf("%d agent processes are running; stop the extras", n), agent.ExitGeneral)
-		} else {
-			record("Duplicate processes", "pass", "one agent process", agent.ExitOK)
+		duplicates = duplicateProcesses()
+		switch {
+		case duplicates > 1:
+			record("Duplicate processes", "fail", fmt.Sprintf("%d agent watcher processes are running; stop the extras", duplicates), agent.ExitGeneral)
+		case duplicates == 1:
+			record("Duplicate processes", "pass", "one watcher process", agent.ExitOK)
+		default:
+			record("Duplicate processes", "pass", "no duplicate agent processes", agent.ExitOK)
 		}
 	}
 
@@ -593,7 +599,18 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 	case agent.ExitPermissions:
 		out.Action = "Tighten permissions: chmod 600 " + configPath
 	case agent.ExitDegraded:
-		out.Action = "Review the warnings above; the agent still assesses, but reachability may be limited."
+		switch {
+		case duplicates > 1:
+			out.Action = fmt.Sprintf("Stop the extra agent watcher processes (%d running), then run health again.", duplicates)
+		case !svc.Installed:
+			out.Action = "Install the background service so this endpoint stays reachable: clanker-guard-agent service install (as root this installs a system unit), then verify with clanker-guard-agent health."
+		default:
+			out.Action = "Review the warnings above; the agent still assesses, but reachability may be limited."
+		}
+	case agent.ExitGeneral:
+		if duplicates > 1 {
+			out.Action = fmt.Sprintf("Stop the extra agent watcher processes (%d running), then run health again.", duplicates)
+		}
 	}
 	return out
 }
@@ -672,29 +689,90 @@ func humanAgeS(seconds int64) string {
 	}
 }
 
+// duplicateProcesses counts OTHER long-lived agent watch processes for this
+// installation. It deliberately ignores:
+//   - the current process (running `health` must not count itself);
+//   - one-shot commands (`scan`, `sync`, `status`, `health`, `watch --once`);
+//   - procfs magic symlinks (`self`, `thread-self`) and non-PID entries;
+//   - `/proc/<pid>/comm`, which Linux truncates at 15 bytes and which is not
+//     reliable for a binary invoked through the `cgagent` symlink.
+//
+// Process identity comes from `/proc/<pid>/exe` (resolved) and/or a recognized
+// agent executable basename in cmdline, and the subcommand is read from
+// cmdline. On platforms without /proc it returns 0 (unknown, not alarming).
 func duplicateProcesses() int {
-	// Read /proc and count processes whose comm matches this binary. Best
-	// effort: on platforms without /proc this returns 1 (unknown, not
-	// alarming).
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return 1
+	selfExe, err := os.Executable()
+	if err == nil {
+		if resolved, rerr := filepath.EvalSymlinks(selfExe); rerr == nil {
+			selfExe = resolved
+		}
 	}
-	base := filepath.Base(os.Args[0])
+	return otherAgentWatcherProcesses("/proc", os.Getpid(), selfExe)
+}
+
+func otherAgentWatcherProcesses(procRoot string, selfPID int, selfExe string) int {
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return 0
+	}
 	n := 0
 	for _, e := range entries {
-		comm, err := os.ReadFile(filepath.Join("/proc", e.Name(), "comm"))
-		if err != nil {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 || pid == selfPID {
 			continue
 		}
-		if strings.TrimSpace(string(comm)) == base {
-			n++
+		dir := filepath.Join(procRoot, e.Name())
+		raw, err := os.ReadFile(filepath.Join(dir, "cmdline")) // #nosec G304 -- procRoot is /proc or a test temp root, and e.Name() passed strconv.Atoi (numeric PID) above
+		if err != nil || len(raw) == 0 {
+			continue
 		}
-	}
-	if n == 0 {
-		return 1 // /proc hides it or platform quirk; do not alarm
+		args := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
+		if !isAgentWatcherArgs(args) {
+			continue
+		}
+		if !sameAgentExecutable(dir, args, selfExe) {
+			continue
+		}
+		n++
 	}
 	return n
+}
+
+// isAgentWatcherArgs reports whether argv is the long-lived watch loop. `sync`
+// and `watch --once` are one-shot administrative/scripting commands and must
+// not be reported as duplicate watchers.
+func isAgentWatcherArgs(args []string) bool {
+	if len(args) < 2 || args[1] != "watch" {
+		return false
+	}
+	for _, arg := range args[2:] {
+		if arg == "--once" {
+			return false
+		}
+	}
+	return true
+}
+
+func sameAgentExecutable(procDir string, args []string, selfExe string) bool {
+	if target, err := os.Readlink(filepath.Join(procDir, "exe")); err == nil && target != "" {
+		if resolved, rerr := filepath.EvalSymlinks(target); rerr == nil {
+			target = resolved
+		}
+		if selfExe != "" && target == selfExe {
+			return true
+		}
+		switch filepath.Base(target) {
+		case "clanker-guard-agent", "cgagent":
+			return true
+		}
+	}
+	if len(args) > 0 {
+		switch filepath.Base(args[0]) {
+		case "clanker-guard-agent", "cgagent":
+			return true
+		}
+	}
+	return false
 }
 
 // latestRunWithReport returns the newest stored assessment and its report.

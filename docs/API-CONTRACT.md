@@ -15,3 +15,11 @@ requests (120 seconds to file downloads) with `AbortController`; `useAsync`
 aborts its in-flight signal on unmount. Truncated list responses disclose the
 cap (`/api/reports`), and paginated findings disclose ranges and totals.
 Destructive actions require an accessible `ConfirmDialog`.
+
+Self-service account contract: `GET /api/account` returns the signed-in
+principal's profile (`full_name`, `email`, `organization`, `role`,
+`permissions`, `application`), while `PATCH /api/account`,
+`POST /api/account/password` and `POST /api/account/sessions/revoke-others`
+are available to every authenticated password role (viewer included) for the
+caller's own account only. Profile and password mutations require a password
+session; the deployment API token reports a read-only token principal.

@@ -23,6 +23,7 @@ eval "$(sed -n "/^SIGNING_PUBKEY='/,/^-----END PUBLIC KEY-----'\$/p" "$ROOT/scri
 eval "$(extract_fn verify_manifest_signature "$ROOT/scripts/install-agent.sh")"
 eval "$(extract_fn fetch "$ROOT/scripts/install-agent.sh")"
 eval "$(extract_fn verify "$ROOT/scripts/install-agent.sh")"
+eval "$(extract_fn require_curl "$ROOT/scripts/install-agent.sh")"
 
 # 1. Valid pinned-key signature verifies.
 VALID="$TMP/valid"
@@ -53,12 +54,41 @@ if verify_manifest_signature "$TAMPER" >/dev/null 2>&1; then
 fi
 ok
 
-# 4. Plain HTTP downloads are refused before curl/wget is invoked.
+# 4. Plain HTTP downloads are refused before curl is invoked.
 if out="$(fetch "http://127.0.0.1:1/install-agent.sh" "$TMP/http-download" 2>&1)"; then
   fail "plain HTTP download was accepted"
 fi
 printf '%s' "$out" | grep -q "require HTTPS" || fail "missing HTTPS error: $out"
 [ ! -e "$TMP/http-download" ] || fail "HTTP fetch wrote a destination file"
+ok
+
+# 4b. curl is a hard prerequisite: missing curl fails the preflight with exit 3
+# before creating the install dir, and fetch has no wget fallback.
+NOCURL="$TMP/no-curl-bin"
+mkdir -p "$NOCURL"
+set +e
+out="$(PATH="$NOCURL" require_curl 2>&1)"
+code=$?
+set -e
+[ "$code" = "3" ] || fail "require_curl exit code = $code, want 3"
+printf '%s' "$out" | grep -q "curl is required" || fail "missing curl prerequisite message: $out"
+set +e
+out="$(PATH="$NOCURL" fetch "https://example.invalid/agent" "$TMP/no-curl-download" 2>&1)"
+code=$?
+set -e
+[ "$code" = "3" ] || fail "fetch without curl exit code = $code, want 3"
+printf '%s' "$out" | grep -q "curl is required" || fail "fetch without curl did not explain the prerequisite: $out"
+[ ! -e "$TMP/no-curl-download" ] || fail "fetch without curl wrote a destination file"
+# The full installer must fail before installing anything when curl is absent.
+ln -s "$(command -v uname)" "$NOCURL/uname"
+TARGET_BIN="$TMP/not-installed-bin"
+set +e
+out="$(PATH="$NOCURL" /bin/bash "$ROOT/scripts/install-agent.sh" --version 9.9.9 --bin-dir "$TARGET_BIN" 2>&1)"
+code=$?
+set -e
+[ "$code" = "3" ] || fail "installer without curl exit code = $code, want 3"
+printf '%s' "$out" | grep -q "curl is required" || fail "installer without curl did not report the prerequisite: $out"
+[ ! -e "$TARGET_BIN" ] || fail "installer created the bin directory before checking curl"
 ok
 
 # 5. Release builder refuses to build without a signing key before compiling.

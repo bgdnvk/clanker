@@ -308,3 +308,40 @@ func TestWatcherProbeAcrossProcesses(t *testing.T) {
 		t.Fatalf("watcher probe: %v\n%s", err, out)
 	}
 }
+
+func TestDuplicateProcessFinderIgnoresProcMagicAndOneShotCommands(t *testing.T) {
+	proc := t.TempDir()
+	writeProc := func(name string, args ...string) {
+		dir := filepath.Join(proc, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw := ""
+		for _, a := range args {
+			raw += a + "\x00"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Watcher belonging to another PID: the only real match.
+	writeProc("101", "cgagent", "watch", "--config", "/root/.config/clanker-guard/agent.json")
+	// Current process, procfs magic entries, one-shot commands.
+	writeProc("100", "cgagent", "watch")
+	writeProc("self", "cgagent", "watch")
+	writeProc("thread-self", "cgagent", "watch")
+	writeProc("102", "cgagent", "health")
+	writeProc("103", "cgagent", "scan", "--local")
+	writeProc("104", "cgagent", "watch", "--once")
+	writeProc("105", "cgagent", "sync")
+	writeProc("106", "clanker-guard-agent", "status")
+
+	if got := otherAgentWatcherProcesses(proc, 100, ""); got != 1 {
+		t.Fatalf("duplicate watcher count = %d, want 1", got)
+	}
+	// A genuinely second long-lived watcher is detected.
+	writeProc("107", "/usr/local/bin/clanker-guard-agent", "watch", "--config", "/root/.config/clanker-guard/agent.json")
+	if got := otherAgentWatcherProcesses(proc, 100, ""); got != 2 {
+		t.Fatalf("duplicate watcher count = %d, want 2", got)
+	}
+}

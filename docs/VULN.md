@@ -315,7 +315,7 @@ package+version+ecosystem — they show exposure, they are not an applicability
 verdict. CycloneDX is 1.5, one component per package, serial number derived from
 the content so repeated exports diff cleanly.
 
-Installation: enrolling installs a background service (systemd user unit /
+Installation: enrolling installs a background service (systemd user unit for a regular account, system unit when run as root /
 LaunchAgent / logon task) so the endpoint stays reachable; `--no-service` opts out
 and nothing is installed beyond the binary. The installed watcher never leaves a
 terminal window behind on Windows: it is started detached, and a console it owns
@@ -527,7 +527,10 @@ clanker vuln sbom export --output sbom.json   # CycloneDX 1.5 export
 
 Publish the directory as a release (tag `v0.1.0`) under
 `https://github.com/bgdnvk/clanker/releases/download/v0.1.0`. The installers
-default to that base URL and verify the published checksum before installing:
+default to that base URL and verify the published checksum before installing.
+On Linux/macOS, `curl` is a prerequisite (the installer fails its preflight
+before writing anything if `curl` is missing; `openssl` and `sha256sum`/`shasum`
+are also required for signature and checksum verification):
 
 ```bash
 curl -fsSL https://github.com/bgdnvk/clanker/releases/download/v0.1.0/install-agent.sh | bash -s -- --version 0.1.0

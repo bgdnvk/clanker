@@ -233,6 +233,9 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		s.writeFleetError(w, err)
 		return
 	}
+	if body.TaskID != "" && !body.Heartbeat {
+		s.syncAgentTaskJobs(r.Context(), ag.ID, body.TaskID)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -385,6 +388,12 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 	// repairs it.
 	if derr := s.processReportDerivation(context.Background(), rec.ID); derr != nil {
 		s.log.Warn("agent report derivation pending repair", "report", rec.ID, "host", rec.Host, "err", derr)
+	}
+	// A task report updates its job in the receipt transaction; a standalone
+	// report creates one with the report id. Sync again for task jobs so a
+	// pre-existing row from an older server also receives the final outcome.
+	if taskID != "" {
+		s.syncAgentTaskJobs(r.Context(), ag.ID, taskID)
 	}
 	_ = duplicate
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -602,6 +611,7 @@ func (s *Server) handleAgentQueueScan(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("agent scan queued", "agent", id, "task", task.ID, "already_pending", !created,
 		"dispatched_to_watcher", s.presence.online(id), "remote", s.clientIP(r))
 	s.audit(r, "agent.scan_requested", id, "task="+task.ID)
+	s.syncAgentTaskJobs(r.Context(), id, task.ID)
 	writeJSON(w, status, map[string]any{"task": task, "created": created})
 }
 
@@ -644,6 +654,7 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if task != nil {
 			s.log.Info("agent claimed task", "agent", ag.ID, "task", task.ID)
+			s.syncAgentTaskJobs(ctx, ag.ID, task.ID)
 			writeJSON(w, http.StatusOK, map[string]any{"task": task})
 			return
 		}
@@ -735,6 +746,7 @@ func (s *Server) handleAgentCompleteTask(w http.ResponseWriter, r *http.Request)
 		s.writeFleetError(w, err)
 		return
 	}
+	s.syncAgentTaskJobs(r.Context(), ag.ID, body.TaskID)
 	s.log.Info("agent task completed", "agent", ag.ID, "task", body.TaskID, "status", body.Status)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -754,6 +766,7 @@ func (s *Server) handleAgentCancelScan(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("queued agent scan cancelled", "agent", id, "remote", s.clientIP(r))
 	s.audit(r, "agent.scan_cancelled", id, fmt.Sprintf("cancelled=%d", n))
+	s.syncAgentTaskJobs(r.Context(), id, r.URL.Query().Get("task_id"))
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": n})
 }
 
@@ -897,6 +910,7 @@ func (s *Server) handleAgentTaskRequeue(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.log.Info("agent requeued interrupted work", "agent", ag.ID, "tasks", n, "remote", s.clientIP(r))
+	s.syncAgentTaskJobs(r.Context(), ag.ID, "")
 	writeJSON(w, http.StatusOK, map[string]any{"requeued": n})
 }
 

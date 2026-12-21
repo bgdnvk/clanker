@@ -112,13 +112,29 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	switch method {
 	case authViaCookie:
 		resp.Authenticated = true
+		resp.Principal = "password"
 		resp.Username = sess.Username
 		resp.Role = string(sess.Role)
 		resp.ExpiresAt = sess.ExpiresAt.Format(time.RFC3339)
+		resp.Permissions = permissionsForRole(sess.Role)
+		if s.auth != nil {
+			if u, err := s.auth.PublicUserFor(sess.Username); err == nil {
+				resp.Username = u.Username
+				resp.FullName = u.FullName
+				resp.Email = u.Email
+				resp.Organization = u.Organization
+				resp.Role = string(u.Role)
+				resp.Permissions = permissionsForRole(u.Role)
+			}
+		}
 	case authViaToken:
 		// The shared token is a deployment secret: it has always been able to do
 		// everything, and pretending otherwise would break existing scripts.
+		resp.Principal = "token"
+		resp.Username = tokenPrincipalName
+		resp.FullName = tokenPrincipalDisplay
 		resp.Role = string(auth.RoleAdmin)
+		resp.Permissions = permissionsForRole(auth.RoleAdmin)
 		resp.Authenticated = true
 	}
 	// An anonymous caller learns whether a password exists (it has to: that is
@@ -176,8 +192,13 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, authSessionResponse{
 		Authenticated:  true,
 		Required:       true,
+		Principal:      "password",
 		Username:       user.Username,
+		FullName:       user.FullName,
+		Email:          user.Email,
+		Organization:   user.Organization,
 		Role:           string(user.Role),
+		Permissions:    permissionsForRole(user.Role),
 		ExpiresAt:      expires.Format(time.RFC3339),
 		Methods:        map[string]bool{"password": true, "token": s.opts.Token != ""},
 		SessionTTL:     s.opts.SessionTTL.String(),
@@ -308,10 +329,15 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 type authSessionResponse struct {
 	Authenticated bool   `json:"authenticated"`
 	Required      bool   `json:"required"`
+	Principal     string `json:"principal,omitempty"`
 	Username      string `json:"username,omitempty"`
+	FullName      string `json:"full_name,omitempty"`
+	Email         string `json:"email,omitempty"`
+	Organization  string `json:"organization,omitempty"`
 	// Role is the caller's current role, read from the store on every request so a
 	// demotion applies to a live session instead of when the cookie expires.
 	Role           string          `json:"role,omitempty"`
+	Permissions    map[string]bool `json:"permissions,omitempty"`
 	ExpiresAt      string          `json:"expires_at,omitempty"`
 	SessionTTL     string          `json:"session_ttl,omitempty"`
 	SessionIdleTTL string          `json:"session_idle_ttl,omitempty"`

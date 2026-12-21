@@ -80,14 +80,23 @@ func (s *Server) acceptReport(ctx context.Context, rec model.RunRecord, payload 
 	now := s.opts.Now().UTC().Format(time.RFC3339)
 	state := fleet.StateIdle
 	note := fmt.Sprintf("reported %d findings", rec.FindingCount)
+	jobStatus := intel.JobDone
+	jobError := ""
+	if rec.Complete == nil || !*rec.Complete {
+		jobStatus = intel.JobFailed
+		jobError = "coverage not declared"
+		if len(rec.IncompleteReasons) != 0 {
+			jobError = strings.Join(rec.IncompleteReasons, ", ")
+		}
+		if runes := []rune(jobError); len(runes) > 500 {
+			jobError = string(runes[:500])
+		}
+	}
 	if rec.TaskID != "" {
 		status := fleet.TaskDone
-		if rec.Complete == nil || !*rec.Complete {
+		if jobStatus == intel.JobFailed {
 			status, state = fleet.TaskFailed, fleet.StateError
-			note = "incomplete: coverage not declared"
-			if len(rec.IncompleteReasons) != 0 {
-				note = "incomplete: " + strings.Join(rec.IncompleteReasons, ", ")
-			}
+			note = "incomplete: " + jobError
 			if runes := []rune(note); len(runes) > 500 {
 				note = string(runes[:500])
 			}
@@ -104,6 +113,28 @@ func (s *Server) acceptReport(ctx context.Context, rec model.RunRecord, payload 
 		}
 	}
 	if err := intel.SaveRunTx(ctx, tx, rec, payload); err != nil {
+		return false, last, err
+	}
+	// Keep the scan-job timeline in step with the accepted report in the same
+	// transaction: every scan (including standalone endpoint reports) has a job.
+	jobID := rec.ID
+	if rec.TaskID != "" {
+		jobID = rec.TaskID
+	}
+	finishedAt := rec.FinishedAt
+	if finishedAt.IsZero() {
+		finishedAt = s.opts.Now().UTC()
+	}
+	startedAt := rec.StartedAt
+	if startedAt.IsZero() {
+		startedAt = finishedAt
+	}
+	if err := intel.UpsertJobTx(ctx, tx, intel.Job{
+		ID: jobID, Kind: "endpoint", Status: jobStatus, Host: rec.Host,
+		StartedAt: startedAt, FinishedAt: &finishedAt, Stage: "report",
+		StageDetail: note, Percent: 100, Error: jobError, ReportID: rec.ID,
+		Request: "agent-report",
+	}); err != nil {
 		return false, last, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE agents SET last_sequence = MAX(last_sequence, ?),

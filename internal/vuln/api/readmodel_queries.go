@@ -1013,7 +1013,10 @@ func (s *Server) handleOverviewFast(w http.ResponseWriter, r *http.Request) {
 	resp.Coverage.Incomplete += len(live)
 	resp.Coverage.StaleAfterDays = staleAfterDays
 
-	jobs, _ := s.store.ListJobs(ctx, 12)
+	// Only active endpoint jobs need reconciling here; historical rows were
+	// backfilled at startup and terminal receipts write their own job row.
+	s.reconcileActiveAgentJobs(ctx)
+	jobs, _ := s.store.ListScanJobs(ctx, 12)
 	linked := map[string]bool{}
 	for _, j := range jobs {
 		if j.ReportID != "" {

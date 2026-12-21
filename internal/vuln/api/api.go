@@ -251,6 +251,13 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise fleet registry: %w", err)
 	}
 	s.fleet = fleetStore
+	// Mirror existing endpoint tasks and stored reports into the scan-job
+	// timeline so historical scans do not vanish from the dashboard after this
+	// tracking is introduced. The sweep is idempotent and uses the database the
+	// server already opened; a failure is logged rather than blocking startup.
+	if err := s.backfillScanJobs(context.Background()); err != nil {
+		s.log.Warn("backfill scan jobs failed", "err", err)
+	}
 	// Ownership and remediation work live in the same SQLite file as history, so a
 	// report, the items derived from it and the ownership they route on commit
 	// against one writer.
@@ -371,6 +378,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 	s.mux.HandleFunc("GET /api/auth/sessions", s.handleAuthSessions)
 	s.mux.HandleFunc("POST /api/auth/logout-all", s.handleAuthLogoutAll)
+	s.mux.HandleFunc("GET /api/account", s.handleAccountGet)
+	s.mux.HandleFunc("PATCH /api/account", s.handleAccountUpdate)
+	s.mux.HandleFunc("POST /api/account/password", s.handleAccountPassword)
+	s.mux.HandleFunc("POST /api/account/sessions/revoke-others", s.handleAccountRevokeOtherSessions)
 	s.mux.HandleFunc("GET /api/meta", s.handleMeta)
 
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
