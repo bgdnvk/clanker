@@ -21,15 +21,15 @@ go test ./internal/vuln/... ./cmd/...
 cd web && npm run build && cd ..
 
 # 2. deploy to docker4 (builds static binary + UI, ships, restarts, verifies)
-./scripts/deploy-docker4.sh --version 0.1.8 \
-    --release-base https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.1.7
+./scripts/deploy-docker4.sh --version 0.15.65 \
+    --release-base https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.29
 
 # 3. verify from the inside and the outside
 curl -sS http://127.0.0.1:8787/api/health
 curl -sS https://<public-host>/api/health
 
 # 4. record it
-git add -A && git commit -m "..." && git push origin feature/vuln-subsystem
+git add -A && git commit -m "..." && git push origin "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 `scripts/deploy-docker4.sh` runs the test suite, builds `CGO_ENABLED=0`, ships
@@ -39,7 +39,7 @@ version you asked for, `/login` is 200 and `/api/agents` is 401. It can also do
 steps 2–4 in one go:
 
 ```bash
-./scripts/deploy-docker4.sh --version 0.1.8 --commit "fix: ..." --push
+./scripts/deploy-docker4.sh --version 0.15.65 --commit "fix: ..." --push
 ```
 
 ## What the container is
@@ -281,3 +281,11 @@ if it must survive local database loss; verify the chain with
 rate limits, AI credential/settings changes, agent enrollment/token/revocation
 lifecycle, automation config changes, role changes, ticket actions,
 maintenance and backups are all recorded without secret values.
+
+
+## Observability and SIEM export
+
+Operational metrics, request-ID logging, alert thresholds and signed audit export
+shipping are documented in [OBSERVABILITY.md](OBSERVABILITY.md). The Prometheus
+scrape endpoint is `GET /api/operations/metrics` (administrator session or
+`X-Guard-Token`).

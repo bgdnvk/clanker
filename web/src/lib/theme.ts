@@ -1,3 +1,5 @@
+import { readStorage, writeStorage } from "./storage";
+
 export type Theme = "light" | "dark";
 
 const STORAGE_KEY = "clanker-guard.theme";
@@ -8,12 +10,8 @@ const THEME_EVENT = "clanker-guard:theme-change";
  * otherwise the OS preference is honoured.
  */
 export function resolveInitialTheme(): Theme {
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === "light" || stored === "dark") return stored;
-  } catch {
-    /* storage unavailable */
-  }
+  const stored = readStorage(STORAGE_KEY);
+  if (stored === "light" || stored === "dark") return stored;
   if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
     return "dark";
   }
@@ -30,11 +28,7 @@ export function applyTheme(theme: Theme): void {
   const root = document.documentElement;
   root.classList.toggle("dark", theme === "dark");
   root.dataset.theme = theme;
-  try {
-    localStorage.setItem(STORAGE_KEY, theme);
-  } catch {
-    /* ignore */
-  }
+  writeStorage(STORAGE_KEY, theme);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent<Theme>(THEME_EVENT, { detail: theme }));
   }

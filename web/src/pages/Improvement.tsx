@@ -2,7 +2,7 @@ import { ArrowRight, Check, FlaskConical, RotateCcw, ShieldAlert, X } from "luci
 import { useState } from "react";
 import {
   api,
-  ApiError,
+  friendlyError,
   type CaseResult,
   type Evaluation,
   type ImprovementEvent,
@@ -12,6 +12,7 @@ import {
 import { useAsync } from "../lib/useApi";
 import { Link } from "../lib/router";
 import { formatDate, pluralize, relativeTime } from "../lib/format";
+import { readStorage } from "../lib/storage";
 import { Card, CardHeader } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
@@ -62,13 +63,13 @@ export default function Improvement() {
   }
 
   async function act(id: string, to: ImprovementStatus, note?: string) {
-    const actor = localStorage.getItem("clanker-guard.analyst") || "web-ui";
+    const actor = readStorage("clanker-guard.analyst") || "web-ui";
     try {
       await api.transitionImprovement(id, { to, actor, note });
       push(`Improvement ${to.replace(/_/g, " ")}`);
       refresh();
     } catch (err) {
-      push(err instanceof ApiError ? err.message : String(err), "error");
+      push(friendlyError(err), "error");
     }
   }
 
@@ -100,7 +101,7 @@ export default function Improvement() {
                   push(`${res.items.length} proposal(s)`);
                   refresh();
                 } catch (err) {
-                  push(err instanceof Error ? err.message : String(err), "error");
+                  push(friendlyError(err), "error");
                 }
               }}
             >
@@ -149,7 +150,7 @@ export default function Improvement() {
                       <span>updated {relativeTime(imp.updated_at)}</span>
                     </div>
                   </div>
-                  <div className="flex shrink-0 flex-wrap gap-1.5">
+                  <div className="flex w-full flex-wrap gap-1.5 sm:w-auto sm:shrink-0">
                     <Button size="sm" onClick={() => setOpenId(imp.id)}>
                       View changes
                     </Button>
@@ -410,7 +411,7 @@ function ImprovementDrawer({
       reload();
       onChanged();
     } catch (err) {
-      push(err instanceof ApiError ? err.message : String(err), "error");
+      push(friendlyError(err), "error");
     }
   }
 

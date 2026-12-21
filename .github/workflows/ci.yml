@@ -57,6 +57,7 @@ jobs:
           bash scripts/install-agent.test.sh
           bash scripts/deploy-docker4.test.sh
           bash scripts/workflows.test.sh
+          bash scripts/check-docs-consistency.sh
 
   race:
     name: Race detector (Guard)
@@ -125,6 +126,22 @@ jobs:
             goos: darwin
             goarch: arm64
             binary: clanker
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            binary: clanker
+          - os: ubuntu-latest
+            goos: linux
+            goarch: arm64
+            binary: clanker
+          - os: ubuntu-latest
+            goos: windows
+            goarch: amd64
+            binary: clanker.exe
+          - os: ubuntu-latest
+            goos: windows
+            goarch: arm64
+            binary: clanker.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

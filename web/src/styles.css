@@ -974,3 +974,10 @@
     outline: 2px solid Highlight;
   }
 }
+
+/* Focusable trend-chart data point hit targets. */
+.trend-hit:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  fill: color-mix(in srgb, var(--accent) 16%, transparent);
+}

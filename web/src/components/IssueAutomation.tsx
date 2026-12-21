@@ -178,8 +178,9 @@ export function IssueAutomation() {
           </fieldset>
 
           <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="Minimum severity" hint="Findings below this never become issues.">
+            <Field label="Minimum severity" htmlFor="automation-min-severity" hint="Findings below this never become issues.">
               <Select
+                id="automation-min-severity"
                 value={config.min_severity}
                 onChange={(e) => {
                   const next = { ...config, min_severity: e.target.value };
@@ -194,8 +195,9 @@ export function IssueAutomation() {
                 ))}
               </Select>
             </Field>
-            <Field label="Maximum per run" hint="A hard budget for a single execution.">
+            <Field label="Maximum per run" htmlFor="automation-max-per-run" hint="A hard budget for a single execution.">
               <Input
+                id="automation-max-per-run"
                 type="number"
                 min={1}
                 max={200}
@@ -204,14 +206,15 @@ export function IssueAutomation() {
                 onBlur={() => void save({ max_per_run: config.max_per_run })}
               />
             </Field>
-            <Field label="Destination project" hint={project ? `GitLab project #${project}` : "No GitLab project configured."}>
-              <Input value={project ? `#${project}` : "—"} readOnly disabled />
+            <Field label="Destination project" htmlFor="automation-destination" hint={project ? `GitLab project #${project}` : "No GitLab project configured."}>
+              <Input id="automation-destination" value={project ? `#${project}` : "—"} readOnly disabled />
             </Field>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Labels" hint="Comma separated, added to every created issue.">
+            <Field label="Labels" htmlFor="automation-labels" hint="Comma separated, added to every created issue.">
               <Input
+                id="automation-labels"
                 value={(config.labels ?? []).join(", ")}
                 onChange={(e) =>
                   setConfig({ ...config, labels: e.target.value.split(",").map((l) => l.trim()).filter(Boolean) })
@@ -219,8 +222,9 @@ export function IssueAutomation() {
                 onBlur={() => void save({ labels: config.labels })}
               />
             </Field>
-            <Field label="Assignee" hint="GitLab username. Leave empty for nobody.">
+            <Field label="Assignee" htmlFor="automation-assignee" hint="GitLab username. Leave empty for nobody.">
               <Input
+                id="automation-assignee"
                 value={config.assignee ?? ""}
                 onChange={(e) => setConfig({ ...config, assignee: e.target.value })}
                 onBlur={() => void save({ assignee: config.assignee })}
@@ -237,6 +241,7 @@ export function IssueAutomation() {
                 </span>
               </span>
               <Switch
+                id="automation-use-ai"
                 checked={config.use_ai}
                 onCheckedChange={(v) => {
                   setConfig({ ...config, use_ai: v });
@@ -252,6 +257,7 @@ export function IssueAutomation() {
                 </span>
               </span>
               <Switch
+                id="automation-reopen-closed"
                 checked={config.reopen_closed}
                 onCheckedChange={(v) => {
                   setConfig({ ...config, reopen_closed: v });
@@ -287,8 +293,8 @@ export function IssueAutomation() {
         <CardBody className="grid gap-3">
           <div className="flex flex-wrap items-end gap-2">
             <div className="min-w-[16rem] flex-1">
-              <Field label="Finding id" hint="From the Findings page, for example FINDING-0001.">
-                <Input value={previewId} onChange={(e) => setPreviewId(e.target.value)} placeholder="FINDING-0001" />
+              <Field label="Finding id" htmlFor="automation-preview-finding" hint="From the Findings page, for example FINDING-0001.">
+                <Input id="automation-preview-finding" value={previewId} onChange={(e) => setPreviewId(e.target.value)} placeholder="FINDING-0001" />
               </Field>
             </div>
             <Button variant="secondary" onClick={() => void previewFinding()}>

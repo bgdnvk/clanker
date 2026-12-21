@@ -1,6 +1,6 @@
 import { ChevronDown, Loader2, RefreshCw, ShieldCheck, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, type IntelSyncHistoryRow, type IntelSyncSource } from "../lib/api";
+import { api, friendlyError, type IntelSyncHistoryRow, type IntelSyncSource } from "../lib/api";
 import { useAsync } from "../lib/useApi";
 import { formatBytes, formatDate, relativeTime } from "../lib/format";
 import { Badge } from "./ui/Badge";
@@ -134,6 +134,7 @@ export default function IntelligenceSync() {
   const { data, error, reload } = useAsync(() => api.intelSync());
   const { push } = useToast();
   const [history, setHistory] = useState<IntelSyncHistoryRow[] | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [histSource, setHistSource] = useState("all");
   const [histOutcome, setHistOutcome] = useState("all");
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -149,6 +150,7 @@ export default function IntelligenceSync() {
   }, [running, reload]);
 
   const loadHistory = useCallback(async () => {
+    setHistoryError(null);
     try {
       const res = await api.intelSyncHistory({
         source: histSource === "all" ? undefined : histSource,
@@ -156,8 +158,9 @@ export default function IntelligenceSync() {
         limit: 50,
       });
       setHistory(res.items);
-    } catch {
-      setHistory([]);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Could not load synchronization history.");
+      setHistory(null);
     }
   }, [histSource, histOutcome]);
 
@@ -171,7 +174,7 @@ export default function IntelligenceSync() {
         await api.intelSyncCancel(source);
         push("Cancellation requested");
       } catch (err) {
-        push(err instanceof ApiError ? err.message : String(err), "error");
+        push(friendlyError(err), "error");
       }
       reload();
     },
@@ -247,11 +250,11 @@ export default function IntelligenceSync() {
         {historyOpen ? (
           <div className="border-t border-border">
             <div className="flex flex-wrap gap-2 p-3">
-              <Select value={histSource} onChange={(e) => { setHistSource(e.target.value); setHistory(null); }} aria-label="Filter history by source">
+              <Select value={histSource} onChange={(e) => { setHistSource(e.target.value); setHistory(null); setHistoryError(null); }} aria-label="Filter history by source">
                 <option value="all">All sources</option>
                 {sources.map((s) => <option key={s.source} value={s.source}>{s.name}</option>)}
               </Select>
-              <Select value={histOutcome} onChange={(e) => { setHistOutcome(e.target.value); setHistory(null); }} aria-label="Filter history by outcome">
+              <Select value={histOutcome} onChange={(e) => { setHistOutcome(e.target.value); setHistory(null); setHistoryError(null); }} aria-label="Filter history by outcome">
                 <option value="all">All outcomes</option>
                 <option value="ok">Succeeded</option>
                 <option value="failed">Failed</option>
@@ -259,7 +262,14 @@ export default function IntelligenceSync() {
               </Select>
               <Button size="sm" variant="ghost" onClick={() => void loadHistory()}><RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /></Button>
             </div>
-            {history === null ? null : history.length === 0 ? (
+            {historyError ? (
+              <div role="alert" className="flex flex-wrap items-center gap-2 px-3 pb-3 text-xs text-critical">
+                <span>Could not load synchronization history: {historyError}</span>
+                <Button size="sm" variant="ghost" onClick={() => void loadHistory()}>Retry</Button>
+              </div>
+            ) : history === null ? (
+              <p className="px-3 pb-3 text-sm text-muted">Loading synchronization history…</p>
+            ) : history.length === 0 ? (
               <p className="px-3 pb-3 text-sm text-muted">No synchronization attempts match these filters.</p>
             ) : (
               <TableWrap>

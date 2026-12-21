@@ -23,3 +23,10 @@ principal's profile (`full_name`, `email`, `organization`, `role`,
 are available to every authenticated password role (viewer included) for the
 caller's own account only. Profile and password mutations require a password
 session; the deployment API token reports a read-only token principal.
+
+Operational metrics and exports: `GET /api/operations/metrics` (administrator
+only) returns Prometheus text with bounded labels (no hostnames/usernames/URLs);
+every response includes `X-Request-ID` matching the structured access log.
+`GET /api/audit/export?format=jsonl` returns newline-delimited signed audit
+entries with `X-Guard-Audit-Signature` and `X-Guard-Audit-Head-Hash`;
+see [OBSERVABILITY.md](OBSERVABILITY.md).

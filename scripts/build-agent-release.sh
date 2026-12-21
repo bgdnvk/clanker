@@ -10,9 +10,17 @@
 # layout the installers expect.
 set -euo pipefail
 
-VERSION="${1:?usage: build-agent-release.sh <version> [output-dir]}"
-OUT="${2:-dist/v${VERSION}}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ $# -ge 1 ]; then
+  VERSION="$1"
+else
+  if [ ! -f "$ROOT/AGENT_VERSION" ]; then
+    echo "usage: build-agent-release.sh [version] [output-dir] (or add AGENT_VERSION)" >&2
+    exit 3
+  fi
+  VERSION="$(tr -d '[:space:]' < "$ROOT/AGENT_VERSION")"
+fi
+OUT="${2:-dist/v${VERSION}}"
 
 # Refuse to build or publish an unsigned release. The installers fail closed on
 # a missing signature, so an unsigned build would only produce unusable artifacts

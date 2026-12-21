@@ -274,8 +274,15 @@ report, it cannot ask the endpoint to do anything.
   is requeued (up to 3 attempts) and then failed with a reason, so a killed agent
   cannot wedge the queue.
 - **Offline queue**: a report that cannot be delivered is spooled to
-  `<config dir>/queue` (0600, 25 reports / 64 MB, newest kept), retried in order on
-  the next run, and deleted only after the server acknowledges it.
+  `<config dir>/queue` (0600, 25 reports / 64 MB). Existing unacknowledged reports
+  are never evicted; a full queue returns an explicit error after attempting to
+  drain queued reports first, and `status`/`doctor` report depth and fullness.
+  Reports are retried in order and deleted only after the server acknowledges them.
+- **Protocol compatibility**: every agent request sends
+  `X-Guard-Agent-Protocol: 1` and a capability list. The server accepts legacy
+  requests without the header during a rolling upgrade; an explicitly
+  incompatible version receives HTTP 426 with the supported range and upgrade
+  guidance instead of silently dropping fields.
 - **Lifecycle**: `service install|uninstall|start|stop|restart|status` and `doctor`
   (binary, enrollment, transport, server, credential, service, cache, queue).
 - **Signed releases**: `SHA256SUMS.sig` (Ed25519) is verified by the installer
@@ -287,9 +294,9 @@ report, it cannot ask the endpoint to do anything.
   restart). Opt-in per endpoint (`enroll --auto-update`); `clanker-guard-agent
   update` works on demand. The server is never part of the update path — it
   cannot serve or request an update, and dev builds never self-update.
-- **Still not implemented**: mTLS with per-agent certificates, OS keychain
-  credential storage (DPAPI/Keychain) and centralised intelligence snapshots
-  per assessment.
+- **Still not implemented**: mTLS with per-agent certificates and OS keychain
+  credential storage (DPAPI/Keychain). Intelligence snapshots are pulled by
+  enrolled agents.
 
 ### Software asset exports
 
@@ -521,19 +528,20 @@ clanker vuln sbom export --output sbom.json   # CycloneDX 1.5 export
 ## 11. Release process for the agent
 
 ```bash
-./scripts/build-agent-release.sh 0.1.0        # linux/darwin/windows × amd64/arm64
-# -> dist/v0.1.0/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
+./scripts/build-agent-release.sh 0.4.29      # linux/darwin/windows × amd64/arm64
+# -> dist/v0.4.29/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
 ```
 
-Publish the directory as a release (tag `v0.1.0`) under
-`https://github.com/bgdnvk/clanker/releases/download/v0.1.0`. The installers
-default to that base URL and verify the published checksum before installing.
-On Linux/macOS, `curl` is a prerequisite (the installer fails its preflight
-before writing anything if `curl` is missing; `openssl` and `sha256sum`/`shasum`
-are also required for signature and checksum verification):
+The agent version is tracked in `AGENT_VERSION`; omit the argument to use it.
+Publish the directory as a release (tag `v0.4.29`) under
+`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.29`.
+The installers default to that base URL and verify the published checksum before
+installing. On Linux/macOS, `curl` is a prerequisite (the installer fails its
+preflight before writing anything if `curl` is missing; `openssl` and
+`sha256sum`/`shasum` are also required for signature and checksum verification):
 
 ```bash
-curl -fsSL https://github.com/bgdnvk/clanker/releases/download/v0.1.0/install-agent.sh | bash -s -- --version 0.1.0
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.29/install-agent.sh | bash -s -- --version 0.4.29
 ```
 
 Verified locally in this build: install from a release base directory, version

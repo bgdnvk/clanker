@@ -11,13 +11,13 @@ Sections: [1. Remediation orchestration](#1-enterprise-remediation-orchestration
 
 ## 1. Enterprise remediation orchestration (new)
 
-**Status: partially implemented (2026-12-15).** Source: architecture brief,
-recorded 2026‑11‑15. Manual ownership, routing, remediation work items and the
-workspace, GitLab issue creation and issue automation, verification gates and
-SLAs are implemented; secure automated execution (Milestone 3) and vendor-neutral
-bidirectional ticketing (Milestone 2) are not.
+**Status: partially implemented (re-baselined 2026-12-21).** Manual ownership,
+routing, remediation work items, the workspace, GitLab and GitHub Issues
+(vendor-neutral) ticketing, issue automation, verification gates, signed/JSONL
+audit export and SLAs are implemented; secure automated remediation execution
+(Milestone 3) and additional ticketing adapters remain open.
 
-### Current status against this backlog (2026-12-15)
+### Current status against this backlog (2026-12-21)
 
 | Capability | Status | Implementation / evidence |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ bidirectional ticketing (Milestone 2) are not.
 | Finding detail: ownership, due date, actions | Complete and verified | `VulnerabilityDetail.tsx`, `/api/vulnerabilities/{id}` tests |
 | Internal remediation workflow and audit | Complete and verified | `remediate.Store`, state machine and lifecycle tests; scoped verification |
 | GitLab issue integration + grouping/idempotency | Complete and verified | `ticketing`, `/api/integrations/gitlab`, GitLab tests |
-| Vendor-neutral ticketing (GitLab + GitHub Issues) | GitLab + GitHub Issues adapters complete; future providers/webhooks deferred | `internal/vuln/ticketing/provider.go`, `github.go`, generic `/api/integrations/ticketing/{provider}` API, provider-neutral UI, `docs/TICKETING.md`; Jira/ServiceNow/Azure DevOps/Freshservice remain adapters to add |
+| Vendor-neutral ticketing (GitLab + GitHub Issues) | Complete for GitLab + GitHub Issues; additional providers remain future adapters | `internal/vuln/ticketing/provider.go`, `github.go`, generic `/api/integrations/ticketing/{provider}` API, provider-neutral UI, `docs/TICKETING.md`; Jira/ServiceNow/Azure DevOps/Freshservice remain adapters to add |
 | Issue creation automation (manual/assisted/auto) | Complete and verified | `internal/vuln/automation`, GitLab tests |
 | Secure remediation execution (playbooks, approvals, agent actions) | Incomplete / deferred (P3) | API explicitly reports `automation.enabled=false`; no agent remediation action |
 | Verification gate (complete evidence required, receipt stored) | Complete and verified | Scoped completeness + manual verification tests (`internal/vuln/api/scoped_completeness_test.go`) |
@@ -263,10 +263,12 @@ Re-baselined 2026-12-15 against the current implementation.
 4. **Network assessment** — still open: no UDP scanning and no persistent asset
    inventory beyond reports.
 5. **Integrations API** — GitLab integration endpoints exist
-   (`/api/integrations/gitlab/*`); the vendor-neutral `/integrations` layer and
-   other providers are still open/deferred (P3).
-6. **Portfolio-scale storage** — still open; SQLite suits a single dashboard and
-   there is no PostgreSQL adapter or load test.
+   (`/api/integrations/gitlab/*`) alongside the provider-neutral
+   `/api/integrations/ticketing/{provider}` API/UI with GitLab and GitHub Issues
+   adapters. Jira/ServiceNow/Azure DevOps/Freshservice remain future adapters.
+6. **Portfolio-scale storage** — the materialized read model has a 10-10,000
+   endpoint harness and published results; a PostgreSQL adapter and the 10k held
+   claim capacity gate remain open.
 7. **Coverage gaps in detection** — OSV distribution ecosystems (Ubuntu, Debian,
    Alpine) are consumed; explicit vendor OVAL/advisory feed ingestion is still open.
 

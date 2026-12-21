@@ -209,6 +209,10 @@ func (r *reporting) flushQueue(ctx context.Context, stderr io.Writer) error {
 
 // deliver serializes sequence reservation, recovery and acknowledgement across
 // the service and one-shot CLI processes using the same enrollment.
+//
+// When the bounded queue is full, existing unacknowledged reports are drained
+// first and the new result is retried only after space is available. Evidence
+// already on disk is never evicted to make room for the newest scan.
 func (r *reporting) deliver(ctx context.Context, payload []byte, id string, stderr io.Writer) error {
 	q, err := agent.OpenQueue(agent.QueuePath(r.configPath))
 	if err != nil {
@@ -235,27 +239,58 @@ func (r *reporting) deliver(ctx context.Context, payload []byte, id string, stde
 			cfg.NextSequence = item.Sequence
 		}
 	}
-	if payload != nil || r.claim.Status == "failed" && r.claim.TaskID != "" {
+	needEnqueue := payload != nil || (r.claim.Status == "failed" && r.claim.TaskID != "")
+	deferred := false
+	enqueue := func() error {
 		cfg.NextSequence++
 		d := r.claim
 		d.AgentID, d.Server = cfg.AgentID, cfg.Server
 		if err := q.EnqueueDelivery(payload, cfg.NextSequence, id, time.Now().UTC(), d); err != nil {
-			return fmt.Errorf("queue result: %w", err)
+			cfg.NextSequence--
+			return err
 		}
 		if err := agent.SaveConfig(r.configPath, cfg); err != nil {
 			return err
 		}
 		items, err = q.List()
-		if err != nil {
-			return err
+		return err
+	}
+	if needEnqueue {
+		if err := enqueue(); err != nil {
+			if !errors.Is(err, agent.ErrQueueFull) {
+				return fmt.Errorf("queue result: %w", err)
+			}
+			deferred = true
+			fmt.Fprintf(stderr, "pending report queue is full; draining queued reports before retrying (%v)\n", err)
 		}
 	}
+	if err := r.drainQueue(ctx, q, items, &cfg, stderr, id); err != nil {
+		if deferred {
+			return fmt.Errorf("queue result: %w; existing reports were not drained: %v", agent.ErrQueueFull, err)
+		}
+		return err
+	}
+	if !deferred {
+		return nil
+	}
+	// Space was freed by draining. Reserve the next sequence and retry the new
+	// result; if old reports still fill the queue, return the explicit error.
+	if err := enqueue(); err != nil {
+		return fmt.Errorf("queue result: %w", err)
+	}
+	return r.drainQueue(ctx, q, items, &cfg, stderr, id)
+}
+
+// drainQueue uploads queued items in order. Permanent server refusals are
+// preserved outside the retry glob; transient failures keep them for the next
+// attempt and return immediately so ordering is preserved.
+func (r *reporting) drainQueue(ctx context.Context, q *agent.Queue, items []agent.Queued, cfg *agent.Config, stderr io.Writer, newID string) error {
 	for _, item := range items {
 		if item.AgentID != "" && (item.AgentID != cfg.AgentID || item.Server != cfg.Server) {
 			fmt.Fprintf(stderr, "leaving report %s queued for its original enrollment\n", item.ReportID)
 			continue
 		}
-		if err := r.sendQueued(ctx, q, item, &cfg); err != nil {
+		if err := r.sendQueued(ctx, q, item, cfg); err != nil {
 			var response *agent.ResponseError
 			if !errors.As(err, &response) || !response.Permanent() {
 				return fmt.Errorf("pending delivery retained for retry: %w", err)
@@ -273,7 +308,7 @@ func (r *reporting) deliver(ctx context.Context, payload []byte, id string, stde
 				return moveErr
 			}
 			fmt.Fprintf(stderr, "report %s rejected: %v\n", item.ReportID, err)
-			if id != "" && item.ReportID == id {
+			if newID != "" && item.ReportID == newID {
 				return err
 			}
 			continue

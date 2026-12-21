@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { apiGet, trackIssues, expectNoIssues } from "./helpers";
+import { apiGet, ensurePendingProposal, trackIssues, expectNoIssues } from "./helpers";
 
 type Evaluation = { passed: boolean; cases: { fixture: string; pass: boolean }[]; regressions?: string[] };
 type Improvement = {
@@ -15,34 +15,6 @@ type Improvement = {
 type Quality = {
   metrics: { reviewed: number; false_positives: number; false_positive_rate: number | null; open_improvements: number; deployed_improvements: number; notes?: string[] };
 };
-
-/**
- * Return a proposal awaiting approval, creating one through the API if needed.
- *
- * The suite must behave the same on a fresh fixture and on a second browser run,
- * so it cannot depend on whatever proposal happens to exist.
- */
-async function ensurePendingProposal(page: import("@playwright/test").Page): Promise<Improvement | null> {
-  const existing = await apiGet<{ items: Improvement[] }>(page, "/api/improvements");
-  const ready = existing.items.find((i) => i.status === "awaiting_approval" && i.evaluation?.passed);
-  if (ready) return ready;
-
-  const token = process.env.CLANKER_GUARD_TOKEN ?? "e2e-token";
-  const snap = await apiGet<{ items: { id: string; product: string }[] }>(
-    page,
-    "/api/vulnerabilities?q=thunderbird&applicability=needs_investigation&limit=5",
-  );
-  const finding = snap.items[0];
-  if (!finding) return null;
-  // A snap transition package resolves deterministically to needs_investigation,
-  // which produces a proposal with fixtures.
-  await page.request.post(`/api/vulnerabilities/${finding.id}/feedback`, {
-    headers: { "X-Guard-Token": token, "Content-Type": "application/json" },
-    data: { verdict: "false_positive", reason_code: "incorrect_identification", analyst: "e2e" },
-  });
-  const after = await apiGet<{ items: Improvement[] }>(page, "/api/improvements");
-  return after.items.find((i) => i.status === "awaiting_approval" && i.evaluation?.passed) ?? null;
-}
 
 test.describe("continuous improvement", () => {
   test("quality metrics match the API and state their sample caveats", async ({ page }) => {
@@ -61,9 +33,10 @@ test.describe("continuous improvement", () => {
   });
 
   test("a proposal exposes its evidence, fixtures and audit trail", async ({ page }) => {
+    const pending = await ensurePendingProposal(page);
+    expect(pending, "fixture must produce an approvable proposal").toBeTruthy();
     const api = await apiGet<{ items: Improvement[] }>(page, "/api/improvements");
-    test.skip(api.items.length === 0, "no proposals in this fixture");
-    const target = api.items[0];
+    const target = api.items.find((i) => i.id === pending!.id) ?? api.items[0];
 
     await page.goto("/settings?tab=improvement");
     const card = page.locator("li", { hasText: target.id });
@@ -104,6 +77,9 @@ test.describe("continuous improvement", () => {
     expect(current.improvement.status).toBe("approved");
 
     await page.locator("li", { hasText: id }).getByRole("button", { name: /^Deploy$/ }).click();
+    const deployDialog = page.getByRole("dialog");
+    await expect(deployDialog.getByRole("heading", { name: /Deploy improvement/i })).toBeVisible();
+    await deployDialog.getByRole("button", { name: /^Deploy policy$/ }).click();
     await expect(page.getByText(/Improvement deployed/i)).toBeVisible();
     current = await apiGet<{ improvement: Improvement }>(page, `/api/improvements/${id}`);
     expect(current.improvement.status).toBe("deployed");
@@ -114,6 +90,9 @@ test.describe("continuous improvement", () => {
     expect(detail.active.rule_id).toBe(current.improvement.rule_id);
 
     await page.locator("li", { hasText: id }).getByRole("button", { name: /Roll back/i }).click();
+    const rollbackDialog = page.getByRole("dialog");
+    await expect(rollbackDialog.getByRole("heading", { name: /Roll back improvement/i })).toBeVisible();
+    await rollbackDialog.getByRole("button", { name: /^Roll back$/ }).click();
     await expect(page.getByText(/Improvement rolled back/i)).toBeVisible();
     current = await apiGet<{ improvement: Improvement }>(page, `/api/improvements/${id}`);
     expect(current.improvement.status).toBe("rolled_back");

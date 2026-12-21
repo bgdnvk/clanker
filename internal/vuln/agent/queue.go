@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,21 @@ const (
 	queueFilePrefix = "report-"
 	queueFileSuffix = ".json"
 )
+
+// ErrQueueFull means a new report could not be spooled because the bounded
+// pending queue is at capacity. Existing queued reports are never evicted to
+// make room: they are unacknowledged evidence and must be drained first.
+var ErrQueueFull = errors.New("pending report queue full")
+
+// QueueState reports the bounded queue's current occupancy so status/doctor
+// can make backpressure visible instead of silently dropping work.
+type QueueState struct {
+	Depth      int   `json:"depth"`
+	MaxEntries int   `json:"max_entries"`
+	Bytes      int64 `json:"bytes"`
+	MaxBytes   int64 `json:"max_bytes"`
+	Full       bool  `json:"full"`
+}
 
 // Delivery identifies the enrollment and task which own a queued result.
 // Older standalone queue entries have the zero value.
@@ -93,8 +109,8 @@ func (q *Queue) entries() []string {
 	return items
 }
 
-// Enqueue spools a report. Older entries are dropped when the queue is full: the
-// newest assessment is the one an operator needs.
+// Enqueue spools a report for a legacy local caller. A full queue is refused
+// with ErrQueueFull; existing unacknowledged entries are never evicted.
 func (q *Queue) Enqueue(payload []byte, sequence int64, reportID string, now time.Time) error {
 	return q.EnqueueDelivery(payload, sequence, reportID, now, Delivery{})
 }
@@ -113,22 +129,43 @@ func (q *Queue) EnqueueDelivery(payload []byte, sequence int64, reportID string,
 	}
 	name := fmt.Sprintf("%s%018d%s", queueFilePrefix, sequence, queueFileSuffix)
 	final := filepath.Join(q.dir, name)
-	if delivery.AgentID != "" {
-		// Never evict an unacknowledged result to make space for another.
-		entries := q.entries()
-		size := int64(len(blob))
-		for _, p := range entries {
-			info, err := os.Stat(p)
-			if err != nil {
-				return err
-			}
-			size += info.Size()
+	entries := q.entries()
+	size := int64(len(blob))
+	for _, p := range entries {
+		info, err := os.Stat(p)
+		if err != nil {
+			return err
 		}
-		if len(entries) >= queueMaxEntries || size > queueMaxBytes {
-			return fmt.Errorf("pending report queue full")
-		}
+		size += info.Size()
+	}
+	if len(entries) >= queueMaxEntries || size > queueMaxBytes {
+		return fmt.Errorf("%w: %d entries / %d bytes queued (limits %d entries / %d bytes)",
+			ErrQueueFull, len(entries), size-int64(len(blob)), queueMaxEntries, queueMaxBytes)
 	}
 	return q.write(final, blob)
+}
+
+// State reports current queue occupancy without creating or modifying files.
+func (q *Queue) State() QueueState {
+	items := q.entries()
+	var bytes int64
+	for _, item := range items {
+		if info, err := os.Stat(item); err == nil {
+			bytes += info.Size()
+		}
+	}
+	return QueueState{
+		Depth: len(items), MaxEntries: queueMaxEntries,
+		Bytes: bytes, MaxBytes: queueMaxBytes,
+		Full: len(items) >= queueMaxEntries || bytes >= queueMaxBytes,
+	}
+}
+
+// QueueSummary inspects the pending queue attached to configPath without
+// creating it. It is used by `status`, `doctor` and `health`.
+func QueueSummary(configPath string) QueueState {
+	q := &Queue{dir: QueuePath(configPath)}
+	return q.State()
 }
 
 // Resequence preserves the position of the item when a restored configuration
@@ -170,31 +207,7 @@ func (q *Queue) write(final string, blob []byte) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	q.trim()
 	return nil
-}
-
-// trim enforces the count and byte bounds by dropping the oldest entries.
-func (q *Queue) trim() {
-	items := q.entries()
-	for len(items) > queueMaxEntries {
-		_ = os.Remove(items[0])
-		items = items[1:]
-	}
-	total := int64(0)
-	for _, item := range items {
-		if info, err := os.Stat(item); err == nil {
-			total += info.Size()
-		}
-	}
-	for total > queueMaxBytes && len(items) > 1 {
-		info, err := os.Stat(items[0])
-		_ = os.Remove(items[0])
-		if err == nil {
-			total -= info.Size()
-		}
-		items = items[1:]
-	}
 }
 
 // List returns the queued reports in upload order.

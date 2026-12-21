@@ -44,6 +44,7 @@ type adminStatus struct {
 	HeartbeatAgeS int64            `json:"heartbeat_age_seconds,omitempty"`
 	LastReportID  string           `json:"last_report_id,omitempty"`
 	LastReportAt  string           `json:"last_report_at,omitempty"`
+	Queue         agent.QueueState `json:"queue"`
 	PendingTasks  string           `json:"pending_tasks"` // "n/a while not watching"
 	Overall       string           `json:"overall"`
 	ExitCode      int              `json:"exit_code"`
@@ -65,6 +66,11 @@ func statusForConfig(cfg agent.Config, config string) (adminStatus, error) {
 	st.Registered = cfg.AgentID != ""
 	st.AgentID = cfg.AgentID
 	st.Server = cfg.Server
+	queueConfig := config
+	if queueConfig == "" {
+		queueConfig = agent.ConfigPath()
+	}
+	st.Queue = agent.QueueSummary(queueConfig)
 	if u := strings.TrimRight(cfg.Server, "/"); u != "" {
 		if strings.HasPrefix(u, "https://") {
 			st.TLS = "https"
@@ -170,6 +176,11 @@ func cmdAdminStatus(args []string) int {
 	} else {
 		fmt.Println("Last Scan:           none recorded")
 	}
+	queueState := "ready"
+	if st.Queue.Full {
+		queueState = "FULL"
+	}
+	fmt.Printf("Queued Reports:      %d/%d (%d/%d bytes, %s)\n", st.Queue.Depth, st.Queue.MaxEntries, st.Queue.Bytes, st.Queue.MaxBytes, queueState)
 	fmt.Printf("Pending Tasks:       %s\n", st.PendingTasks)
 	fmt.Printf("Overall Health:      %s\n", strings.ToUpper(st.Overall))
 	fmt.Println("==========================================")

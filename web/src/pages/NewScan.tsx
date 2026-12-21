@@ -12,6 +12,7 @@ import { Field, Input, Select } from "../components/ui/Field";
 import { CopyButton } from "../components/ui/CopyButton";
 import { Switch } from "../components/ui/Switch";
 import { cn } from "../lib/cn";
+import { stageLabel } from "../lib/stages";
 
 type Kind = "local" | "network" | "sbom" | "agents";
 type SbomSource = "document" | "image";
@@ -797,24 +798,6 @@ function ScanProgress({ job, onCancel, error }: { job: Job; onCancel: () => void
   );
 }
 
-function stageLabel(name: string): string {
-  switch (name) {
-    case "discovery":
-      return "Discovering asset and operating system";
-    case "inventory":
-      return "Collecting installed software";
-    case "intelligence":
-      return "Querying vulnerability intelligence";
-    case "matching":
-      return "Matching advisories and deciding applicability";
-    case "enrichment":
-      return "Checking which vulnerabilities are known to be exploited, and scoring risk";
-    case "report":
-      return "Preparing report";
-    default:
-      return name;
-  }
-}
 
 /**
  * QueuedScans shows what the server was asked for and whether each endpoint has

@@ -113,6 +113,12 @@ func cmdWatch(args []string) int {
 				fmt.Fprintln(os.Stderr, enroll)
 				return 4
 			}
+			var protoErr *agent.ProtocolError
+			if errors.As(err, &protoErr) {
+				fmt.Fprintln(os.Stderr, "error: "+protoErr.Error())
+				fmt.Fprintln(os.Stderr, "upgrade the older side (agent or dashboard server) so their protocol ranges overlap, then restart the watcher")
+				return 4
+			}
 			// Connection lost: that is exactly when the dashboard should show the
 			// endpoint as unreachable, so back off quietly rather than spamming.
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)

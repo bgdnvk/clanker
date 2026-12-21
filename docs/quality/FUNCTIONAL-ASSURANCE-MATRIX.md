@@ -135,6 +135,6 @@ history. Current candidate changes and verification:
 - [x] Windows live validation — Windows 11 Pro 23H2 test VMs upgraded to v0.4.22 over WinRM; watcher liveness and patched scan verified
 - [x] Linux live validation — Ubuntu 22.04.5 test VM upgraded to v0.4.22 over SSH; complete scan and clean install verified
 - [x] Agent release signing/publication — v0.4.22 signed (raw + SSHSIG), checksums verified and published
-- [x] Server deployment — docker4 clanker-guard:0.15.56 with release base v0.4.25; public + local health verified; all three agents reconnected at 0.4.25
+- [x] Server deployment — docker4 clanker-guard:0.15.65 with release base v0.4.29; public + local health verified; agent 0.4.29 published and runtime fixes validated (historical 0.15.56/v0.4.25 entry retained in release notes)
 - [x] Windows Appx normalization/remediation fix — fuzzy vendor-prefix false positive fixed; live rescan has 0 CredDialogHost/CVE-2020-16009 findings (`docs/quality/AGENT-0.4.25-RELEASE.md`)
 - [x] Windows headless watcher — no Windows Terminal/PowerShell window left after install/upgrade; scheduled task uses `conhost --headless`; v0.4.24 published and live-validated (`docs/quality/AGENT-0.4.24-RELEASE.md`)

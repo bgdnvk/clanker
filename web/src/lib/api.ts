@@ -5,6 +5,8 @@
  * risk. Nothing here recomputes any of that.
  */
 
+import { removeStorage } from "./storage";
+
 export type Severity = "critical" | "high" | "medium" | "low" | "unknown" | "none";
 export type Applicability =
   | "confirmed_applicability"
@@ -883,16 +885,44 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Turn an API failure into an operator-facing sentence. Raw codes such as
+ * `invalid_transition` or backend field names should not be the whole message
+ * a dashboard user sees; known conflicts get an actionable explanation while
+ * unrecognised errors keep the server's already-readable text.
+ */
+export function friendlyError(err: unknown, fallback = "The request failed."): string {
+  if (err instanceof ApiError) {
+    switch (err.code) {
+      case "invalid_transition":
+        return "This item changed state elsewhere. Reload the page and try again.";
+      case "insufficient_role":
+        return "Your account role does not allow this action.";
+      case "cross_site_request":
+        return "This action must be started from the dashboard itself.";
+      case "asset_mismatch":
+        return "That finding belongs to a different asset than the one selected.";
+      case "mode_mismatch":
+        return "The automation policy changed. Reload before running it.";
+      case "self_promotion":
+        return "Administrators cannot change their own role; ask another administrator.";
+      case "self_delete":
+        return "You cannot delete the account you are signed in with.";
+      case "provider_error":
+        return err.message || fallback;
+    }
+    return err.message || fallback;
+  }
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
 // The legacy browser token key is removed on load. Admin tokens are kept in
 // memory only for the current tab, never persisted in localStorage where any
 // XSS payload could read them. Password sign-in (HttpOnly cookie) is the
 // browser path; scripts and agents use X-Guard-Token directly.
 const LEGACY_TOKEN_KEY = "clanker-guard.token";
-try {
-  globalThis.localStorage?.removeItem(LEGACY_TOKEN_KEY);
-} catch {
-  /* storage unavailable */
-}
+removeStorage(LEGACY_TOKEN_KEY);
 let memoryToken = "";
 
 export function getToken(): string {
@@ -901,12 +931,8 @@ export function getToken(): string {
 
 export function setToken(token: string): void {
   memoryToken = token;
-  try {
-    // Ensure a token left by an older build never lingers in browser storage.
-    globalThis.localStorage?.removeItem(LEGACY_TOKEN_KEY);
-  } catch {
-    /* storage unavailable */
-  }
+  // Ensure a token left by an older build never lingers in browser storage.
+  removeStorage(LEGACY_TOKEN_KEY);
 }
 
 // useAsync installs its unmount AbortSignal for the synchronous duration of an

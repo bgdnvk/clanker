@@ -57,11 +57,17 @@ func (s *Server) agentFromRequest(w http.ResponseWriter, r *http.Request) (fleet
 		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "agent lookup temporarily unavailable")
 		return fleet.Agent{}, false
 	}
+	if !s.acceptAgentProtocol(w, r, ag.Host) {
+		return fleet.Agent{}, false
+	}
 	return ag, true
 }
 
 // handleAgentEnroll exchanges the shared enrollment token for a per-agent token.
 func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
+	if !s.acceptAgentProtocol(w, r, "enroll") {
+		return
+	}
 	ip := s.clientIP(r)
 	now := s.opts.Now()
 	if retryAfter, blocked := s.enrollLimiter.blocked(ip, now); blocked {

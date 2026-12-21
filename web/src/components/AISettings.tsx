@@ -275,8 +275,9 @@ export function AISettings() {
         />
         <CardBody className="grid gap-3">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Provider" hint={provider?.notes}>
+            <Field label="Provider" htmlFor="ai-provider" hint={provider?.notes}>
               <Select
+                id="ai-provider"
                 value={settings?.provider ?? ""}
                 onChange={(e) => void selectProvider(e.target.value)}
                 aria-label="AI provider"
@@ -293,6 +294,7 @@ export function AISettings() {
 
             <Field
               label="API key"
+              htmlFor="ai-api-key"
               hint={
                 configured
                   ? `Saved (${credential?.source === "environment" ? "injected by the environment" : "encrypted on disk"}). Paste a new value to rotate it.`
@@ -303,6 +305,7 @@ export function AISettings() {
             >
               <div className="flex gap-2">
                 <Input
+                  id="ai-api-key"
                   type="password"
                   value={apiKey}
                   autoComplete="off"
@@ -325,13 +328,13 @@ export function AISettings() {
           {(provider?.needs_endpoint || provider?.needs_api_version) && (
             <div className="grid gap-3 sm:grid-cols-2">
               {provider?.needs_endpoint && (
-                <Field label="Endpoint" hint="Base URL, for example http://127.0.0.1:11434">
-                  <Input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="http://" />
+                <Field label="Endpoint" htmlFor="ai-endpoint" hint="Base URL, for example http://127.0.0.1:11434">
+                  <Input id="ai-endpoint" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="http://" />
                 </Field>
               )}
               {provider?.needs_api_version && (
-                <Field label="API version" hint="Azure resource API version">
-                  <Input value={apiVersion} onChange={(e) => setApiVersion(e.target.value)} placeholder="2024-10-21" />
+                <Field label="API version" htmlFor="ai-api-version" hint="Azure resource API version">
+                  <Input id="ai-api-version" value={apiVersion} onChange={(e) => setApiVersion(e.target.value)} placeholder="2024-10-21" />
                 </Field>
               )}
             </div>
@@ -379,8 +382,9 @@ export function AISettings() {
             </Banner>
           )}
           <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-            <Field label="Search" hint={`${filteredModels.length} of ${catalog?.total ?? models.length} models`}>
+            <Field label="Search" htmlFor="ai-model-filter" hint={`${filteredModels.length} of ${catalog?.total ?? models.length} models`}>
               <Input
+                id="ai-model-filter"
                 value={modelFilter}
                 onChange={(e) => setModelFilter(e.target.value)}
                 placeholder="filter by name or id"
@@ -390,13 +394,14 @@ export function AISettings() {
           </div>
           <Field
             label="Model"
+            htmlFor="ai-model"
             hint={
               provider?.needs_deployment
                 ? "Azure uses your deployment name as the model id."
                 : "Production models are listed first."
             }
           >
-            <Select value={model} onChange={(e) => selectModel(e.target.value)} aria-label="AI model">
+            <Select id="ai-model" value={model} onChange={(e) => selectModel(e.target.value)} aria-label="AI model">
               <option value="">Select a model…</option>
               {filteredModels.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -476,6 +481,7 @@ export function AISettings() {
                   </span>
                 </span>
                 <Switch
+                  id="ai-allow-preview"
                   checked={allowPreview}
                   onCheckedChange={(v) => {
                     setAllowPreview(v);

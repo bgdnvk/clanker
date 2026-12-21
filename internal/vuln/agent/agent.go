@@ -38,6 +38,17 @@ var ErrInsecureConfig = errors.New("agent configuration permissions are too open
 // maxReportBytes bounds what the agent is willing to send in one request.
 const maxReportBytes = 32 << 20
 
+// ProtocolVersion is the agent wire protocol this build speaks. The server
+// advertises a supported range and rejects incompatible agents with HTTP 426
+// and actionable upgrade guidance; requests without the header are treated as
+// legacy clients so mixed-version rollouts keep working.
+const ProtocolVersion = 1
+
+// Capabilities lists optional protocol behaviours implemented by this build.
+// The server may ignore unknown capabilities; the header is diagnostic and
+// lets operators see what an endpoint supports.
+const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version"
+
 // Config is the on-disk enrollment. Token is a per-agent bearer credential.
 type Config struct {
 	Server  string `json:"server"`
@@ -423,6 +434,8 @@ func (c *Client) postRaw(ctx context.Context, path string, payload []byte, out a
 			Error        string `json:"error"`
 			Code         string `json:"code"`
 			LastSequence int64  `json:"last_sequence"`
+			MinProtocol  int    `json:"min_protocol"`
+			MaxProtocol  int    `json:"max_protocol"`
 		}
 		_ = json.Unmarshal(raw, &apiErr)
 		// A sequence reset is recoverable, and it is the one rejection that is worth
@@ -436,6 +449,9 @@ func (c *Client) postRaw(ctx context.Context, path string, payload []byte, out a
 		}
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
+		}
+		if apiErr.Code == "agent_protocol_unsupported" || resp.StatusCode == http.StatusUpgradeRequired {
+			return &ProtocolError{Min: apiErr.MinProtocol, Max: apiErr.MaxProtocol, Detail: msg}
 		}
 		if apiErr.Code == "agent_revoked" || resp.StatusCode == http.StatusUnauthorized {
 			return &RevokedError{Detail: msg}
@@ -496,8 +512,10 @@ func (c *Client) ClaimTaskWait(ctx context.Context, wait time.Duration) (*Task, 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var apiErr struct {
-			Error string `json:"error"`
-			Code  string `json:"code"`
+			Error       string `json:"error"`
+			Code        string `json:"code"`
+			MinProtocol int    `json:"min_protocol"`
+			MaxProtocol int    `json:"max_protocol"`
 		}
 		_ = json.Unmarshal(raw, &apiErr)
 		msg := strings.TrimSpace(apiErr.Error)
@@ -506,6 +524,9 @@ func (c *Client) ClaimTaskWait(ctx context.Context, wait time.Duration) (*Task, 
 		}
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
+		}
+		if apiErr.Code == "agent_protocol_unsupported" || resp.StatusCode == http.StatusUpgradeRequired {
+			return nil, &ProtocolError{Min: apiErr.MinProtocol, Max: apiErr.MaxProtocol, Detail: msg}
 		}
 		// A rejected credential is not a transient failure. The endpoint was revoked, or a
 		// re-enrollment replaced its token; retrying with the same credential loops forever and
@@ -558,8 +579,17 @@ func (c *Client) CompleteTaskAttempt(ctx context.Context, taskID string, attempt
 func (c *Client) authorize(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "clanker-guard-agent")
+	c.setProtocolHeaders(req)
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+}
+
+func (c *Client) setProtocolHeaders(req *http.Request) {
+	req.Header.Set("X-Guard-Agent-Protocol", strconv.Itoa(ProtocolVersion))
+	req.Header.Set("X-Guard-Agent-Capabilities", Capabilities)
+	if v := strings.TrimSpace(currentVersion); v != "" {
+		req.Header.Set("X-Guard-Agent-Version", v)
 	}
 }
 
@@ -571,6 +601,7 @@ func (c *Client) Health(ctx context.Context) (string, error) {
 		return "", err
 	}
 	req.Header.Set("User-Agent", "clanker-guard-agent")
+	c.setProtocolHeaders(req)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("cannot reach %s: %w", c.Server, err)
@@ -601,6 +632,25 @@ func (e *RevokedError) Error() string {
 		return "this endpoint's credential is no longer accepted; enroll it again to reconnect"
 	}
 	return e.Detail
+}
+
+// ProtocolError means the agent and server wire protocol ranges do not overlap.
+// Retrying cannot fix it; the operator must upgrade the older side.
+type ProtocolError struct {
+	Min, Max int
+	Detail   string
+}
+
+func (e *ProtocolError) Error() string {
+	rangeText := ""
+	if e.Min > 0 && e.Max > 0 {
+		rangeText = fmt.Sprintf(" (server supports protocol %d-%d; this agent speaks %d)", e.Min, e.Max, ProtocolVersion)
+	}
+	detail := strings.TrimSpace(e.Detail)
+	if detail == "" {
+		detail = "agent protocol is not supported by this server"
+	}
+	return detail + rangeText
 }
 
 // ResponseError preserves the HTTP status for delivery policy.

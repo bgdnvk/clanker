@@ -61,10 +61,11 @@ test.describe("vulnerabilities", () => {
 
   test("the result cap is disclosed when more findings exist than are shown", async ({ page }) => {
     const api = await apiGet<VulnList>(page, "/api/vulnerabilities?limit=100");
-    test.skip(api.total <= 100, "fixture has fewer than the page cap");
+    expect(api.total).toBeGreaterThan(100);
     await page.goto("/vulnerabilities");
-    await expect(page.getByText(new RegExp(`Showing 100 of ${api.total} findings`))).toBeVisible();
+    await expect(page.getByText(new RegExp(`Showing 1–100 of ${api.total} findings`))).toBeVisible();
     await expect(page.locator("tbody tr")).toHaveCount(100);
+    await expect(page.getByRole("button", { name: "Next page" })).toBeEnabled();
   });
 
   test("deep link with ?q= filters on first paint", async ({ page }) => {

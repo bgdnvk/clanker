@@ -18,14 +18,17 @@ npm run test:e2e:report        # last HTML report
 | Runner | `@playwright/test` (installed into `web/`), `@axe-core/playwright` for accessibility |
 | Server | `e2e/start-server.sh` boots `clanker vuln serve` on `127.0.0.1:8789` with `--web-dir dist` |
 | Data | A **snapshot** of the scanner cache taken with SQLite `VACUUM INTO`, so tests may create feedback, approvals and scans freely and the developer's real cache is never touched |
-| Auth | Two modes, both exercised: the token injected as `localStorage` in `storageState`, and a dashboard password (`clanker vuln auth set-password` against a temp `--auth-file`) for the sign-in flow. The auth spec deliberately runs without either |
+| Auth | Two modes, both exercised: the in-memory admin token sent as `X-Guard-Token` by the suite, and a dashboard password (`clanker vuln auth set-password` against a temp `--auth-file`) for the sign-in flow. The auth spec deliberately runs without either |
 | Isolation | `workers: 1` because the suite mutates one database (feedback, proposals, scans) |
 | Failures | trace + video + screenshot retained under `web/.e2e/artifacts` (git-ignored) |
 | Projects | Chromium (full suite), Firefox and WebKit (workflow subset) |
 
 A snapshot, not a copy: the scanner database runs in WAL mode, and a plain `cp`
 silently loses the most recent commits (this cost the first improvement spec), so
-the harness uses `VACUUM INTO` via Python's sqlite3 module.
+the harness uses `VACUUM INTO` via Python's sqlite3 module. The deterministic
+fixture includes a Thunderbird snap-transition finding (so improvement proposal
+tests always have an approvable candidate) and a 101-finding host (so the 100-row
+findings-page cap is exercised without a conditional skip).
 
 Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 `requestfailed` listeners and fails a test on any client-side error, any HTTP
@@ -35,22 +38,33 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 
 | Spec | What it proves |
 |---|---|
-| `smoke.spec.ts` (15) | every route renders a level-1 heading with no console/network errors; sidebar navigation reaches every section; `aria-current`; unknown route is recoverable |
-| `overview.spec.ts` (5) | metrics equal `/api/overview`; severity legend numbers; priority list sorted by risk and links to the finding; coverage + limitations; improvement indicator; reload stability |
-| `vulnerabilities.spec.ts` (8) | table matches the API and is risk-sorted; severity/KEV filters + URL state; result-cap disclosure; `?q=` deep link; detail panel evidence/uncertainty/NVD link; feedback verification (supported *and* unsupported paths) and history persistence; confirm-without-rewrite |
-| `assets.spec.ts` (5) | inventory parity; search + filters; detail (packages disclosure, coverage, history); unknown asset error; long host names |
-| `scans.spec.ts` (5) | three-step flow; network blocked with a reason; **real scan** with server progress, report link, one job per submit; cancellation stops the scan and stores no report |
-| `reports.spec.ts` (6) | list/report parity; JSON/SARIF/Markdown/HTML validity; **authenticated downloads**; unknown report; "not a statement that the environment is secure" |
-| `settings.spec.ts` (6) | four tabs; policy persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback |
-| `modes.spec.ts` (6) | network: authorisation gate, authorised loopback scan with scope recorded and distro builds never confirmed, expired scope rejected; software: document path scan, SBOM correlation, unsupported document rejected |
-| `improvement.spec.ts` (4) | quality metrics + sample caveats; proposal evidence/fixtures/audit trail; approve → deploy → rollback with backend confirmation; rejection requires a written reason |
-| `ask.spec.ts` (3) | grounded answers with citations, no privileged requests, improvement questions, Escape + focus return |
-| `a11y.spec.ts` (18) | axe (WCAG 2.2 AA tags) on all 12 pages + the finding panel, zero serious/critical; skip link; keyboard navigation; dialog focus trap; keyboard-operable filters; table headers + captions |
-| `responsive.spec.ts` (37) | 1920/1366/768/390/320 × five pages: no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
-| `auth.spec.ts` (4) | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
+| `smoke.spec.ts` | every route renders a level-1 heading with no console/network errors; sidebar navigation reaches every section; `aria-current`; unknown route is recoverable |
+| `overview.spec.ts` | metrics equal `/api/overview`; severity legend numbers; priority list sorted by risk and links to the finding; coverage + limitations; improvement indicator; reload stability |
+| `vulnerabilities.spec.ts` | table matches the API and is risk-sorted; severity/KEV filters + URL state; result-cap disclosure; `?q=` deep link; detail panel evidence/uncertainty/NVD link; feedback verification (supported *and* unsupported paths) and history persistence; confirm-without-rewrite |
+| `assets.spec.ts` | inventory parity; search + filters; detail (packages disclosure, coverage, history); unknown asset error; long host names |
+| `scans.spec.ts` | three-step flow; network blocked with a reason; **real scan** with server progress, report link, one job per submit; cancellation stops the scan and stores no report |
+| `reports.spec.ts` | list/report parity; JSON/SARIF/Markdown/HTML validity; **authenticated downloads**; unknown report; "not a statement that the environment is secure" |
+| `settings.spec.ts` | four tabs; policy persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback |
+| `modes.spec.ts` | network: authorisation gate, authorised loopback scan with scope recorded and distro builds never confirmed, expired scope rejected; software: document path scan, SBOM correlation, unsupported document rejected |
+| `improvement.spec.ts` | quality metrics + sample caveats; proposal evidence/fixtures/audit trail; approve → deploy → rollback with backend confirmation; rejection requires a written reason |
+| `ask.spec.ts` | grounded answers with citations, no privileged requests, improvement questions, Escape + focus return |
+| `a11y.spec.ts` | axe (WCAG 2.2 AA tags) on all 12 pages + the finding panel, zero serious/critical; skip link; keyboard navigation; dialog focus trap; keyboard-operable filters; table headers + captions |
+| `responsive.spec.ts` | 1920/1366/768/390/320 × five pages: no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
+| `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest results: **112 passed (Chromium, full)**, **52 passed (Firefox + WebKit
-workflow subset)**, **33 jsdom unit tests**, **93 Go tests**.
+Latest local results (2026-12-21, server `0.15.65`, agent `0.4.29`):
+
+- **Go:** all packages pass (`go test ./... -count=1`), including 2,028 top-level
+  tests and the agent/service/API P3 regression suites.
+- **Web unit tests:** **40 files / 174 tests passed** (`npx vitest run --maxWorkers=2`).
+- **Playwright Chromium full suite:** **156 passed, 0 skipped** (including the
+  deterministic improvement proposal, findings-cap disclosure, profile menu and
+  endpoint scan-job timeline tests).
+- **WebKit stability:** 10/10 consecutive `/reports` list runs passed.
+- TypeScript/lint (`npm run lint`), production build, `go vet`, gosec (CI scope
+  0 issues), shell installer/deploy/workflow/docs-consistency checks passed.
+- CI runs the complete browser suite for Chromium, Firefox and WebKit; see the
+  latest green PR/master run for the current browser matrix evidence.
 
 ## 3. Defects found and fixed
 

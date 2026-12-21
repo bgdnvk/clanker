@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Clanker Guard API
-  version: 0.15.64
+  version: 0.15.65
   description: >
     Contract for the Clanker Guard dashboard API. The web client's read fields
     are tracked in web/src/lib/contract-fields.json and checked against live
@@ -61,8 +61,18 @@ paths:
         "403": { description: Admin role required }
   /api/audit/export:
     get:
-      summary: Signed audit export (admin only)
-      responses: { "200": { description: Audit export with HMAC signature } }
+      summary: Signed audit export (admin only; JSON or ?format=jsonl)
+      responses: { "200": { description: Audit export with HMAC signature; JSONL also returns X-Guard-Audit-Signature and X-Guard-Audit-Head-Hash } }
+  /api/operations/metrics:
+    get:
+      summary: Prometheus operational metrics (administrator only)
+      description: >
+        Bounded-cardinality HTTP and domain metrics. No hostnames, usernames,
+        URLs or query strings are used as labels. Requires an administrator
+        session or X-Guard-Token.
+      responses:
+        "200": { description: Prometheus text exposition format }
+        "403": { description: Administrator role required }
   /api/account:
     get:
       summary: Signed-in principal profile, role, permissions and security settings

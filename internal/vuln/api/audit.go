@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -80,6 +81,38 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 	head := ""
 	if len(entries) > 0 {
 		head = entries[len(entries)-1].Hash
+	}
+	// SIEM shippers often prefer newline-delimited JSON. The signature is
+	// still computed over the exact bytes written, and the hash chain lets
+	// the receiver verify every record.
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "jsonl") {
+		var buf bytes.Buffer
+		for _, e := range entries {
+			line, jerr := json.Marshal(e)
+			if jerr != nil {
+				writeError(w, http.StatusInternalServerError, "audit_error", jerr.Error())
+				return
+			}
+			buf.Write(line)
+			buf.WriteByte('\n')
+		}
+		sig := ""
+		if s.secrets != nil {
+			if mac, merr := s.secrets.MAC("audit-export", buf.Bytes()); merr == nil {
+				sig = "hmac-sha256:" + mac
+			}
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="clanker-guard-audit.jsonl"`)
+		if sig != "" {
+			w.Header().Set("X-Guard-Audit-Signature", sig)
+		}
+		if head != "" {
+			w.Header().Set("X-Guard-Audit-Head-Hash", head)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+		return
 	}
 	payload, err := json.Marshal(entries)
 	if err != nil {
