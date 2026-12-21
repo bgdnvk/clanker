@@ -109,17 +109,22 @@ func cmdDoctor(args []string) int {
 		checks = append(checks, check{"cache", "ok", cacheDir})
 	}
 
-	// Offline queue depth: pending reports explain a stale dashboard.
-	if q, err := agent.OpenQueue(agent.QueuePath(path)); err == nil {
-		pending := q.Len()
-		status := "ok"
-		detail := "empty"
-		if pending > 0 {
-			status = "warn"
-			detail = fmt.Sprintf("%d report(s) waiting to upload", pending)
-		}
-		checks = append(checks, check{"offline queue", status, detail})
+	// Offline queue depth: pending or full reports explain a stale dashboard
+	// and warn that a new scan result cannot be spooled until it drains.
+	queue := agent.QueueSummary(path)
+	status := "ok"
+	detail := "empty"
+	switch {
+	case queue.Full:
+		status = "warn"
+		detail = fmt.Sprintf("FULL: %d/%d reports (%d/%d bytes) waiting to upload; new results will be refused until it drains",
+			queue.Depth, queue.MaxEntries, queue.Bytes, queue.MaxBytes)
+	case queue.Depth > 0:
+		status = "warn"
+		detail = fmt.Sprintf("%d/%d report(s) waiting to upload (%d/%d bytes)",
+			queue.Depth, queue.MaxEntries, queue.Bytes, queue.MaxBytes)
 	}
+	checks = append(checks, check{"offline queue", status, detail})
 
 	printChecks(checks)
 	for _, c := range checks {

@@ -468,9 +468,14 @@ func (e *Engine) restorePreviousRule(ctx context.Context, kind string, justDeact
 	if justDeactivated != nil {
 		exclude = justDeactivated.ID
 	}
-	rows, err := e.db.QueryContext(ctx, `SELECT id FROM improvement_rules
-		WHERE kind = ? AND active = 0 AND deactivated_at IS NOT NULL AND id <> ?
-		ORDER BY version DESC LIMIT 1`, kind, exclude)
+	// A rule explicitly rolled back by an operator is not a restore target: only
+	// the newest superseded rule whose improvement is not itself in rolled_back
+	// state is eligible. (Legacy rules without an improvement row remain eligible.)
+	rows, err := e.db.QueryContext(ctx, `SELECT r.id FROM improvement_rules r
+		LEFT JOIN improvements i ON i.id = r.improvement_id
+		WHERE r.kind = ? AND r.active = 0 AND r.deactivated_at IS NOT NULL AND r.id <> ?
+			AND (i.id IS NULL OR json_extract(i.payload, '$.status') <> 'rolled_back')
+		ORDER BY r.version DESC LIMIT 1`, kind, exclude)
 	if err != nil {
 		return err
 	}

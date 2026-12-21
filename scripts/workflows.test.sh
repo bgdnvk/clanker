@@ -28,7 +28,11 @@ for wf in workflows:
 ci = (root / ".github/workflows/ci.yml").read_text()
 assert "Race detector (Guard)" in ci, "race detector job missing"
 assert "go test -race" in ci, "race detector command missing"
+assert "check-docs-consistency.sh" in ci, "docs/version consistency gate missing from CI"
+for target in ["goos: linux", "goos: windows", "goos: darwin"]:
+    assert target in ci, f"build matrix missing {target}"
 sec = (root / ".github/workflows/security.yml").read_text()
+assert "cron:" in sec, "security workflow has no scheduled baseline run"
 assert "govulncheck@v" in sec and "gosec@v" in sec, "security tools are not version-pinned"
 assert "./internal/securefile/..." in sec and "./internal/secretbox/..." in sec, "gosec scope does not include secure file/secret packages"
 rel = (root / ".github/workflows/release.yml").read_text()

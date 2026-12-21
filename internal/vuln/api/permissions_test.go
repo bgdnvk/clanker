@@ -127,6 +127,7 @@ var routePermissions = []struct {
 	{"POST", "/api/users/{username}/sessions/revoke", auth.PermAdmin},
 	{"GET", "/api/audit", auth.PermAdmin},
 	{"GET", "/api/audit/export", auth.PermAdmin},
+	{"GET", "/api/operations/metrics", auth.PermAdmin},
 	{"POST", "/api/maintenance/run", auth.PermAdmin},
 	{"POST", "/api/maintenance/backup", auth.PermAdmin},
 	{"GET", "/api/settings", auth.PermRead},

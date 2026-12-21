@@ -231,3 +231,39 @@ export async function failEndpointTask(page: Page, endpoint: TestEndpoint, task:
   });
   expect(res.status(), `fail task ${task.id}: ${await res.text()}`).toBe(204);
 }
+
+
+export type ImprovementSummary = {
+  id: string;
+  status: string;
+  title: string;
+  risk_level: string;
+  affected_findings: string[];
+  evaluation?: { passed: boolean; cases: { fixture: string; pass: boolean }[]; regressions?: string[] };
+  rule_id?: string;
+  rejected_reason?: string;
+};
+
+/**
+ * Return a proposal awaiting approval, creating one through the API if needed.
+ * The deterministic fixture includes a Thunderbird snap-transition finding so
+ * this never depends on test ordering or a pre-existing proposal.
+ */
+export async function ensurePendingProposal(page: Page): Promise<ImprovementSummary | null> {
+  const existing = await apiGet<{ items: ImprovementSummary[] }>(page, "/api/improvements");
+  const ready = existing.items.find((i) => i.status === "awaiting_approval" && i.evaluation?.passed);
+  if (ready) return ready;
+  const token = process.env.CLANKER_GUARD_TOKEN ?? "e2e-token";
+  const snap = await apiGet<{ items: { id: string; product: string }[] }>(
+    page,
+    "/api/vulnerabilities?q=thunderbird&applicability=needs_investigation&limit=5",
+  );
+  const finding = snap.items[0];
+  if (!finding) return null;
+  await page.request.post(`/api/vulnerabilities/${finding.id}/feedback`, {
+    headers: { "X-Guard-Token": token, "Content-Type": "application/json" },
+    data: { verdict: "false_positive", reason_code: "incorrect_identification", analyst: "e2e" },
+  });
+  const after = await apiGet<{ items: ImprovementSummary[] }>(page, "/api/improvements");
+  return after.items.find((i) => i.status === "awaiting_approval" && i.evaluation?.passed) ?? null;
+}

@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { apiGet, trackIssues, expectNoIssues } from "./helpers";
+import { apiGet, ensurePendingProposal, trackIssues, expectNoIssues } from "./helpers";
 
 type Overview = {
   has_data: boolean;
@@ -66,8 +66,10 @@ test.describe("overview", () => {
   });
 
   test("improvement indicator links to the proposals", async ({ page }) => {
+    const pending = await ensurePendingProposal(page);
+    expect(pending, "fixture must produce an approvable proposal").toBeTruthy();
     const api = await apiGet<Overview>(page, "/api/overview");
-    test.skip(api.improvements_available === 0, "no proposals in this fixture");
+    expect(api.improvements_available).toBeGreaterThan(0);
     await page.goto("/");
     await page.getByRole("link", { name: /Review proposals/i }).click();
     await expect(page).toHaveURL(/settings\?tab=improvement/);

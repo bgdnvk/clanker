@@ -35,7 +35,7 @@ cd web && npm ci && npm run build   # -> web/dist
 | Data | `useAsync` hook + typed `fetch` client | pages own their data; no global store to desync |
 | Tests | Vitest + Testing Library (jsdom) | same runner as the build toolchain |
 
-Bundle: **318 kB main JS (route-split; 103 kB gzip)**, **71 kB CSS (14.8 kB gzip)**. No chart
+Bundle: **319 kB main JS (route-split; 103 kB gzip)**, **71 kB CSS (14.8 kB gzip)**. No chart
 library: Overview and asset trend charts are pure SVG/CSS components
 (`SeverityDonut`, `AgingBars`, `VulnerabilityTrendChart`) using shared theme
 tokens, which are smaller and screen-reader friendly.
@@ -309,9 +309,12 @@ single line when proposals are waiting. Details: [IMPROVEMENT.md](IMPROVEMENT.md
    deterministic.
 3. **No virtualization.** Tables cap at 100–300 rows per view with filters and a
    “showing X of Y” notice; large fleets need pagination UI next.
-4. **No server-initiated commands.** Agents enroll, check in and upload reports;
-   the server still cannot ask an endpoint to *do* anything. There is no rescan
-   scheduling or offline report queue yet, so an endpoint that is down simply
-   shows as offline.
-5. **Single operator account.** One password (or token); no roles, no SSO, no
-   per-user audit trail beyond the login log.
+4. **Pull-only endpoint actions, no arbitrary commands.** Agents enroll, check in,
+   claim read-only scan tasks and upload reports; the server cannot execute
+   arbitrary commands on an endpoint. Queued scan requests wait for an online
+   watcher, and the agent keeps an offline report queue (depth/fullness visible in
+   `status`, `doctor` and the agent log).
+5. **Local accounts, three roles.** Viewer, operator and administrator accounts
+   with server-side RBAC, revocable sessions, per-user audit attribution and a
+   self-service Profile & Account page exist. SSO, SCIM and multi-tenant
+   organizations are not implemented.

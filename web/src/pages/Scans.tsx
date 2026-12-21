@@ -7,6 +7,8 @@ import { useToast } from "../components/ui/Toast";
 import { navigate } from "../lib/router";
 import { useUrlState } from "../lib/useUrlState";
 import { formatDate, relativeTime } from "../lib/format";
+import { stageLabel } from "../lib/stages";
+import { friendlyError } from "../lib/api";
 import { PageHeader } from "../components/PageHeader";
 import { Card, CardHeader } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
@@ -42,7 +44,7 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
       push("Scan cancellation requested");
       reload();
     } catch (err) {
-      push(err instanceof Error ? err.message : "Could not cancel the scan", "error");
+      push(friendlyError(err, "Could not cancel the scan"), "error");
     }
   }
 
@@ -66,7 +68,9 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
         ].map(([value, label]) => (
           <button
             key={value}
+            id={`scans-tab-${value}`}
             role="tab"
+            aria-controls={`scans-panel-${value}`}
             aria-selected={tab === value}
             onClick={() => updateParams({ tab: value === initialTab && value === "activity" ? null : value })}
             className={`-mb-px border-b-2 px-3 py-2 text-sm ${
@@ -81,10 +85,14 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
       {loading && !data ? <LoadingBlock label="Loading scans" /> : null}
       {error ? <ErrorState message={error.message} onRetry={reload} /> : null}
 
-      {tab === "reports" ? <Reports embedded /> : null}
+      {tab === "reports" ? (
+        <div id="scans-panel-reports" role="tabpanel" aria-labelledby="scans-tab-reports" tabIndex={0}>
+          <Reports embedded />
+        </div>
+      ) : null}
 
       {tab === "activity" && data ? (
-        <>
+        <div id="scans-panel-activity" role="tabpanel" aria-labelledby="scans-tab-activity" tabIndex={0}>
           <Card>
             <CardHeader
               title="Recent jobs"
@@ -125,7 +133,7 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
                           {j.error ? <div className="mt-1 max-w-sm text-xs text-critical">{j.error}</div> : null}
                         </Td>
                         <Td className="text-xs text-muted">
-                          {j.stage ?? "—"}
+                          {stageLabel(j.stage)}
                           {j.stage_detail ? <div>{j.stage_detail}</div> : null}
                           {j.status === "running" ? (
                             <div className="mt-1 h-1.5 w-32 overflow-hidden rounded-full bg-surface-3">
@@ -210,7 +218,7 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
               </TableWrap>
             )}
           </Card>
-        </>
+        </div>
       ) : null}
     </div>
   );

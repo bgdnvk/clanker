@@ -2,7 +2,7 @@ import { CheckCircle2, CircleHelp, ShieldCheck, ShieldX, Wrench, X } from "lucid
 import { useState } from "react";
 import {
   api,
-  ApiError,
+  friendlyError,
   type Feedback,
   type ReasonCode,
   type FeedbackResponse,
@@ -15,6 +15,7 @@ import { Badge } from "./ui/Badge";
 import { Banner } from "./ui/Feedback";
 import { cn } from "../lib/cn";
 import { formatDate } from "../lib/format";
+import { readStorage, writeStorage } from "../lib/storage";
 
 const ACTIONS: { verdict: Verdict; label: string; icon: typeof CheckCircle2; tone: string }[] = [
   { verdict: "confirmed", label: "Confirm finding", icon: ShieldCheck, tone: "border-low/40 text-low" },
@@ -57,11 +58,12 @@ export function FeedbackPanel({
   const [verdict, setVerdict] = useState<Verdict | null>(null);
   const [reason, setReason] = useState<ReasonCode | null>(null);
   const [note, setNote] = useState("");
-  const [analyst, setAnalyst] = useState(() => localStorage.getItem("clanker-guard.analyst") ?? "");
+  const [analyst, setAnalyst] = useState(() => readStorage("clanker-guard.analyst") ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<FeedbackResponse | null>(null);
   const [history, setHistory] = useState<Feedback[] | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
 
   const submitDisabled = !verdict || busy || (verdict === "false_positive" && !reason);
@@ -71,7 +73,7 @@ export function FeedbackPanel({
     setBusy(true);
     setError(null);
     try {
-      if (analyst) localStorage.setItem("clanker-guard.analyst", analyst);
+      if (analyst) writeStorage("clanker-guard.analyst", analyst);
       const res = await api.feedback(finding.id, {
         verdict,
         reason_code: reason ?? undefined,
@@ -84,21 +86,27 @@ export function FeedbackPanel({
       setNote("");
       onUpdated();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err));
+      setError(friendlyError(err, "Could not record feedback."));
     } finally {
       setBusy(false);
     }
   }
 
   async function loadHistory() {
-    setShowHistory((v) => !v);
-    if (history) return;
+    setHistoryError(null);
     try {
       const res = await api.feedbackHistory(finding.id);
       setHistory(res.feedback);
-    } catch {
-      setHistory([]);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Could not load review history.");
+      setHistory(null);
     }
+  }
+
+  function toggleHistory() {
+    const next = !showHistory;
+    setShowHistory(next);
+    if (next && history === null) void loadHistory();
   }
 
   return (
@@ -109,7 +117,7 @@ export function FeedbackPanel({
         </h3>
         <button
           type="button"
-          onClick={loadHistory}
+          onClick={toggleHistory}
           className="text-xs text-accent underline underline-offset-2"
           aria-expanded={showHistory}
         >
@@ -272,7 +280,14 @@ export function FeedbackPanel({
 
       {showHistory ? (
         <div className="mt-3">
-          {history === null ? (
+          {historyError ? (
+            <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-critical/30 bg-critical-soft px-2.5 py-2 text-xs text-critical">
+              <span>Could not load review history: {historyError}</span>
+              <button type="button" onClick={() => void loadHistory()} className="underline underline-offset-2">
+                Retry
+              </button>
+            </div>
+          ) : history === null ? (
             <p className="text-xs text-muted">Loading history…</p>
           ) : history.length === 0 ? (
             <p className="text-xs text-muted">No reviews recorded for this finding yet.</p>

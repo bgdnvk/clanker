@@ -114,7 +114,22 @@ func build(path string) error {
 	for _, h := range historySpecs {
 		ubuntuHistory = append(ubuntuHistory, report("openclaw", h.id, ubuntuInv, h.findings, h.at))
 	}
-	ubuntu := report("openclaw", "SCAN-ubuntu-report", ubuntuInv, []model.Finding{crit, high, med}, now)
+	snap := model.Finding{
+		FindingID: "FIX-CVE-2026-7788", Asset: "openclaw", Product: "thunderbird",
+		InstalledVersion: "2:1snap1-0ubuntu3", AdvisoryID: "UBUNTU-CVE-2026-7788",
+		Ecosystem: "Ubuntu:24.04:LTS", VulnerabilityID: "CVE-2026-7788", Source: "Ubuntu",
+		Affected: model.ApplicabilityNeedsInvestigation, ValidationStatus: model.ValidationVersion,
+		Confidence: model.ConfidenceMedium, Severity: "high",
+		CVSS:        &model.CVSS{Score: 7.0, Source: "Ubuntu"},
+		Remediation: "Use the snap-packaged Thunderbird; the transitional deb is not a real build.",
+		Explanation: "fixture: snap transition package cannot be matched by deb version ranges.",
+		Evidence: []model.Evidence{
+			{Kind: "installed_version", Detail: "thunderbird 2:1snap1-0ubuntu3 installed", Source: "dpkg"},
+			{Kind: "advisory", Detail: "fixture advisory", URL: "https://nvd.nist.gov/vuln/detail/CVE-2026-7788", Source: "NVD"},
+		},
+		RiskScore: 30.0,
+	}
+	ubuntu := report("openclaw", "SCAN-ubuntu-report", ubuntuInv, []model.Finding{crit, high, med, snap}, now)
 	ubuntuHistory = append(ubuntuHistory, ubuntu)
 	// A clean Windows asset with application coverage and Windows scan diagnostics.
 	windows := report("guard-desktop", "SCAN-windows-report", model.Inventory{
@@ -139,7 +154,21 @@ func build(path string) error {
 		}},
 	}
 
+	// A larger host gives the findings page enough rows to exercise the
+	// 100-row cap and its "Showing 100 of N" disclosure deterministically.
+	capFindings := make([]model.Finding, 0, 101)
+	for i := 1; i <= 101; i++ {
+		capFindings = append(capFindings, ubuntuFinding("cap-host", fmt.Sprintf("CVE-2027-%04d", i),
+			"openssl", "3.0.11-0ubuntu3.1", "low", 2.1, false))
+	}
+	capReport := report("cap-host", "SCAN-cap-report",
+		model.Inventory{
+			Asset:    model.Asset{Hostname: "cap-host", OS: "Ubuntu", OSVersion: "24.04", Arch: "amd64", DistroID: "ubuntu"},
+			Packages: []model.Package{{Name: "openssl", Version: "3.0.11-0ubuntu3.1", Ecosystem: "Ubuntu:24.04:LTS", Source: model.OriginDpkg, Manager: "dpkg"}},
+		}, capFindings, now)
+
 	allReports := append(append([]model.Report{}, ubuntuHistory...), windows)
+	allReports = append(allReports, capReport)
 	for _, rep := range allReports {
 		payload, err := json.Marshal(rep)
 		if err != nil {

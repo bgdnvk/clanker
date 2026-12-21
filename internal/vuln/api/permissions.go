@@ -22,7 +22,7 @@ func requiredPermission(r *http.Request) auth.Permission {
 		// may read the global diary or its export. Automation audit lives under
 		// settings and is likewise admin-only.
 		if path == "/api/audit" || strings.HasPrefix(path, "/api/audit/") ||
-			path == "/api/settings/automation/audit" {
+			path == "/api/settings/automation/audit" || path == "/api/operations/metrics" {
 			return auth.PermAdmin
 		}
 		return auth.PermRead

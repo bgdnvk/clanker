@@ -1,0 +1,7 @@
+# Clanker Guard ownership — every path is reviewed by the maintainer.
+* @derekzacharias
+/internal/vuln/ @derekzacharias
+/cmd/clanker-guard-agent/ @derekzacharias
+/web/ @derekzacharias
+/scripts/ @derekzacharias
+/docs/ @derekzacharias

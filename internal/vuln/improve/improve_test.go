@@ -513,3 +513,52 @@ func mustOpen(t *testing.T, path string) *intel.Store {
 type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// A rolled-back rule is not a restore target. Deploying a newer proposal after
+// an earlier rollback and rolling that back must return to defaults rather than
+// silently reactivating the rule an operator already rejected.
+func TestRollbackDoesNotReactivatePreviouslyRolledBackRule(t *testing.T) {
+	eng, store := newEngine(t)
+	seedAdvisories(t, store)
+	ctx := context.Background()
+	fb := Feedback{Finding: snapFinding(), Verdict: VerdictFalsePositive, ReasonCode: ReasonIdentification, Analyst: "derek"}
+	if _, err := eng.ApplyFeedback(ctx, fb); err != nil {
+		t.Fatal(err)
+	}
+	first, err := eng.Analyze(ctx)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("first proposal: %v %v", first, err)
+	}
+	firstID := first[0].ID
+	if _, err := eng.Transition(ctx, firstID, StatusApproved, "derek", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Transition(ctx, firstID, StatusDeployed, "derek", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Transition(ctx, firstID, StatusRolledBack, "derek", "rolled back"); err != nil {
+		t.Fatal(err)
+	}
+	// New feedback creates a new proposal after the rejected one.
+	if _, err := eng.ApplyFeedback(ctx, fb); err != nil {
+		t.Fatal(err)
+	}
+	second, err := eng.Analyze(ctx)
+	if err != nil || len(second) != 1 || second[0].ID == firstID {
+		t.Fatalf("second proposal: %v %v", second, err)
+	}
+	secondID := second[0].ID
+	if _, err := eng.Transition(ctx, secondID, StatusApproved, "derek", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Transition(ctx, secondID, StatusDeployed, "derek", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Transition(ctx, secondID, StatusRolledBack, "derek", "rolled back too"); err != nil {
+		t.Fatal(err)
+	}
+	_, ruleID, _ := eng.ActivePolicy(ctx)
+	if ruleID != "" {
+		t.Fatalf("rollback restored a previously rolled-back rule: %s", ruleID)
+	}
+}

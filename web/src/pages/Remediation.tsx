@@ -2,12 +2,13 @@ import { useMemo, useState } from "react";
 import { useUrlState } from "../lib/useUrlState";
 import { ShieldAlert, Timer, Ticket, UserCheck } from "lucide-react";
 import { useAsync } from "../lib/useApi";
-import { api, type RemediationGroup, type RemediationItem, type RemediationState } from "../lib/api";
+import { api, friendlyError, type RemediationGroup, type RemediationItem, type RemediationState } from "../lib/api";
 import { PageHeader } from "../components/PageHeader";
 import { Card, CardBody, CardHeader } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/ui/Feedback";
+import { Collapsible } from "../components/ui/Collapsible";
 import { Field, Input, Select } from "../components/ui/Field";
 import { Modal } from "../components/ui/Dialog";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
@@ -175,7 +176,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
       });
       push(res.message);
     } catch (err) {
-      push(err instanceof Error ? err.message : "Could not file the ticket", "error");
+      push(friendlyError(err, "Could not file the ticket"), "error");
     } finally {
       setTicketing(null);
     }
@@ -204,7 +205,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
       items.reload();
       summary.reload();
     } catch (err) {
-      push(err instanceof Error ? err.message : "Could not update this upgrade");
+      push(friendlyError(err, "Could not update this upgrade"), "error");
     } finally {
       setTicketing(null);
     }
@@ -217,7 +218,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
       push(`${item.vulnerability_id} assigned to you`);
       items.reload();
     } catch (err) {
-      push(err instanceof Error ? err.message : "Could not assign this item to you");
+      push(friendlyError(err, "Could not assign this item to you"), "error");
     }
   }
 
@@ -236,7 +237,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
       summary.reload();
       metrics.reload();
     } catch (err) {
-      push(err instanceof Error ? err.message : "Could not record the acceptance");
+      push(friendlyError(err, "Could not record the acceptance"), "error");
     }
   }
 
@@ -247,7 +248,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
       items.reload();
       summary.reload();
     } catch (err) {
-      push(err instanceof Error ? err.message : "Could not assign this item");
+      push(friendlyError(err, "Could not assign this item"), "error");
     }
   }
 
@@ -267,7 +268,9 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
         ].map(([value, label]) => (
           <button
             key={value}
+            id={`remediation-tab-${value}`}
             role="tab"
+            aria-controls={`remediation-panel-${value}`}
             aria-selected={tab === value}
             onClick={() => setTab(value as typeof tab)}
             className={`-mb-px border-b-2 px-3 py-2 text-sm ${
@@ -353,14 +356,44 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
         </Card>
       ) : null}
 
-      {tab === "ownership" ? <Ownership /> : null}
+      {tab === "ownership" ? (
+        <div id="remediation-panel-ownership" role="tabpanel" aria-labelledby="remediation-tab-ownership" tabIndex={0}>
+          <Ownership />
+        </div>
+      ) : null}
 
-      <Card className={tab === "ownership" ? "hidden" : undefined}>
+      <Card
+        id={`remediation-panel-${tab === "upgrades" ? "upgrades" : "queue"}`}
+        role="tabpanel"
+        aria-labelledby={`remediation-tab-${tab === "upgrades" ? "upgrades" : "queue"}`}
+        tabIndex={0}
+        className={tab === "ownership" ? "hidden" : undefined}
+      >
         <CardHeader
           title={tab === "upgrades" ? "Remediation units" : "Work queue"}
           description="Work routes by asset owner, then by responsibility mapping. Assign unowned assets in Ownership."
         />
         <CardBody className="space-y-3">
+          <Collapsible
+            title="What do these states mean?"
+            summary="Ownership, verification and risk acceptance"
+          >
+            <dl className="grid gap-2 text-xs sm:grid-cols-2">
+              {[
+                ["awaiting owner", "No team owns the asset yet. Set a team in Ownership so work can be routed."],
+                ["detected / validated", "The scanner saw the finding and checked the evidence. No one is assigned yet."],
+                ["assigned / in progress", "A team and engineer own the fix; the SLA clock is running."],
+                ["pending verification", "The fix was reported or applied. A later rescan must stop reporting the finding before it is resolved."],
+                ["risk accepted", "A temporary, documented exception with a review date. It reopens automatically when that date passes."],
+                ["resolved", "Confirmed by a rescan. Closing a ticket does not resolve a finding by itself."],
+              ].map(([term, detail]) => (
+                <div key={term} className="rounded-md border border-border bg-surface-2 px-2.5 py-2">
+                  <dt className="font-medium text-fg">{term}</dt>
+                  <dd className="mt-0.5 text-muted">{detail}</dd>
+                </div>
+              ))}
+            </dl>
+          </Collapsible>
           <div className="flex flex-wrap items-end gap-2">
             <label className="text-xs text-muted">
               <span className="mb-1 block">Team</span>

@@ -163,6 +163,8 @@ type Server struct {
 	// getenv reads the deployment environment for integration credentials (tests inject
 	// their own so a developer's GITLAB_TOKEN cannot change a test outcome).
 	getenv func(string) string
+	// metrics holds bounded-cardinality HTTP request counters/histograms.
+	metrics *httpMetrics
 }
 
 // New opens the store and returns a ready server.
@@ -241,6 +243,7 @@ func New(opts Options) (*Server, error) {
 		enrollLimiter:  newLoginLimiter(agentEnrollFailures, loginLimitWindow),
 		presence:       newPresence(),
 		trustedProxies: trustedProxies,
+		metrics:        newHTTPMetrics(),
 	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	// The fleet registry lives in the same SQLite file as scan history, so an
@@ -410,6 +413,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/remediation/summary", s.handleRemediationSummary)
 	s.mux.HandleFunc("GET /api/remediation/groups", s.handleRemediationGroups)
 	s.mux.HandleFunc("GET /api/metrics", s.handleMetrics)
+	s.mux.HandleFunc("GET /api/operations/metrics", s.handleOperationalMetrics)
 	s.mux.HandleFunc("GET /api/remediation/policy", s.handleRemediationPolicy)
 	s.mux.HandleFunc("PUT /api/remediation/policy", s.handleRemediationPolicy)
 	s.mux.HandleFunc("GET /api/remediation/{id}", s.handleRemediationGet)
@@ -523,6 +527,8 @@ func (s *Server) routes() {
 
 func (s *Server) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestID := requestIDFor(r)
+		w.Header().Set(requestIDHeader, requestID)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
@@ -570,11 +576,19 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: 200}
 		defer func() {
 			if p := recover(); p != nil {
-				s.log.Error("panic serving request", "path", r.URL.Path, "panic", p)
+				s.log.Error("panic serving request", "request_id", requestID, "path", r.URL.Path, "panic", p)
 				writeError(rec, http.StatusInternalServerError, "internal_error", "unexpected server error")
 			}
-			s.log.Debug("http", "method", r.Method, "path", r.URL.Path, "status", rec.status,
-				"duration_ms", time.Since(start).Milliseconds())
+			duration := time.Since(start)
+			if s.metrics != nil {
+				s.metrics.observe(r.Method, rec.status, duration)
+			}
+			s.log.Debug("http", "request_id", requestID, "method", r.Method, "path", r.URL.Path, "status", rec.status,
+				"duration_ms", duration.Milliseconds())
+			if rec.status >= 500 {
+				s.log.Warn("http server error", "request_id", requestID, "method", r.Method, "path", r.URL.Path,
+					"status", rec.status, "duration_ms", duration.Milliseconds())
+			}
 		}()
 		next.ServeHTTP(rec, r)
 	})

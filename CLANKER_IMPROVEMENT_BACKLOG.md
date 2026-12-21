@@ -279,8 +279,21 @@ See `CLANKER_ENGINEERING_ASSESSMENT.md` for the full evidence record, scorecard,
 > limitations; live KB uninstall remains explicitly blocked with reproducible
 > reason), and P2-12 (API contract manifest/test/OpenAPI, request timeouts and
 > abort, list truncation notices, lazy routes with small main bundle, and a
-> web lint gate in CI) are implemented with regression tests. Remaining items
-> are P3-1 through P3-5.
+> web lint gate in CI) are implemented with regression tests.
+>
+> **P3 status (2026-12-21):** P3-1 (docs/version consistency script, current
+> versions/URLs/examples, AGENT_VERSION + embedded VERSION, stale doc claims
+> reconciled), P3-2 (never evict unacknowledged queue reports, drain-before-reject,
+> queue depth/fullness in status/doctor, protocol/capability headers with clear
+> 426 upgrade guidance and legacy-rollout acceptance), P3-3 (bound labels/ids,
+> chart focus styling, tab/tabpanel semantics, safe storage wrapper, visible
+> history errors, deterministic fixture covering all previously skipped e2e tests,
+> 10x WebKit reports repeat, mobile overflow fix), P3-4 (request IDs in logs and
+> responses, bounded Prometheus operational metrics at `/api/operations/metrics`,
+> signed JSONL audit export, alert/runbook documentation) and P3-5 (stale draft
+> PR #1 closed, merged branches pruned, CODEOWNERS, ADRs, Linux/Windows server
+> build matrix, scheduled gosec baseline and docs consistency gate) are
+> implemented and verified.
 
 ### P2-1 — Make reconciliation transactional, ordered, and fleet hosts unique
 

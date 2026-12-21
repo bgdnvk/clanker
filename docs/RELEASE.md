@@ -22,6 +22,22 @@ This runbook is the release gate for Clanker Guard server and agent artifacts.
 3. The release tag must match the tracked `VERSION` file. The Release workflow
    (`.github/workflows/release.yml`) refuses to publish on a mismatch.
 
+4. Documentation, version stamps and links must be consistent. Verify:
+
+   ```
+   bash scripts/check-docs-consistency.sh
+   ```
+
+   Update `VERSION` (server/CLI/UI/OpenAPI), `AGENT_VERSION` (agent release
+   examples), and any ADR or architecture-impacting release note in the same
+   change. The automated check rejects obsolete release URLs, broken relative
+   links, version drift and unformatted Guard/agent Go files.
+
+5. Architecture-affecting changes should reference or add an ADR under
+   `docs/adr/` (derived-state outbox, materialized read model, Windows
+   detection precedence are the current set). CODEOWNERS routes every path to
+   the maintainer for review.
+
 ## Release workflow
 
 Pushing a `v<version>` tag (or dispatching the Release workflow with a tag
@@ -49,7 +65,7 @@ failure; WebKit and Chromium stay at zero retries. Before a release, run the
 reports spec repeatedly for WebKit:
 
 ```
-cd web && npx playwright test --project=webkit e2e/reports.spec.ts --repeat-each=3
+cd web && npx playwright test --project=webkit e2e/reports.spec.ts --repeat-each=10
 ```
 
 ## Rollback
