@@ -35,6 +35,11 @@
       "method": "GET",
       "path": "/api/assets/contract-host",
       "fields": ["host", "asset", "report_id", "last_scan", "mode", "agent_id", "agent", "packages", "package_count", "packages_truncated", "findings", "coverage", "coverage_notices", "complete", "history"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/account",
+      "fields": ["authenticated", "principal", "username", "full_name", "display_name", "email", "organization", "role", "permissions", "application", "can_edit_profile", "can_change_password", "security"]
     }
   ]
 }

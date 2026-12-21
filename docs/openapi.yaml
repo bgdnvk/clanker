@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Clanker Guard API
-  version: 0.15.63
+  version: 0.15.64
   description: >
     Contract for the Clanker Guard dashboard API. The web client's read fields
     are tracked in web/src/lib/contract-fields.json and checked against live
@@ -63,6 +63,47 @@ paths:
     get:
       summary: Signed audit export (admin only)
       responses: { "200": { description: Audit export with HMAC signature } }
+  /api/account:
+    get:
+      summary: Signed-in principal profile, role, permissions and security settings
+      responses:
+        "200": { description: AccountProfile }
+        "401": { description: Authentication required on credential-protected servers }
+    patch:
+      summary: Update own full name, email address and organization/tenant
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                full_name: { type: string, maxLength: 120 }
+                email: { type: string, format: email, maxLength: 254 }
+                organization: { type: string, maxLength: 120 }
+      responses:
+        "200": { description: Updated AccountProfile }
+        "400": { description: Invalid profile or not a password session }
+  /api/account/password:
+    post:
+      summary: Change own password; invalidates every other session and re-issues the current one
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 10 }
+      responses:
+        "200": { description: Password changed and session cookies rotated }
+        "400": { description: Wrong current password or invalid new password }
+  /api/account/sessions/revoke-others:
+    post:
+      summary: Revoke every other active session for the signed-in account, keeping the current browser
+      responses:
+        "200": { description: Number of revoked sessions }
+        "400": { description: Password session required }
 components:
   schemas:
     Applicability:

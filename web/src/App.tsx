@@ -15,6 +15,7 @@ const Scans = lazy(() => import("./pages/Scans"));
 const NewScan = lazy(() => import("./pages/NewScan"));
 const ReportView = lazy(() => import("./pages/ReportView"));
 const Settings = lazy(() => import("./pages/Settings"));
+const Account = lazy(() => import("./pages/Account"));
 const Remediation = lazy(() => import("./pages/Remediation"));
 
 function Routes() {
@@ -34,6 +35,7 @@ function Routes() {
   const report = matchRoute("/reports/:id", pathname);
   if (report) return <ReportView id={report.id} />;
   if (pathname === "/settings") return <Settings />;
+  if (pathname === "/account" || pathname === "/profile") return <Account />;
 
   return (
     <div className="mx-auto max-w-lg py-16 text-center">

@@ -142,7 +142,8 @@ installers are published at
 [github.com/derekzacharias/clanker-guard-agent](https://github.com/derekzacharias/clanker-guard-agent/releases):
 
 ```bash
-# Linux / macOS — verifies the published SHA-256, enrolls, scans and reports back
+# Linux / macOS — requires curl, openssl and sha256sum (or shasum on macOS);
+# verifies the published SHA-256 and signature, enrolls, scans and reports back
 # (paste the command from Settings → Agents: it carries --server and the
 # enrollment token for your dashboard)
 curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.1.4/install-agent.sh \
@@ -160,8 +161,9 @@ dashboard then shows the endpoint under Settings → Agents with what it is doin
 how many findings it reported, and a revoke action. Nothing is sent anywhere
 else, and the server cannot send it commands beyond "run a scan now".
 
-The installer adds a background service (systemd user unit, LaunchAgent or a logon
-task) so nothing has to be scheduled by hand; `--no-service` skips that, and
+The installer adds a background service (systemd unit — user unit for a normal
+account, system unit when run as root — LaunchAgent or a logon task) so nothing
+has to be scheduled by hand; `--no-service` skips that, and
 `clanker-guard-agent uninstall --yes` stops and removes the service too. `--watch` (or running `clanker-guard-agent watch` later) leaves the
 endpoint available for dashboard-requested scans (New scan → **Endpoint Scan**): the
 agent holds a request open, so a scan starts the moment it is requested and the

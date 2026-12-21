@@ -2,6 +2,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { Check, Loader2, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, getToken, setToken, type EnrolledAgent, type FeedResponse } from "../lib/api";
+import { navigate } from "../lib/router";
 import { useAsync } from "../lib/useApi";
 import { useUrlState } from "../lib/useUrlState";
 import Improvement from "./Improvement";
@@ -40,6 +41,43 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
       : initialTabProp && TABS.includes(initialTabProp as (typeof TABS)[number])
         ? initialTabProp
         : "general";
+  // Wait for the access probe before rendering configuration tabs so a
+  // non-administrator never sees controls that the server will refuse.
+  if (access.loading && !access.data) {
+    return (
+      <div>
+        <PageHeader
+          title="Administration"
+          description="Manage scanner policies, intelligence feeds, endpoint agents and access."
+        />
+        <LoadingBlock label="Checking access" />
+      </div>
+    );
+  }
+  // Configuration is administrator-only. A viewer or operator who reaches this
+  // address directly (or through an old bookmark) gets an honest access notice
+  // rather than a screen of controls the server will refuse.
+  const restrictedNonAdmin = Boolean(access.data?.role) && !isAdmin;
+  if (restrictedNonAdmin) {
+    return (
+      <div>
+        <PageHeader
+          title="Administration"
+          description="Manage scanner policies, intelligence feeds, endpoint agents and access."
+          help={`Configuration for the scanner, the vulnerability data it uses, the software that collects results from your systems, and the people who can sign in. Daily work happens on the other pages; this one is for setup and governance.`}
+        />
+        <Banner tone="info" title="Administrator role required">
+          Application settings are available to administrators. Your account can still view findings, assets, scans and
+          remediation, and you can manage your own details in Profile &amp; Account.
+        </Banner>
+        <div className="mt-3">
+          <Button variant="secondary" size="sm" onClick={() => navigate("/account")}>
+            Open Profile &amp; Account
+          </Button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div>
       <PageHeader

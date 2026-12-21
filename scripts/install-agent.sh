@@ -3,6 +3,10 @@
 #
 #   curl -fsSL <base-url>/install-agent.sh | bash -s -- --version 0.1.0
 #
+# Prerequisites:
+#   curl is required to download the release artifacts (there is no wget fallback),
+#   along with openssl and sha256sum (or shasum on macOS). Linux or macOS only.
+#
 # Options:
 #   --version VERSION   release version to install (required unless CLANKER_GUARD_VERSION)
 #   --base-url URL      release base URL (default: CLANKER_GUARD_BASE_URL or GitHub releases)
@@ -70,11 +74,21 @@ while [ $# -gt 0 ]; do
     --no-service) SERVICE=0; shift ;;
     --yes) shift ;;
     -h|--help)
-      sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+      # Print the leading comment block without hard-coding line numbers, so
+      # adding a prerequisite line cannot truncate the help output.
+      awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
       exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; exit 3 ;;
   esac
 done
+
+require_curl() {
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "error: curl is required to install clanker-guard-agent; install curl and re-run" >&2
+    echo "       Debian/Ubuntu: sudo apt-get install curl · RHEL/Fedora: sudo dnf install curl · macOS: brew install curl" >&2
+    exit 3
+  fi
+}
 
 # download, verify, install + enroll? + service? + done
 STAGE_TOTAL=4
@@ -97,6 +111,10 @@ case "$(uname -m)" in
   arm64|aarch64) ARCH=arm64 ;;
   *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 3 ;;
 esac
+
+# curl is a hard prerequisite: check it before creating directories or writing
+# any file so a missing tool fails the preflight and leaves the host untouched.
+require_curl
 
 ARTIFACT="clanker-guard-agent_${OS}_${ARCH}"
 if [ -n "$VERSION" ] && [ "$BASE_URL" = "$DEFAULT_BASE" ]; then
@@ -169,20 +187,17 @@ fetch() {
       echo "error: release downloads require HTTPS; refusing $url" >&2
       return 3 ;;
   esac
-  if command -v curl >/dev/null 2>&1; then
-    if [ -t 2 ]; then
-      # Interactive: show a progress bar. Never pass an empty optional
-      # argument to curl — it reads an empty string as a URL. There is no
-      # plain-HTTP or protocol-downgrade retry here by design.
-      curl -fL --progress-bar --proto '=https' --tlsv1.2 -o "$dest" "$url"
-    else
-      curl -fsSL --proto '=https' --tlsv1.2 -o "$dest" "$url"
-    fi
-  elif command -v wget >/dev/null 2>&1; then
-    wget --https-only --secure-protocol=TLSv1_2 -qO "$dest" "$url"
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "error: curl is required to download the agent; install curl and re-run" >&2
+    return 3
+  fi
+  if [ -t 2 ]; then
+    # Interactive: show a progress bar. Never pass an empty optional
+    # argument to curl — it reads an empty string as a URL. There is no
+    # plain-HTTP or protocol-downgrade retry here by design.
+    curl -fL --progress-bar --proto '=https' --tlsv1.2 -o "$dest" "$url"
   else
-    echo "error: neither curl nor wget is available" >&2
-    exit 3
+    curl -fsSL --proto '=https' --tlsv1.2 -o "$dest" "$url"
   fi
 }
 

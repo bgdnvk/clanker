@@ -28,6 +28,11 @@ func requiredPermission(r *http.Request) auth.Permission {
 		return auth.PermRead
 	}
 	switch {
+	case path == "/api/account" || strings.HasPrefix(path, "/api/account/"):
+		// Personal account controls (profile, password, own sessions) belong
+		// to every authenticated role; the handler still requires a password
+		// session for mutations.
+		return auth.PermRead
 	case strings.HasPrefix(path, "/api/users"), strings.HasPrefix(path, "/api/access"):
 		return auth.PermAdmin
 	case path == "/api/settings" || strings.HasPrefix(path, "/api/settings/"),

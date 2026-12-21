@@ -18,6 +18,7 @@ const ROUTES: { path: string; heading: RegExp }[] = [
   { path: "/settings?tab=agents", heading: /^Administration$/i },
   { path: "/settings?tab=improvement", heading: /^Administration$/i },
   { path: "/settings?tab=access", heading: /^Administration$/i },
+  { path: "/account", heading: /^Profile & Account$/i },
 ];
 
 for (const route of ROUTES) {

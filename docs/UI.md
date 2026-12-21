@@ -35,7 +35,7 @@ cd web && npm ci && npm run build   # -> web/dist
 | Data | `useAsync` hook + typed `fetch` client | pages own their data; no global store to desync |
 | Tests | Vitest + Testing Library (jsdom) | same runner as the build toolchain |
 
-Bundle: **253 kB main JS (route-split; 83 kB gzip)**, **32 kB CSS (6.7 kB gzip)**. No chart
+Bundle: **318 kB main JS (route-split; 103 kB gzip)**, **71 kB CSS (14.8 kB gzip)**. No chart
 library: Overview and asset trend charts are pure SVG/CSS components
 (`SeverityDonut`, `AgingBars`, `VulnerabilityTrendChart`) using shared theme
 tokens, which are smaller and screen-reader friendly.
@@ -116,7 +116,7 @@ without leaving the page.
 | **Asset detail** | What is on this host and what applies to it? | **Vulnerability Trends** chart (immutable complete-scan snapshots; range controls, severity legend toggles, hover tooltip, report link), findings, packages (progressively disclosed), coverage, skipped checks, scan history |
 | **Findings** (was Vulnerabilities) | What should I fix, and how sure are we? | filters (severity, applicability, KEV, fix availability, asset, text), sort by remediation priority; evidence panel with confidence, reasons to raise/lower, references |
 | **New scan** | How do I run an assessment? | three steps and four types: **Local System**, Network (scope + authorisation), Software/Container, and **Endpoint Scan** (dispatches to an enrolled agent at once when it is online; a request for an unreachable endpoint stays queued and is shown as such) |
-| **Scans** | What ran, what is running, what failed? | live stage + percent from the server, cancel, report links, history |
+| **Scans** | What ran, what is running, what failed? | live stage + percent for server and endpoint scans, cancel, report links, history; feed-sync jobs are excluded from scan jobs |
 | **Reports** | What did the assessment conclude? | stored reports, JSON/Markdown/SARIF/HTML export, evidence preserved; **software inventory** export (CSV asset list + CycloneDX SBOM) per host, and one environment-wide CSV across every assessed host |
 | **Remediation** | Who owes what, by when, and which upgrade closes it? | work items derived from findings: team, owner, state, SLA due date, overdue flag; filter by team/state/overdue; **My work** scopes the queue to the signed-in operator and each row can be claimed; automated execution is reported as unavailable rather than offered |
 | **Ownership** | Who is responsible for each machine? | inventory of assets with their work counts, recorded team/engineer, exposure; single-row edit and multi-select bulk assignment; assets routed by the category mapping but with no record say so explicitly ("work maps to X") because routing is not accountability |
@@ -126,6 +126,19 @@ without leaving the page.
 **Ask Guard** is a supporting side panel, not the primary workflow. It is
 deterministic: answers come from the stored report via `scan.Ask`, citations
 name the findings used, and the panel states that no model was consulted.
+
+**Profile menu and account page.** The top-right profile pill shows the
+authenticated account's display name (with a separate circular theme toggle
+beside it). Its Radix dropdown shows the full name, email address, role and
+`CLANKER GUARD` (plus an optional organization/tenant), and provides:
+`Profile & Account` (`/account`, available to every authenticated role) with
+profile editing, password rotation, active-session revocation, roles/permissions
+and appearance controls; `Settings` (administrators only; non-admins get an
+access notice if they reach `/settings` directly); a synchronized mode switch;
+and red `Sign Out`. The panel is a 335px dark-navy layer in both themes with
+keyboard navigation, Escape/outside-click dismissal and focus return; theme
+preferences persist in localStorage and stay synchronized across the header
+toggle, menu item and account page.
 
 ---
 
@@ -163,6 +176,9 @@ PUT    /api/integrations/gitlab      update; a blank token keeps the stored one
 POST   /api/integrations/gitlab/test connection checks — creates nothing
 POST   /api/integrations/gitlab/tickets  create (or reuse) an issue; see docs/GITLAB.md
 GET    /api/settings  · PUT          policy, offline default, release base
+GET    /api/account  · PATCH         own profile (full name, email, organization)
+POST   /api/account/password         change own password; rotates other sessions
+POST   /api/account/sessions/revoke-others  keep current session, sign out others
 POST   /api/ask                      deterministic answer + citations + grounding
 ```
 

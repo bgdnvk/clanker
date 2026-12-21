@@ -824,13 +824,38 @@ export interface Settings {
 export interface AuthSession {
   authenticated: boolean;
   required: boolean;
+  /** "password" for an account cookie, "token" for the deployment API token. */
+  principal?: "password" | "token" | "local" | string;
   username?: string;
+  full_name?: string;
+  email?: string;
+  organization?: string;
   /** Current role, read from the server on each probe. */
   role?: "viewer" | "operator" | "admin" | "";
+  permissions?: { read: boolean; write: boolean; admin: boolean };
   expires_at?: string;
   session_ttl?: string;
   session_idle_ttl?: string;
   methods: { password: boolean; token: boolean };
+}
+
+/** Self-service account view returned by GET/PATCH /api/account. */
+export interface AccountProfile {
+  authenticated: boolean;
+  principal: "password" | "token" | "local" | string;
+  username: string;
+  full_name: string;
+  display_name: string;
+  email: string;
+  organization: string;
+  role: "" | "viewer" | "operator" | "admin";
+  permissions: { read: boolean; write: boolean; admin: boolean };
+  application: string;
+  created_at?: string;
+  updated_at?: string;
+  can_edit_profile: boolean;
+  can_change_password: boolean;
+  security: { session_ttl?: string; session_idle_ttl?: string; active_sessions?: number };
 }
 
 export interface AuthSessionInfo {
@@ -1114,6 +1139,16 @@ export const api = {
     request<{ sessions: AuthSessionInfo[]; session_ttl: string; session_idle_ttl: string }>("/api/auth/sessions"),
   logoutAll: () =>
     request<{ authenticated: boolean; revoked: number }>("/api/auth/logout-all", { method: "POST" }),
+  account: () => request<AccountProfile>("/api/account"),
+  updateAccount: (body: { full_name?: string; email?: string; organization?: string }) =>
+    request<AccountProfile>("/api/account", { method: "PATCH", body: JSON.stringify(body) }),
+  changePassword: (body: { current_password: string; new_password: string }) =>
+    request<{ changed: boolean; sessions_invalidated: boolean; expires_at?: string }>("/api/account/password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  revokeOtherSessions: () =>
+    request<{ revoked: number; current_kept: boolean }>("/api/account/sessions/revoke-others", { method: "POST" }),
   revokeUserSessions: (username: string) =>
     request<{ username: string; revoked: number }>(
       `/api/users/${encodeURIComponent(username)}/sessions/revoke`,
@@ -1243,8 +1278,14 @@ export const api = {
   backup: () => request<{ path: string; name: string }>("/api/maintenance/backup", { method: "POST" }),
   accessMe: () => request<AccessMe>("/api/access/me"),
   users: () => request<{ items: Account[]; total: number; note?: string }>("/api/users"),
-  createUser: (body: { username: string; password: string; role: string }) =>
-    request<{ user: Account }>("/api/users", { method: "POST", body: JSON.stringify(body) }),
+  createUser: (body: {
+    username: string;
+    password: string;
+    role: string;
+    full_name?: string;
+    email?: string;
+    organization?: string;
+  }) => request<{ user: Account }>("/api/users", { method: "POST", body: JSON.stringify(body) }),
   updateUser: (username: string, body: { role?: string; disabled?: boolean; password?: string }) =>
     request<{ user: Account }>(`/api/users/${encodeURIComponent(username)}`, {
       method: "PATCH",
@@ -1548,6 +1589,9 @@ export interface Ownership {
 /** One dashboard account. Password hashes never leave the server. */
 export interface Account {
   username: string;
+  full_name?: string;
+  email?: string;
+  organization?: string;
   role: "viewer" | "operator" | "admin";
   disabled: boolean;
   created_at: string;

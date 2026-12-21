@@ -24,12 +24,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -47,6 +49,12 @@ const (
 	MaxPasswordBytes = 72
 	// MaxUsernameLength bounds the account name printed in the UI and logs.
 	MaxUsernameLength = 64
+	// MaxFullNameLength bounds the display name shown in the profile menu.
+	MaxFullNameLength = 120
+	// MaxEmailLength is the RFC upper bound for an email address.
+	MaxEmailLength = 254
+	// MaxOrganizationLength bounds the optional organisation/tenant label.
+	MaxOrganizationLength = 120
 	// MaxUsers bounds the account list; this is a dashboard, not a directory.
 	MaxUsers = 100
 	// DefaultSessionTTL is the absolute lifetime of a browser session.
@@ -77,6 +85,9 @@ var (
 	ErrUserExists  = errors.New("that username already exists")
 	ErrUserMissing = errors.New("no such user")
 	ErrLastAdmin   = errors.New("this is the last active administrator; add another admin first")
+	// ErrInvalidProfile wraps validation failures for the optional profile
+	// fields, so the API can distinguish them from storage errors.
+	ErrInvalidProfile = errors.New("invalid profile")
 )
 
 // Role is what an account may do.
@@ -135,6 +146,9 @@ func (r Role) Allows(p Permission) bool {
 // User is one account. The password hash never leaves this package except on disk.
 type User struct {
 	Username     string    `json:"username"`
+	FullName     string    `json:"full_name,omitempty"`
+	Email        string    `json:"email,omitempty"`
+	Organization string    `json:"organization,omitempty"`
 	PasswordHash string    `json:"password_hash"`
 	Role         Role      `json:"role"`
 	Disabled     bool      `json:"disabled,omitempty"`
@@ -145,15 +159,19 @@ type User struct {
 
 // PublicUser is what the API and the UI may see.
 type PublicUser struct {
-	Username  string    `json:"username"`
-	Role      Role      `json:"role"`
-	Disabled  bool      `json:"disabled"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Username     string    `json:"username"`
+	FullName     string    `json:"full_name,omitempty"`
+	Email        string    `json:"email,omitempty"`
+	Organization string    `json:"organization,omitempty"`
+	Role         Role      `json:"role"`
+	Disabled     bool      `json:"disabled"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 func (u User) public() PublicUser {
-	return PublicUser{Username: u.Username, Role: u.Role, Disabled: u.Disabled,
+	return PublicUser{Username: u.Username, FullName: u.FullName, Email: u.Email,
+		Organization: u.Organization, Role: u.Role, Disabled: u.Disabled,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt}
 }
 
@@ -449,6 +467,17 @@ func (s *Store) Epoch(username string) int {
 
 // AddUser creates an account.
 func (s *Store) AddUser(username, password string, role Role) (PublicUser, error) {
+	return s.AddUserProfile(username, password, role, "", "", "")
+}
+
+// AddUserProfile creates an account and stores optional profile information in
+// the same atomic write, so a bootstrap/API create never leaves a half-filled
+// profile behind.
+func (s *Store) AddUserProfile(username, password string, role Role, fullName, email, organization string) (PublicUser, error) {
+	fullName, email, organization, err := normalizeProfile(fullName, email, organization)
+	if err != nil {
+		return PublicUser{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	username = strings.TrimSpace(username)
@@ -470,7 +499,8 @@ func (s *Store) AddUser(username, password string, role Role) (PublicUser, error
 		return PublicUser{}, fmt.Errorf("hash password: %w", err)
 	}
 	now := time.Now().UTC()
-	u := User{Username: username, PasswordHash: string(hash), Role: role, CreatedAt: now, UpdatedAt: now}
+	u := User{Username: username, FullName: fullName, Email: email, Organization: organization,
+		PasswordHash: string(hash), Role: role, CreatedAt: now, UpdatedAt: now}
 	s.users[key] = u
 	s.order = append(s.order, key)
 	if err := s.persistLocked(); err != nil {
@@ -479,6 +509,90 @@ func (s *Store) AddUser(username, password string, role Role) (PublicUser, error
 		return PublicUser{}, err
 	}
 	return u.public(), nil
+}
+
+// PublicUserFor looks up one account without exposing its password hash.
+func (s *Store) PublicUserFor(username string) (PublicUser, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	u, ok := s.users[strings.ToLower(strings.TrimSpace(username))]
+	if !ok {
+		return PublicUser{}, ErrUserMissing
+	}
+	return u.public(), nil
+}
+
+// UpdateProfile replaces the optional personal fields of an account. Username,
+// role and password are deliberately not editable here: those are governance
+// operations with their own audit events and safeguards.
+func (s *Store) UpdateProfile(username, fullName, email, organization string) (PublicUser, error) {
+	fullName, email, organization, err := normalizeProfile(fullName, email, organization)
+	if err != nil {
+		return PublicUser{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := strings.ToLower(strings.TrimSpace(username))
+	u, ok := s.users[key]
+	if !ok {
+		return PublicUser{}, ErrUserMissing
+	}
+	prev := u
+	u.FullName = fullName
+	u.Email = email
+	u.Organization = organization
+	u.UpdatedAt = time.Now().UTC()
+	s.users[key] = u
+	if err := s.persistLocked(); err != nil {
+		s.users[key] = prev
+		return PublicUser{}, err
+	}
+	return u.public(), nil
+}
+
+// normalizeProfile trims and validates the optional profile fields. An empty
+// value is allowed (older accounts have no profile yet); a malformed email is
+// rejected instead of being stored and shown as broken contact information.
+func normalizeProfile(fullName, email, organization string) (string, string, string, error) {
+	fullName = strings.TrimSpace(fullName)
+	email = strings.TrimSpace(email)
+	organization = strings.TrimSpace(organization)
+	if err := validateProfileText(fullName, MaxFullNameLength, "full name"); err != nil {
+		return "", "", "", err
+	}
+	if err := validateProfileText(organization, MaxOrganizationLength, "organization"); err != nil {
+		return "", "", "", err
+	}
+	if email != "" {
+		if len(email) > MaxEmailLength || !utf8.ValidString(email) {
+			return "", "", "", fmt.Errorf("%w: email address is too long or invalid", ErrInvalidProfile)
+		}
+		for _, r := range email {
+			if r < 0x20 || r == 0x7f {
+				return "", "", "", fmt.Errorf("%w: email address must not contain control characters", ErrInvalidProfile)
+			}
+		}
+		addr, err := mail.ParseAddress(email)
+		if err != nil || addr.Address != email {
+			return "", "", "", fmt.Errorf("%w: enter a valid email address", ErrInvalidProfile)
+		}
+	}
+	return fullName, email, organization, nil
+}
+
+func validateProfileText(value string, max int, label string) error {
+	if len(value) > max {
+		return fmt.Errorf("%w: %s must be at most %d characters", ErrInvalidProfile, label, max)
+	}
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%w: %s must be valid UTF-8", ErrInvalidProfile, label)
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: %s must not contain control characters", ErrInvalidProfile, label)
+		}
+	}
+	return nil
 }
 
 // SetPassword changes one account's password and invalidates that account's sessions only.
@@ -930,6 +1044,36 @@ func (s *Store) RevokeAllSessions(username string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	removed := s.removeSessionsForUserLocked(strings.TrimSpace(username))
+	if len(removed) == 0 {
+		return 0, nil
+	}
+	if err := s.persistLocked(); err != nil {
+		s.restoreSessionsLocked(removed)
+		return 0, err
+	}
+	return len(removed), nil
+}
+
+// RevokeOtherSessions ends every live session for username except the one
+// identified by currentSessionID (the public fingerprint returned by Session),
+// so a user can keep the browser they are using while signing out other
+// devices. An empty currentSessionID revokes every session for the account.
+func (s *Store) RevokeOtherSessions(username, currentSessionID string, now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneSessionsLocked(now)
+	key := strings.ToLower(strings.TrimSpace(username))
+	var removed []SessionRecord
+	for id, rec := range s.sessions {
+		if !strings.EqualFold(rec.Username, key) {
+			continue
+		}
+		if currentSessionID != "" && sessionFingerprint(id) == currentSessionID {
+			continue
+		}
+		removed = append(removed, rec)
+		delete(s.sessions, id)
+	}
 	if len(removed) == 0 {
 		return 0, nil
 	}

@@ -88,13 +88,13 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
           <Card>
             <CardHeader
               title="Recent jobs"
-              description="Jobs started from the web interface. Progress is reported by the scanner."
+              description="Assessments started from the dashboard or requested on enrolled endpoints. Progress is reported by the scanner or agent."
               actions={data.active > 0 ? <Badge className="border-accent/30 bg-accent-soft text-accent">{data.active} running</Badge> : null}
             />
             {(data.jobs ?? []).length === 0 ? (
               <EmptyState
-                title="No scans started from the interface"
-                description="Assessments run from the CLI still appear below in the report history."
+                title="No scan jobs yet"
+                description="Assessments from the CLI or earlier versions still appear below in the report history."
                 action={
                   <Button variant="primary" onClick={() => navigate("/scans/new")}>
                     Start a scan

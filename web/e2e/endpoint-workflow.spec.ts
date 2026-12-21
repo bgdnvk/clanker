@@ -132,4 +132,30 @@ test.describe("endpoint scan workflow", () => {
     await page.goto("/reports/SCAN-DOES-NOT-EXIST");
     await expect(page.getByText(/no stored assessment/i)).toBeVisible();
   });
+test("an endpoint scan appears and completes in the scan jobs timeline", async ({ page }) => {
+  const endpoint = await enrollEndpoint(page, "e2e-endpoint-job");
+  const reportId = `SCAN-E2E-JOB-${endpoint.id}`;
+  await startEndpointScan(page, endpoint.host);
+  const task = await claimEndpointTask(page, endpoint);
+  const report = endpointReport(endpoint.host, reportId, { complete: true, findings: [] });
+  await uploadEndpointReport(page, endpoint, task, report);
+
+  const scans = await apiGet<{
+    jobs: { id: string; kind: string; status: string; report_id?: string; host?: string }[];
+  }>(page, "/api/scans");
+  const job = scans.jobs.find((j) => j.id === task.id);
+  expect(job, "endpoint task job must appear in /api/scans jobs").toBeTruthy();
+  expect(job!.kind).toBe("endpoint");
+  expect(job!.status).toBe("completed");
+  expect(job!.report_id).toBe(reportId);
+  expect(job!.host).toBe(endpoint.host);
+
+  // The Scans page shows the completed job and links to its report.
+  await page.goto("/scans");
+  await expect(page.getByText(task.id)).toBeVisible();
+  await expect(page.getByText("endpoint", { exact: true }).first()).toBeVisible();
+  await page.getByRole("row", { name: new RegExp(task.id) }).getByRole("button", { name: /Open report/i }).click();
+  await expect(page).toHaveURL(new RegExp(`/reports/${reportId}`));
+});
+
 });

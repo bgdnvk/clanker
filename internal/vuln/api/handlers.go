@@ -261,7 +261,10 @@ func (s *Server) handleVulnerabilityDetail(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleScans(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	jobs, err := s.store.ListJobs(ctx, 50)
+	// Reconcile active endpoint jobs against agent_tasks before reading so a
+	// lease expiry or requeue is reflected immediately.
+	s.reconcileActiveAgentJobs(ctx)
+	jobs, err := s.store.ListScanJobs(ctx, 50)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "jobs_error", err.Error())
 		return
@@ -271,12 +274,18 @@ func (s *Server) handleScans(w http.ResponseWriter, r *http.Request) {
 	if runsTruncated {
 		runs = runs[:50]
 	}
+	active := 0
+	for _, j := range jobs {
+		if j.Status == intel.JobRunning || j.Status == intel.JobQueued {
+			active++
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jobs":           jobs,
 		"runs":           runs,
 		"runs_truncated": runsTruncated,
 		"runs_limit":     50,
-		"active":         s.jobs.active(),
+		"active":         active,
 	})
 }
 
@@ -517,6 +526,17 @@ func (s *Server) handleScanDetail(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "job_error", err.Error())
 		return
+	}
+	if job == nil && strings.HasPrefix(id, "TASK-") {
+		// A just-claimed endpoint job or one created before this server version
+		// may not be mirrored yet; project it on demand.
+		if serr := s.syncAgentScanJobs(r.Context(), "", id); serr == nil {
+			job, err = s.store.GetJob(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "job_error", err.Error())
+				return
+			}
+		}
 	}
 	if job == nil {
 		// Allow polling historical reports by report id.
