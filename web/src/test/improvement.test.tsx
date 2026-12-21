@@ -228,3 +228,19 @@ describe("overview improvement indicator", () => {
     expect(screen.getByRole("link", { name: /Review proposals/i })).toHaveAttribute("href", "/settings?tab=improvement");
   });
 });
+
+describe("effective analyst verdict warnings", () => {
+  it("uses the analyst correction for unresolved and probable banners", async () => {
+    const corrected = {
+      ...vulnFixture.items[0],
+      affected: "needs_investigation",
+      effective_affected: "probable",
+    };
+    mockApi([["/api/vulnerabilities/vuln-1", corrected]]);
+    render(<VulnerabilityDetail id="vuln-1" onClose={() => {}} />);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(/Applicability is unresolved/i)).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/Not yet confirmed/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Strong evidence/i)).toBeInTheDocument();
+  });
+});

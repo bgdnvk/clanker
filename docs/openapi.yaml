@@ -1,0 +1,70 @@
+openapi: 3.0.3
+info:
+  title: Clanker Guard API
+  version: 0.15.62
+  description: >
+    Contract for the Clanker Guard dashboard API. The web client's read fields
+    are tracked in web/src/lib/contract-fields.json and checked against live
+    responses by internal/vuln/api/contract_test.go.
+paths:
+  /api/health:
+    get:
+      summary: Liveness probe (200 even when storage is unavailable)
+      responses: { "200": { description: Liveness state } }
+  /api/ready:
+    get:
+      summary: Readiness probe (database, schema, writable dirs, derivations)
+      responses:
+        "200": { description: Ready }
+        "503": { description: Not ready }
+  /api/overview:
+    get:
+      summary: Dashboard overview metrics and priority rows
+      responses: { "200": { description: OverviewResponse } }
+  /api/assets:
+    get:
+      summary: Asset list with effective actionable/KEV counts
+      responses: { "200": { description: AssetList } }
+  /api/assets/{host}:
+    get:
+      parameters: [{ name: host, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: AssetDetail including coverage_notices } }
+  /api/vulnerabilities:
+    get:
+      summary: Paginated vulnerability list (filters q, severity, applicability, category, kev, fix, asset, sort, order)
+      responses: { "200": { description: VulnList } }
+  /api/reports:
+    get:
+      summary: Newest stored reports (limit/truncated disclosed)
+      responses: { "200": { description: ReportList } }
+  /api/scans:
+    get:
+      summary: Scan jobs and recent runs (runs_truncated disclosed)
+      responses: { "200": { description: ScanList } }
+  /api/agents:
+    get:
+      summary: Fleet enrollment, install commands and endpoint inventory
+      responses: { "200": { description: AgentsResponse } }
+  /api/settings:
+    get:
+      summary: Operational policy and capability settings
+      responses: { "200": { description: SettingsResponse } }
+  /api/meta:
+    get:
+      summary: Build capabilities, read-model/derivation health and background status
+      responses: { "200": { description: MetaResponse } }
+  /api/audit:
+    get:
+      summary: Hash-chained audit diary (admin only)
+      responses:
+        "200": { description: Audit entries }
+        "403": { description: Admin role required }
+  /api/audit/export:
+    get:
+      summary: Signed audit export (admin only)
+      responses: { "200": { description: Audit export with HMAC signature } }
+components:
+  schemas:
+    Applicability:
+      type: string
+      enum: [confirmed_applicability, validated_behavior, probable, potential, needs_investigation, not_affected]

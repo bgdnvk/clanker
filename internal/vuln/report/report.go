@@ -134,22 +134,23 @@ func Summarize(findings []model.Finding) model.Summary {
 	}
 	var top []scored
 	for _, f := range findings {
+		s.ByAffected[string(f.Affected)]++
+		if model.IsNotAffectedApplicability(string(f.Affected)) {
+			// Explicitly not affected: keep the record and applicability tally,
+			// but exclude it from active totals, severity buckets and KEV.
+			s.NotAffected++
+			s.Suppressed++
+			continue
+		}
 		s.Total++
 		s.BySeverity[normalizeSeverity(f.Severity)]++
-		s.ByAffected[string(f.Affected)]++
 		if f.CISAKEV {
 			s.KEVCount++
 		}
-		switch f.Affected {
-		case model.ApplicabilityConfirmed, model.ApplicabilityValidated, model.ApplicabilityProbable:
+		if model.IsActionableFinding(f) {
 			s.Actionable++
-		case model.ApplicabilityNotAffected:
-			s.NotAffected++
-			s.Suppressed++
 		}
-		if f.Affected != model.ApplicabilityNotAffected {
-			top = append(top, scored{id: f.FindingID, score: f.RiskScore})
-		}
+		top = append(top, scored{id: f.FindingID, score: f.RiskScore})
 	}
 	sort.SliceStable(top, func(i, j int) bool { return top[i].score > top[j].score })
 	for i := 0; i < len(top) && i < 5; i++ {

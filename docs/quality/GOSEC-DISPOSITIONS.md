@@ -106,3 +106,14 @@ tracked as inherited baseline debt in `CLANKER_IMPROVEMENT_BACKLOG.md` (P2-9)
 until each file is triaged or moved out of the product build. The Guard gate
 must remain at zero findings: new findings in Guard code fail the workflow, and
 any `#nosec` addition requires a narrow justification in this document.
+
+
+## 2026-12-21 baseline
+
+Security job scope is now `./internal/vuln/... ./internal/securefile/...
+./internal/secretbox/...` with gosec v2.30.0 (pinned) and 0 remaining
+findings (54 narrowly justified `#nosec` annotations). The additional
+annotations cover operator-configured credential/catalog file paths and
+read-only SQLite spool files introduced by P2-2/P2-5/P2-7; each names its
+specific rule and trusted source. The inherited CLI baseline outside the Guard
+scope remains tracked in P2-9/P3-5 and is not suppressed.

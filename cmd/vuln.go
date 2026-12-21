@@ -124,6 +124,7 @@ func newVulnScanCmd() *cobra.Command {
 		sbomPath           string
 		imageRef           string
 		portList           []int
+		windowsCatalog     string
 	)
 	cmd := &cobra.Command{
 		Use:   "scan",
@@ -174,6 +175,7 @@ service returns.`,
 				NoRuby:             noRuby,
 				ToolVersion:        Version,
 				AssetCriticality:   criticality,
+				WindowsCatalogPath: windowsCatalog,
 			})
 			if err != nil {
 				return err
@@ -195,6 +197,7 @@ service returns.`,
 	cmd.Flags().BoolVar(&noPython, "no-python", false, "skip Python package inventory")
 	cmd.Flags().BoolVar(&noNPM, "no-npm", false, "skip npm package inventory")
 	cmd.Flags().BoolVar(&noRuby, "no-ruby", false, "skip Ruby gem inventory")
+	cmd.Flags().StringVar(&windowsCatalog, "windows-catalog", "", "offline WSUSSCN2 catalog (.cab or extracted XML) for Windows applicability")
 	cmd.Flags().Float64Var(&criticality, "asset-criticality", 0, "asset criticality 0..1, raises risk scores for important hosts")
 	cmd.Flags().StringSliceVar(&targets, "target", nil, "authorised network target(s); must be inside --scope")
 	cmd.Flags().StringVar(&scopeFile, "scope", "", "scope file authorising remote assessment")

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useUrlState } from "../lib/useUrlState";
 import { ShieldAlert, Timer, Ticket, UserCheck } from "lucide-react";
 import { useAsync } from "../lib/useApi";
 import { api, type RemediationGroup, type RemediationItem, type RemediationState } from "../lib/api";
@@ -84,20 +85,27 @@ function severityTone(severity: string): string {
 }
 
 export default function Remediation({ initialTab = "queue" }: { initialTab?: "queue" | "upgrades" | "ownership" }) {
-  const [team, setTeam] = useState("");
-  const [state, setState] = useState("");
-  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [params, updateParams] = useUrlState();
+  const tabParam = params.get("tab");
+  const tab: "queue" | "upgrades" | "ownership" =
+    tabParam === "queue" || tabParam === "upgrades" || tabParam === "ownership" ? tabParam : initialTab;
+  const team = params.get("team") ?? "";
+  const state = params.get("state") ?? "";
+  const overdueOnly = params.get("overdue") === "1" || params.get("overdue") === "true";
   // Operators land on their own queue: it is the work they are accountable for. Admins and
-  // anyone else start with the whole queue, because triage is their job.
+  // anyone else start with the whole queue, because triage is their job. Explicit URL
+  // `mine=0/1` wins so a reload preserves the toggle.
   const access = useAsync(() => api.accessMe());
   const role = access.data?.role ?? "";
-  const [mineOnly, setMineOnly] = useState(false);
-  const [roleApplied, setRoleApplied] = useState(false);
-  if (!roleApplied && access.data) {
-    setRoleApplied(true);
-    if (role === "operator" && access.data.username) setMineOnly(true);
-  }
-  const [tab, setTab] = useState<"queue" | "upgrades" | "ownership">(initialTab);
+  const mineParam = params.get("mine");
+  const mineOnly = mineParam === "1" || (mineParam === null && role === "operator");
+  const setMineOnly = (next: boolean) => updateParams({ mine: next ? "1" : "0" });
+  const setTeam = (value: string) => updateParams({ team: value || null, tab: tab === "queue" ? null : tab });
+  const setState = (value: string) => updateParams({ state: value || null, tab: tab === "queue" ? null : tab });
+  const setOverdueOnly = (next: boolean) => updateParams({ overdue: next ? "1" : null, tab: tab === "queue" ? null : tab });
+  const setTab = (next: "queue" | "upgrades" | "ownership") =>
+    updateParams({ tab: next === initialTab && next === "queue" ? null : next });
+  const providers = useAsync(() => api.ticketingProviders(), []);
   const grouped = tab === "upgrades";
   const [accepting, setAccepting] = useState<RemediationItem | null>(null);
   const [acceptReason, setAcceptReason] = useState("");
@@ -127,7 +135,18 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
     [team, state, overdueOnly, mineOnly, me],
   );
 
-  const groups = useAsync(() => (grouped ? api.remediationGroups() : Promise.resolve(null)), [grouped]);
+  const groups = useAsync(
+    () =>
+      grouped
+        ? api.remediationGroups({
+            team: team || undefined,
+            state: state || undefined,
+            overdue: overdueOnly || undefined,
+            owner: mineOnly && me ? me : undefined,
+          })
+        : Promise.resolve(null),
+    [grouped, team, state, overdueOnly, mineOnly, me],
+  );
   const metrics = useAsync(() => api.metrics(), []);
 
   const s = summary.data?.summary;
@@ -141,16 +160,22 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
   // File one ticket for the whole upgrade instead of one per CVE: that is the difference
   // between a thousand tickets and "install KB5127648 once".
   async function fileGroupTicket(g: RemediationGroup) {
+    const ready = providers.data?.items?.find((p) => p.ready);
+    if (!ready) {
+      push("No ticketing provider is ready: configure GitLab or GitHub in Settings → Integrations first.", "error");
+      return;
+    }
     setTicketing(g.key);
     try {
-      const res = await api.createGitLabGroupTicket({
+      const res = await api.ticketingGroupTicket(ready.id, {
         asset: g.asset,
         product: g.product,
         fixed_version: g.fixed_version ?? "",
+        item_ids: g.item_ids,
       });
       push(res.message);
     } catch (err) {
-      push(err instanceof Error ? err.message : "Could not file the ticket");
+      push(err instanceof Error ? err.message : "Could not file the ticket", "error");
     } finally {
       setTicketing(null);
     }
@@ -163,6 +188,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
         asset: g.asset,
         product: g.product,
         fixed_version: g.fixed_version ?? "",
+        item_ids: g.item_ids,
         action,
         reason: action === "accept" ? reason : undefined,
         days: action === "accept" ? days : undefined,
@@ -277,6 +303,7 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
         </div>
       ) : null}
 
+      {metrics.error ? <ErrorState message={metrics.error.message} onRetry={metrics.reload} /> : null}
       {metrics.data ? (
         <Card className="p-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -357,11 +384,11 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
                 ))}
               </Select>
             </label>
-            <Button variant={overdueOnly ? "primary" : "secondary"} onClick={() => setOverdueOnly((v) => !v)}>
+            <Button variant={overdueOnly ? "primary" : "secondary"} onClick={() => setOverdueOnly(!overdueOnly)}>
               {overdueOnly ? "Overdue only" : "Show overdue"}
             </Button>
             {me ? (
-              <Button variant={mineOnly ? "primary" : "secondary"} onClick={() => setMineOnly((v) => !v)}>
+              <Button variant={mineOnly ? "primary" : "secondary"} onClick={() => setMineOnly(!mineOnly)}>
                 My work
               </Button>
             ) : null}
@@ -388,6 +415,8 @@ export default function Remediation({ initialTab = "queue" }: { initialTab?: "qu
             />
           ) : null}
 
+          {grouped && groups.loading && !groups.data ? <LoadingBlock label="Loading remediation units" /> : null}
+          {grouped && groups.error ? <ErrorState message={groups.error.message} onRetry={groups.reload} /> : null}
           {grouped && groups.data ? (
             groups.data.items.length === 0 ? (
               <EmptyState title="No open work to group" description="Units appear once findings are routed." />

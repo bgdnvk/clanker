@@ -71,6 +71,9 @@ type Options struct {
 	DockerPath string
 	// MaxImageBytes refuses images above this size.
 	MaxImageBytes int64
+	// WindowsCatalogPath is an offline WSUSSCN2 catalog (.cab or extracted
+	// XML). When empty, CLANKER_GUARD_WINDOWS_CATALOG is consulted.
+	WindowsCatalogPath string
 	// Progress receives pipeline stage updates (used by the HTTP API). It must
 	// not block: callers keep it cheap.
 	Progress func(Stage)
@@ -118,6 +121,9 @@ func (o *Options) normalize() {
 	if o.ToolVersion == "" {
 		o.ToolVersion = "dev"
 	}
+	if strings.TrimSpace(o.WindowsCatalogPath) == "" {
+		o.WindowsCatalogPath = strings.TrimSpace(os.Getenv("CLANKER_GUARD_WINDOWS_CATALOG"))
+	}
 }
 
 // Run performs an assessment. The mode is chosen by the options: an image
@@ -163,6 +169,15 @@ func runLocal(ctx context.Context, opts Options) (Result, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, fmt.Errorf("assessment cancelled: %w", err)
+	}
+	if strings.TrimSpace(opts.WindowsCatalogPath) != "" {
+		if inv.Windows == nil {
+			return Result{}, fmt.Errorf("offline Windows catalog configured but the endpoint reported no Windows servicing state")
+		}
+		if _, cerr := inventory.ApplyOfflineCatalog(inv.Windows, opts.WindowsCatalogPath); cerr != nil {
+			return Result{}, fmt.Errorf("offline Windows catalog: %w", cerr)
+		}
+		opts.report(Stage{Name: "discovery", Percent: 12, Detail: "merged offline WSUSSCN2 catalog"})
 	}
 	if len(inv.Packages) == 0 {
 		return Result{}, fmt.Errorf("inventory returned no packages; refusing to report a clean scan")

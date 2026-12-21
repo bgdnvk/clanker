@@ -35,7 +35,7 @@ cd web && npm ci && npm run build   # -> web/dist
 | Data | `useAsync` hook + typed `fetch` client | pages own their data; no global store to desync |
 | Tests | Vitest + Testing Library (jsdom) | same runner as the build toolchain |
 
-Bundle: **376 kB JS (116 kB gzip)**, **32 kB CSS (6.7 kB gzip)**. No chart
+Bundle: **253 kB main JS (route-split; 83 kB gzip)**, **32 kB CSS (6.7 kB gzip)**. No chart
 library: Overview and asset trend charts are pure SVG/CSS components
 (`SeverityDonut`, `AgingBars`, `VulnerabilityTrendChart`) using shared theme
 tokens, which are smaller and screen-reader friendly.

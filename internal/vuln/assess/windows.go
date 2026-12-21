@@ -98,6 +98,20 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 	diag.WUAStatus = strings.TrimSpace(ws.WUAStatus)
 	diag.CollectorStatus = copyStatusMap(ws.CollectorStatus)
 	diag.MissingUpdateCount = len(ws.MissingUpdates)
+	diag.HiddenUpdateCount = len(ws.HiddenUpdates)
+	diag.PendingReboot = ws.PendingReboot
+	diag.PendingReasons = append([]string(nil), ws.PendingReasons...)
+	diag.OfflineCatalogUsed = ws.OfflineCatalogUsed
+	if ws.OfflineCatalogUsed {
+		res.Limitations = append(res.Limitations, fmt.Sprintf(
+			"Windows Update applicability came from the offline catalog %s rather than a live Windows Update Agent query",
+			firstNonEmpty(ws.OfflineCatalogPath, "(configured)")))
+	}
+	if diag.HiddenUpdateCount > 0 {
+		res.Limitations = append(res.Limitations, fmt.Sprintf(
+			"%d hidden Windows update(s) were excluded from Windows Update Agent applicability results; hidden updates are not reported as missing",
+			diag.HiddenUpdateCount))
+	}
 
 	installed, sources := normalizeInstalledUpdates(ws)
 	diag.InstalledUpdateCount = len(installed)
@@ -139,6 +153,23 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 		res.Limitations = append(res.Limitations, msg)
 		addBuildReason(msg)
 	}
+	// Per-binary verification: when the agent reports core OS binary file
+	// versions, compare them against the registry build. A stale core binary
+	// under a newer build indicates a partially applied update or pending
+	// reboot; it is explicit in diagnostics and makes build evidence incomplete.
+	if buildErr == nil && len(ws.BinaryVersions) > 0 {
+		mismatches := binaryVersionMismatches(ws.BinaryVersions, build)
+		if len(mismatches) > 0 {
+			diag.PartialInstallDetected = true
+			diag.BinaryVersionMismatches = append([]string(nil), mismatches...)
+			for _, mm := range mismatches {
+				msg := "partial-install check: " + mm
+				res.Limitations = append(res.Limitations, msg)
+				addBuildReason(msg)
+			}
+		}
+	}
+
 	// A missing release label must not turn into "match every branch and take
 	// the lowest fixed build" — that lets a 24H2 host look patched by a 23H2
 	// fix. Derive the branch from the installed build when possible; if that
@@ -474,8 +505,22 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 	diag.ConfirmedVulnerable = len(res.Findings)
 
 	// ---------------------------------------------------------------- positive notes
+	// The clean WUA note is only positive evidence when build identity and
+	// advisory coverage were not uncertain. Missing fixed-build metadata is
+	// reported as a build-scope limitation but does not by itself make WUA's
+	// "no missing updates" answer overclaim; malformed builds, uncertain build
+	// verdicts, stale/partial advisories and product mismatch do.
+	buildAnalysisComplete := diag.BuildValid && diag.UncertainAssessments == 0
+	for _, reason := range buildReasons {
+		if !strings.Contains(reason, "has no fixed-build metadata") {
+			buildAnalysisComplete = false
+		}
+	}
 	if msrcCount > 0 && len(res.Findings) == 0 {
-		if strings.EqualFold(strings.TrimSpace(ws.WUAStatus), "ok") && securityMissing == 0 {
+		// A clean WUA statement is only a positive note when build analysis was
+		// complete, no hidden updates were excluded, and no uncertain build
+		// verdicts remain; otherwise silence/limitations carry the uncertainty.
+		if strings.EqualFold(strings.TrimSpace(ws.WUAStatus), "ok") && securityMissing == 0 && buildAnalysisComplete && diag.HiddenUpdateCount == 0 {
 			res.Notes = append(res.Notes, fmt.Sprintf(
 				"Windows Update Agent reports no missing security updates on this host: %s %s, build %s, "+
 					"%d installed updates checked against %d Microsoft advisories. This assessment found no "+
@@ -483,7 +528,7 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 				firstNonEmpty(ws.Product, "Windows"), firstNonEmpty(ws.DisplayVersion, ""), ws.Build,
 				len(installed), msrcCount))
 		}
-		if diag.CVEsEvaluated > 0 && diag.UncertainAssessments == 0 && len(buildReasons) == 0 {
+		if diag.CVEsEvaluated > 0 && buildAnalysisComplete && diag.FixedBuildFixes > 0 {
 			res.Notes = append(res.Notes, fmt.Sprintf(
 				"Windows build correlation checked installed build %s against %d Microsoft fixed-build fixes covering %d CVEs; no applicable CVE was fixed above this build.",
 				build.String(), diag.FixedBuildFixes, diag.CVEsEvaluated))
@@ -502,6 +547,22 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 		res.Limitations = append(res.Limitations,
 			"this host has a pending reboot"+detail+
 				"; updates already staged may not be in effect until it restarts")
+	}
+
+	// Known coverage limitations appear in every Windows assessment's report,
+	// not only in documentation, so absence of a finding cannot be mistaken for
+	// complete coverage.
+	res.Limitations = append(res.Limitations,
+		"Windows Update history is bounded to the most recent 200 entries and is supplemental to build/UBR and WUA evidence",
+		"non-OS Windows updates (such as .NET Framework, drivers and Defender definitions) are not mapped to OS fixed builds and are reported as indeterminate when listed as missing",
+		"per-binary verification checks core OS binaries only when the agent reports their file versions; other binaries are not inspected")
+	if !ws.OfflineCatalogUsed {
+		res.Limitations = append(res.Limitations,
+			"offline wsusscn2.cab catalog applicability was not used for this assessment; offline mode relies on cached Microsoft advisories plus endpoint build/update evidence")
+	}
+	if len(ws.BinaryVersions) == 0 {
+		res.Limitations = append(res.Limitations,
+			"the agent did not report core OS binary file versions; a partially installed update with stale binaries may not be flagged separately")
 	}
 
 	// ---------------------------------------------------------------- completeness
@@ -935,6 +996,37 @@ func dateUTC(y int, m time.Month, d int) time.Time {
 func needsReboot(u model.WindowsUpdate) bool {
 	return strings.Contains(strings.ToLower(u.RebootBehavior), "alwaysrequirereboot") ||
 		strings.Contains(strings.ToLower(u.RebootBehavior), "canrequestreboot")
+}
+
+// binaryVersionMismatches compares core binary file versions with the installed
+// OS build. FileVersion often carries a trailing build suffix, so only the
+// leading numeric version is parsed.
+func binaryVersionMismatches(binaries []model.WindowsBinaryVersion, build model.WindowsBuild) []string {
+	var out []string
+	for _, b := range binaries {
+		raw := strings.TrimSpace(b.FileVersion)
+		if raw == "" {
+			continue
+		}
+		if i := strings.IndexAny(raw, " ("); i >= 0 {
+			raw = raw[:i]
+		}
+		bv, err := model.ParseWindowsBuild(raw)
+		if err != nil {
+			continue
+		}
+		if bv.Major != build.Major || bv.Minor != build.Minor || bv.Build != build.Build {
+			out = append(out, fmt.Sprintf("%s reports file version %s (build branch %s) while the OS reports build %s",
+				b.Name, strings.TrimSpace(b.FileVersion), bv.String(), build.String()))
+			continue
+		}
+		if bv.Revision < build.Revision {
+			out = append(out, fmt.Sprintf("%s reports file version %s, behind the OS build %s",
+				b.Name, strings.TrimSpace(b.FileVersion), build.String()))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func normalizeWindowsSeverity(s string) string {

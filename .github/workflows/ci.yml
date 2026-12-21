@@ -170,8 +170,8 @@ jobs:
       - name: Build the UI
         run: npm run build
 
-      - name: Type check
-        run: npx tsc --noEmit
+      - name: Lint and type check
+        run: npm run lint
 
       - name: Unit tests
         run: npx vitest run --maxWorkers=2

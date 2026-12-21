@@ -491,9 +491,11 @@ func (a *Assessor) resolveMapping(ctx context.Context, store *nvd.Store, app nor
 	if app.Vendor != "" && app.Product != "" {
 		return mapping{vendor: app.Vendor, product: app.Product, method: "pattern", confidence: app.Confidence, source: app.MatchSource}
 	}
-	// No deterministic rule: ask the CPE dictionary using the raw display
-	// name tokens (exact identifiers win over guessing).
-	if app.Product == "" && app.Vendor == "" {
+	// No deterministic product rule: ask the CPE dictionary using the raw
+	// display name tokens (exact identifiers win over guessing). A mapped
+	// vendor without a product still falls back here; previously it skipped
+	// the dictionary entirely and went straight to fuzzy candidates.
+	if app.Product == "" {
 		if m, ok := a.dictionaryIdentity(ctx, store, app.Name); ok {
 			return m
 		}
@@ -902,6 +904,25 @@ func dotnetFrameworks(ws *model.WindowsState) []model.Package {
 		if ver == "" {
 			continue
 		}
+		// .NET Framework registry entries are "NET Framework 4.x (<release>)".
+		// Map known release numbers to friendly versions and the .NET Framework
+		// product identity so it is not left unmapped beside shared frameworks.
+		if strings.EqualFold(name, "NET Framework 4.x") {
+			release := strings.Trim(ver, "() ")
+			ver = strings.TrimSpace(ver)
+			if friendly := dotnetFrameworkVersion(release); friendly != "" {
+				ver = friendly
+			} else if release != "" {
+				ver = "4.x." + release
+			}
+			name = "Microsoft .NET Framework"
+			out = append(out, model.Package{
+				Name: name + " " + ver, Version: ver,
+				Ecosystem: model.EcosystemWindows, Source: model.OriginManifest,
+				Manager: "dotnet-framework", Vendor: "Microsoft Corporation",
+			})
+			continue
+		}
 		out = append(out, model.Package{
 			Name:      ".NET " + name,
 			Version:   ver,
@@ -912,6 +933,32 @@ func dotnetFrameworks(ws *model.WindowsState) []model.Package {
 		})
 	}
 	return out
+}
+
+// dotnetFrameworkVersion maps the NDP\\Full Release DWORD of .NET Framework
+// 4.x to its friendly product version where known.
+func dotnetFrameworkVersion(release string) string {
+	switch strings.TrimSpace(release) {
+	case "533320", "533325":
+		return "4.8.1"
+	case "528040", "528049", "528209", "528372", "528449":
+		return "4.8"
+	case "461808", "461814":
+		return "4.7.2"
+	case "461308", "461310":
+		return "4.7.1"
+	case "460798", "460805":
+		return "4.7"
+	case "394802", "394806":
+		return "4.6.2"
+	case "394254", "394271":
+		return "4.6.1"
+	case "379893":
+		return "4.6"
+	case "378389":
+		return "4.5"
+	}
+	return ""
 }
 
 func publisherDetail(publisher string) string {

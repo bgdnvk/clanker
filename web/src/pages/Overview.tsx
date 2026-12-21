@@ -18,6 +18,7 @@ import { InfoTooltip } from "../components/ui/InfoTooltip";
 
 
 import { postureFor, coverageIsCurrent } from "../lib/posture";
+import { effectiveApplicability } from "../lib/applicability";
 export default function Overview() {
 
   const overview = useAsync(() => api.overview());
@@ -69,18 +70,30 @@ export default function Overview() {
   const staleFeeds = feeds.filter((f) => f.stale);
   const sum = remediation.data?.summary;
   const m = metrics.data;
-
+  const remediationKnown = Boolean(sum) && !remediation.error;
   const open = sum?.open ?? 0;
   const coverageComplete = coverageIsCurrent(data.coverage);
-  const posture = postureFor({ coverageComplete, remediationKnown: Boolean(sum), open, actionable: data.metrics.actionable ?? 0 });
+  const posture = postureFor({ coverageComplete, remediationKnown, open, actionable: data.metrics.actionable ?? 0 });
   const overdue = sum?.overdue ?? 0;
   const triage = sum?.triage_assets ?? 0;
-  const units = groups.data?.total ?? 0;
+  const units = groups.error ? undefined : groups.data?.total;
   const staleAssets = data.coverage.stale;
+  const loadErrors: { label: string; message: string; retry: () => void }[] = [];
+  if (remediation.error) loadErrors.push({ label: "remediation summary", message: remediation.error.message, retry: remediation.reload });
+  if (metrics.error) loadErrors.push({ label: "remediation metrics", message: metrics.error.message, retry: metrics.reload });
+  if (groups.error) loadErrors.push({ label: "remediation units", message: groups.error.message, retry: groups.reload });
 
   // The next action is derived, not decorative: the first thing that is actually blocking
   // the workflow, in workflow order.
   const nextAction = (() => {
+    if (!remediationKnown) {
+      return {
+        title: "Remediation status unavailable",
+        why: remediation.error?.message ?? "The remediation summary could not be loaded, so open and overdue counts are unknown rather than zero.",
+        label: "Open remediation",
+        to: "/remediation",
+      };
+    }
     if (staleFeeds.length > 0) {
       return {
         title: "Refresh vulnerability intelligence",
@@ -131,7 +144,7 @@ export default function Overview() {
     }
     return {
       title: "Work the remediation queue",
-      why: `${pluralize(open, "open item")} across ${pluralize(units, "upgrade")} — nothing is late.`,
+      why: `${pluralize(open, "open item")} across ${pluralize(units ?? 0, "upgrade")} — nothing is late.`,
       label: "Open remediation",
       to: "/remediation",
     };
@@ -160,8 +173,8 @@ export default function Overview() {
     },
     {
       key: "fix", label: "Fix", to: "/remediation?tab=upgrades",
-      count: units, tone: "info",
-      hint: "upgrades in flight",
+      count: units ?? 0, tone: "info",
+      hint: groups.error ? "units unavailable" : "upgrades in flight",
     },
     {
       key: "verify", label: "Verify", to: "/remediation?tab=queue&state=pending_verification",
@@ -195,11 +208,27 @@ export default function Overview() {
         }
       />
 
+      {loadErrors.length > 0 ? (
+        <Banner tone="danger" title="Some overview data could not be loaded">
+          <ul className="list-disc pl-4">
+            {loadErrors.map((e) => (
+              <li key={e.label}>
+                {e.label}: {e.message}{" "}
+                <button type="button" className="underline underline-offset-2" onClick={e.retry}>
+                  Retry
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1">Counts from the failed request are shown as unknown (—), not zero.</p>
+        </Banner>
+      ) : null}
+
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:gap-5">
         <MetricCard
           label="Open findings"
-          value={open}
-          hint={`${units} ${units === 1 ? "upgrade" : "upgrades"} to apply`}
+          value={remediationKnown ? open : "—"}
+          hint={remediationKnown ? `${units ?? "—"} ${units === 1 ? "upgrade" : "upgrades"} to apply` : "remediation summary unavailable"}
           icon={ShieldAlert}
           to="/vulnerabilities"
           help={<>Every finding still reported by the latest completed scan of each system. One upgrade often closes many findings, so this number is always larger than the number of changes to make.</>}
@@ -215,8 +244,8 @@ export default function Overview() {
         />
         <MetricCard
           label="Unowned systems"
-          value={triage}
-          hint="Awaiting assignment"
+          value={remediationKnown ? triage : "—"}
+          hint={remediationKnown ? "Awaiting assignment" : "unknown"}
           icon={Users}
           to="/remediation?tab=ownership"
           tone={triage > 0 ? "high" : "positive"}
@@ -224,8 +253,8 @@ export default function Overview() {
         />
         <MetricCard
           label="Past deadline"
-          value={overdue}
-          hint={overdue > 0 ? "Beyond the agreed SLA" : "No overdue findings"}
+          value={remediationKnown ? overdue : "—"}
+          hint={remediationKnown ? (overdue > 0 ? "Beyond the agreed SLA" : "No overdue findings") : "unknown"}
           icon={Timer}
           to="/remediation?tab=queue&overdue=1"
           tone={overdue > 0 ? "critical" : "positive"}
@@ -256,7 +285,7 @@ export default function Overview() {
                 <>
                   <span className="block font-semibold">
                     {pluralize(open, "open finding")} across{" "}
-                    <span className="whitespace-nowrap">{pluralize(units, "upgrade")}</span>
+                    <span className="whitespace-nowrap">{pluralize(units ?? 0, "upgrade")}</span>
                   </span>
                   <span className="mt-1.5 block text-sm tracking-normal text-blue-100">
                     {overdue > 0 ? (
@@ -359,7 +388,7 @@ export default function Overview() {
                 {priority.slice(0, 5).map((f) => (
                   <li key={f.id}>
                     <Link
-                      to={`/vulnerabilities?q=${encodeURIComponent(f.cve)}`}
+                      to={`/vulnerabilities?q=${encodeURIComponent(f.cve)}&asset=${encodeURIComponent(f.asset)}`}
                       className="urgent-row hover:bg-surface-2"
                     >
                       <span className="min-w-0">
@@ -375,7 +404,7 @@ export default function Overview() {
                       <span className="flex flex-wrap items-center gap-1.5">
                         <SeverityBadge severity={f.severity} />
                         {f.kev ? <KevBadge ransomware={f.kev_ransomware} /> : null}
-                        <ApplicabilityBadge value={f.affected} />
+                        <ApplicabilityBadge value={effectiveApplicability(f) as typeof f.affected} />
                       </span>
                       <span className="flex items-center justify-end gap-2">
                         <span className={`num text-sm font-semibold ${riskTone(f.risk_score)}`}>{f.risk_score.toFixed(1)}</span>

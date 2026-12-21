@@ -128,9 +128,11 @@ func SeverityFromScore(score float64) string {
 // NormalizeSeverityWord maps vendor words to the shared severity vocabulary.
 func NormalizeSeverityWord(word string) string {
 	switch strings.ToLower(strings.TrimSpace(word)) {
-	case "critical", "important":
+	case "critical":
 		return "critical"
-	case "high", "serious":
+	case "high", "important", "serious":
+		// Microsoft's "Important" is the high tier, not critical; Windows
+		// detection already maps it that way, so vendor words now agree.
 		return "high"
 	case "medium", "moderate":
 		return "medium"

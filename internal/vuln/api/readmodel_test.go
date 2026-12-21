@@ -98,7 +98,7 @@ func TestReadModelProjectsOnIngestAndPaginationContract(t *testing.T) {
 	if page.Total != 3 || len(page.Items) != 1 || page.Items[0].CVE != "CVE-2026-0002" {
 		t.Fatalf("page 1 = total %d items %+v", page.Total, page.Items)
 	}
-	if page.Facets.KEV != 1 || page.Facets.FixAvailable != 3 {
+	if page.Facets.KEV != 1 || page.Facets.FixAvailable != 2 {
 		t.Fatalf("facets = %+v", page.Facets)
 	}
 	var notAffected int

@@ -35,6 +35,7 @@ beforeEach(() => {
     clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
   });
   localStorage.clear();
+  window.history.replaceState({}, "", "/");
   document.documentElement.className = "";
 });
 

@@ -17,6 +17,7 @@ import { Field, Input, Select } from "./ui/Field";
 import { Switch } from "./ui/Switch";
 import { Table, TableWrap, Td, Th, Tr } from "./ui/Table";
 import { useToast } from "./ui/Toast";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
 
 /**
  * Settings → Issue automation ("Create Issues for Me").
@@ -37,6 +38,7 @@ export function IssueAutomation() {
   const [previewId, setPreviewId] = useState("");
   const [preview, setPreview] = useState<AutomationResult | null>(null);
   const [audit, setAudit] = useState<AutomationAuditEntry[]>([]);
+  const [confirmAuto, setConfirmAuto] = useState(false);
 
   useEffect(() => {
     if (!state.data) return;
@@ -71,14 +73,8 @@ export function IssueAutomation() {
     }
   }
 
-  async function run() {
+  async function executeRun() {
     if (!config) return;
-    if (config.mode === "auto") {
-      const ok = window.confirm(
-        "Create issues in GitLab now?\n\nThis writes to the real project. Findings the generator flagged for review are held back.",
-      );
-      if (!ok) return;
-    }
     setRunning(true);
     try {
       const res = await api.runAutomation(config.mode, true);
@@ -92,6 +88,15 @@ export function IssueAutomation() {
     } finally {
       setRunning(false);
     }
+  }
+
+  function run() {
+    if (!config) return;
+    if (config.mode === "auto") {
+      setConfirmAuto(true);
+      return;
+    }
+    void executeRun();
   }
 
   async function previewFinding() {
@@ -410,6 +415,19 @@ export function IssueAutomation() {
           )}
         </CardBody>
       </Card>
+      <ConfirmDialog
+        open={confirmAuto}
+        onOpenChange={setConfirmAuto}
+        title="Create issues now?"
+        description="Automatic issue creation writes to the configured tracker repository. Findings the generator flagged for review are held back."
+        confirmLabel="Create issues"
+        onConfirm={async () => {
+          setConfirmAuto(false);
+          await executeRun();
+        }}
+      >
+        <p>The saved automation policy is in automatic mode. Confirm to run it against the latest assessment.</p>
+      </ConfirmDialog>
     </div>
   );
 }

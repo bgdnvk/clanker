@@ -1316,7 +1316,12 @@ func versionCompare(a, b string) (int, error) {
 }
 
 func (s *Store) Groups(ctx context.Context, policy Policy) ([]Group, error) {
-	items, err := s.List(ctx, Filter{}, policy)
+	return s.GroupsFiltered(ctx, Filter{}, policy)
+}
+
+// GroupsFiltered folds the filtered open work items into remediation units.
+func (s *Store) GroupsFiltered(ctx context.Context, filter Filter, policy Policy) ([]Group, error) {
+	items, err := s.List(ctx, filter, policy)
 	if err != nil {
 		return nil, err
 	}

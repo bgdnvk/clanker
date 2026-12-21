@@ -164,6 +164,21 @@ func msrcTestDB(t *testing.T) *sql.DB {
 	return db
 }
 
+// msrcPatched24H2DB has complete fixed-build metadata so build analysis is
+// complete for clean-host assertions.
+func msrcPatched24H2DB(t *testing.T) *sql.DB {
+	t.Helper()
+	product := msrc.Product{ID: "p24", Name: "Windows 11 Version 24H2 for x64-based Systems", Family: []string{"Microsoft", "Windows"}}
+	doc := msrc.Document{
+		ID: "2026-Dec", Title: "December 2026 Security Updates",
+		Products: map[string]msrc.Product{"p24": product},
+		CVEs: []msrc.CVE{{ID: "CVE-2026-40001", Title: "Windows RCE", Severity: "Important", CVSS: 8.8, Fixes: []msrc.Fix{{
+			ProductID: "p24", ProductName: product.Name, KB: "KB5044284", FixedBuild: "10.0.26100.1742",
+		}}}},
+	}
+	return buildFixtureDB(t, 2*time.Hour, doc)
+}
+
 const msrcFixture = `<cvrfdoc xmlns="http://www.icasi.org/CVRF/schema/cvrf/1.1">
   <DocumentTitle>December 2026 Security Updates</DocumentTitle>
   <DocumentTracking><Identification><ID>2026-Dec</ID></Identification></DocumentTracking>
@@ -181,7 +196,7 @@ const msrcFixture = `<cvrfdoc xmlns="http://www.icasi.org/CVRF/schema/cvrf/1.1">
 // A fully patched host must produce a positive, specific statement — not silence. Silence is what
 // made a patched Windows endpoint look like a broken scanner.
 func TestPatchedHostSaysSoExplicitly(t *testing.T) {
-	db := msrcTestDB(t)
+	db := msrcPatched24H2DB(t)
 	inv := windowsInventory()
 	inv.Windows.MissingUpdates = nil // nothing applicable
 	inv.Windows.InstalledUpdates = []string{"KB5044284", "KB5044285"}
@@ -210,7 +225,7 @@ func TestPatchedHostSaysSoExplicitly(t *testing.T) {
 
 // A host with only a definition update applicable (Defender signatures) is not vulnerable.
 func TestDefinitionUpdatesDoNotProduceFindings(t *testing.T) {
-	db := msrcTestDB(t)
+	db := msrcPatched24H2DB(t)
 	inv := windowsInventory()
 	inv.Windows.MissingUpdates = []model.WindowsUpdate{{
 		Title: "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602",

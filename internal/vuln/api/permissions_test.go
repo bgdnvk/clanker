@@ -92,6 +92,7 @@ var routePermissions = []struct {
 	{"POST", "/api/integrations/ticketing/{provider}/preview", auth.PermAdmin},
 	{"GET", "/api/integrations/ticketing/{provider}/tickets", auth.PermRead},
 	{"POST", "/api/integrations/ticketing/{provider}/tickets", auth.PermAdmin},
+	{"POST", "/api/integrations/ticketing/{provider}/group-ticket", auth.PermAdmin},
 	{"POST", "/api/integrations/ticketing/{provider}/tickets/link", auth.PermAdmin},
 	{"POST", "/api/integrations/ticketing/{provider}/tickets/{id}/refresh", auth.PermAdmin},
 	{"POST", "/api/integrations/ticketing/{provider}/tickets/{id}/close", auth.PermAdmin},

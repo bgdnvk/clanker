@@ -10,6 +10,7 @@ import { Field, Input, Select } from "./ui/Field";
 import { Table, TableWrap, Td, Th, Tr } from "./ui/Table";
 import { useToast } from "./ui/Toast";
 import { formatDate } from "../lib/format";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
 
 /**
  * Settings → Access.
@@ -37,6 +38,7 @@ export function AccessPanel() {
   const [error, setError] = useState<string | null>(null);
   const [resetFor, setResetFor] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Account | null>(null);
 
   const isAdmin = Boolean(me.data?.permissions.admin);
 
@@ -264,7 +266,7 @@ export function AccessPanel() {
                           size="sm"
                           variant="ghost"
                           disabled={!isAdmin || busy === u.username || u.username === me.data?.username}
-                          onClick={() => remove(u)}
+                          onClick={() => setDeleteTarget(u)}
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           Delete
@@ -297,6 +299,27 @@ export function AccessPanel() {
           </TableWrap>
         ) : null}
       </div>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title={deleteTarget ? `Delete account ${deleteTarget.username}?` : "Delete account"}
+        description="This removes the account immediately and signs out every session for it."
+        confirmLabel="Delete account"
+        onConfirm={async () => {
+          if (deleteTarget) await remove(deleteTarget);
+          setDeleteTarget(null);
+        }}
+      >
+        {deleteTarget ? (
+          <p>
+            The account can no longer sign in and its sessions stop working. Historical audit entries that name{" "}
+            <span className="font-medium">{deleteTarget.username}</span> are kept.
+          </p>
+        ) : null}
+      </ConfirmDialog>
 
       {isAdmin ? (
         <div className="rounded-md border border-border p-3">

@@ -11,6 +11,7 @@ import { Banner, LoadingBlock } from "./ui/Feedback";
 import { Field, Input, Select } from "./ui/Field";
 import { Switch } from "./ui/Switch";
 import { useToast } from "./ui/Toast";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
 
 /**
  * Settings → AI & Models.
@@ -29,6 +30,7 @@ export function AISettings() {
   const [catalog, setCatalog] = useState<AIState["catalog"] | null>(null);
 
   const [apiKey, setApiKey] = useState("");
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [endpoint, setEndpoint] = useState("");
   const [apiVersion, setApiVersion] = useState("");
   const [model, setModel] = useState("");
@@ -312,7 +314,7 @@ export function AISettings() {
                   {saving ? <Loader2 size={14} className="animate-spin" /> : "Save"}
                 </Button>
                 {configured && credential?.source !== "environment" && (
-                  <Button variant="ghost" onClick={() => void removeCredential()} disabled={saving} aria-label="Remove credential">
+                  <Button variant="ghost" onClick={() => setConfirmRemove(true)} disabled={saving} aria-label="Remove credential">
                     <Trash2 size={14} />
                   </Button>
                 )}
@@ -489,6 +491,17 @@ export function AISettings() {
           </Collapsible>
         </CardBody>
       </Card>
+      <ConfirmDialog
+        open={confirmRemove}
+        onOpenChange={setConfirmRemove}
+        title={`Remove the ${provider?.label ?? "provider"} credential?`}
+        description="Requests to this provider will fail until a new key is saved. Existing findings and reports are unchanged."
+        confirmLabel="Remove credential"
+        onConfirm={async () => {
+          setConfirmRemove(false);
+          await removeCredential();
+        }}
+      />
     </div>
   );
 }

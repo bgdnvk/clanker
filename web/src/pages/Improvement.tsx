@@ -19,6 +19,7 @@ import { Banner, EmptyState, ErrorState, LoadingBlock } from "../components/ui/F
 import { Drawer, Modal } from "../components/ui/Dialog";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { cn } from "../lib/cn";
 
 const STATUS_TONE: Record<string, string> = {
@@ -46,6 +47,13 @@ export default function Improvement() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [rejectId, setRejectId] = useState<string | null>(null);
   const [rejectNote, setRejectNote] = useState("");
+  const [confirmLifecycle, setConfirmLifecycle] = useState<{
+    id: string;
+    to: ImprovementStatus;
+    title: string;
+    description: string;
+    confirmLabel: string;
+  } | null>(null);
   const { push } = useToast();
 
   function refresh() {
@@ -163,12 +171,35 @@ export default function Improvement() {
                       </>
                     ) : null}
                     {imp.status === "approved" ? (
-                      <Button size="sm" variant="primary" onClick={() => act(imp.id, "deployed", "deployed from web UI")}>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() =>
+                          setConfirmLifecycle({
+                            id: imp.id,
+                            to: "deployed",
+                            title: `Deploy improvement ${imp.id}?`,
+                            description: "This activates the approved detection policy for new assessments.",
+                            confirmLabel: "Deploy policy",
+                          })
+                        }
+                      >
                         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" /> Deploy
                       </Button>
                     ) : null}
                     {imp.status === "deployed" || imp.status === "monitoring" ? (
-                      <Button size="sm" onClick={() => act(imp.id, "rolled_back", "rolled back from web UI")}>
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          setConfirmLifecycle({
+                            id: imp.id,
+                            to: "rolled_back",
+                            title: `Roll back improvement ${imp.id}?`,
+                            description: "The previous detection policy becomes active again for new assessments.",
+                            confirmLabel: "Roll back",
+                          })
+                        }
+                      >
                         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Roll back
                       </Button>
                     ) : null}
@@ -181,6 +212,21 @@ export default function Improvement() {
       </Card>
 
       <RecentFeedback quality={quality} />
+
+      <ConfirmDialog
+        open={confirmLifecycle !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmLifecycle(null);
+        }}
+        title={confirmLifecycle?.title ?? "Confirm improvement action"}
+        description={confirmLifecycle?.description}
+        confirmLabel={confirmLifecycle?.confirmLabel ?? "Confirm"}
+        onConfirm={async () => {
+          if (!confirmLifecycle) return;
+          await act(confirmLifecycle.id, confirmLifecycle.to, `${confirmLifecycle.confirmLabel.toLowerCase()} from web UI`);
+          setConfirmLifecycle(null);
+        }}
+      />
 
       <Modal
         open={Boolean(rejectId)}
@@ -349,6 +395,12 @@ function ImprovementDrawer({
     [id],
   );
   const { push } = useToast();
+  const [confirmLifecycle, setConfirmLifecycle] = useState<{
+    to: ImprovementStatus;
+    title: string;
+    description: string;
+    confirmLabel: string;
+  } | null>(null);
 
   async function runTests() {
     if (!id) return;
@@ -384,12 +436,33 @@ function ImprovementDrawer({
               </Button>
             ) : null}
             {imp.status === "approved" ? (
-              <Button size="sm" variant="primary" onClick={() => onAct(imp.id, "deployed", "deployed")}>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() =>
+                  setConfirmLifecycle({
+                    to: "deployed",
+                    title: `Deploy improvement ${imp.id}?`,
+                    description: "This activates the approved detection policy for new assessments.",
+                    confirmLabel: "Deploy policy",
+                  })
+                }
+              >
                 Deploy
               </Button>
             ) : null}
             {imp.status === "deployed" || imp.status === "monitoring" ? (
-              <Button size="sm" onClick={() => onAct(imp.id, "rolled_back", "rolled back")}>
+              <Button
+                size="sm"
+                onClick={() =>
+                  setConfirmLifecycle({
+                    to: "rolled_back",
+                    title: `Roll back improvement ${imp.id}?`,
+                    description: "The previous detection policy becomes active again for new assessments.",
+                    confirmLabel: "Roll back",
+                  })
+                }
+              >
                 Roll back
               </Button>
             ) : null}
@@ -481,6 +554,20 @@ function ImprovementDrawer({
           ) : null}
         </div>
       ) : null}
+      <ConfirmDialog
+        open={confirmLifecycle !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmLifecycle(null);
+        }}
+        title={confirmLifecycle?.title ?? "Confirm improvement action"}
+        description={confirmLifecycle?.description}
+        confirmLabel={confirmLifecycle?.confirmLabel ?? "Confirm"}
+        onConfirm={async () => {
+          if (!confirmLifecycle || !imp) return;
+          await onAct(imp.id, confirmLifecycle.to, `${confirmLifecycle.confirmLabel.toLowerCase()}`);
+          setConfirmLifecycle(null);
+        }}
+      />
     </Drawer>
   );
 }

@@ -458,6 +458,7 @@ func toVulnRow(host, reportID, mode string, f findingDoc) vulnRow {
 		Ecosystem:        f.Ecosystem,
 		Severity:         normalizeSeverity(f.Severity),
 		Affected:         f.Affected,
+		Effective:        f.Affected,
 		Confidence:       f.Confidence,
 		Validation:       f.ValidationStatus,
 		KEV:              f.CISAKEV,

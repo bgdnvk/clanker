@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -508,7 +509,10 @@ func (s *Server) handleAutomationRun(w http.ResponseWriter, r *http.Request) {
 		// and must be an explicit act, not a side effect of a stray POST.
 		Confirm bool `json:"confirm"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
 
 	autoStore, err := s.automationStore()
 	if err != nil {
@@ -520,15 +524,19 @@ func (s *Server) handleAutomationRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "automation_config_error", err.Error())
 		return
 	}
-	mode := body.Mode
-	if mode == "" {
-		mode = cfg.Mode
-	}
-	if mode == automation.ModeAuto && !body.Confirm {
+	if body.Mode == automation.ModeAuto && !body.Confirm {
 		writeError(w, http.StatusBadRequest, "confirm_required",
 			"automatic issue creation requires {\"confirm\": true}: it writes to GitLab")
 		return
 	}
+	// The saved policy is authoritative: a request cannot switch the mode on
+	// its own. A mismatched explicit mode is refused rather than silently used.
+	if body.Mode != "" && body.Mode != cfg.Mode {
+		writeError(w, http.StatusConflict, "mode_mismatch",
+			"request mode does not match the saved automation policy; update the policy in Settings before running")
+		return
+	}
+	mode := cfg.Mode
 	rep, err := s.latestReport(r)
 	if err != nil {
 		writeError(w, http.StatusConflict, "no_report", err.Error())

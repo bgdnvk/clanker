@@ -1,8 +1,8 @@
 import { ChevronLeft, ChevronRight, Filter, Search, ShieldAlert, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, type Applicability, type Severity } from "../lib/api";
 import { useAsync } from "../lib/useApi";
-import { navigate, useLocation } from "../lib/router";
+import { useUrlState } from "../lib/useUrlState";
 import { applicabilityLabel, pct, pluralize, relativeTime, riskTone, severityLabel, SEVERITY_ORDER } from "../lib/format";
 import { PageHeader } from "../components/PageHeader";
 import { Card } from "../components/ui/Card";
@@ -13,6 +13,7 @@ import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { ApplicabilityBadge, FixBadge, KevBadge, SeverityBadge } from "../components/badges";
 import { VulnerabilityDetail } from "./VulnerabilityDetail";
 import { cn } from "../lib/cn";
+import { effectiveApplicability } from "../lib/applicability";
 
 const APPLICABILITY_FILTERS: Applicability[] = [
   "confirmed_applicability",
@@ -22,33 +23,33 @@ const APPLICABILITY_FILTERS: Applicability[] = [
   "validated_behavior",
 ];
 
+function listParam(raw: string | null): string[] {
+  return (raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export default function Vulnerabilities() {
-  const location = useLocation();
-  const params = useMemo(() => new URLSearchParams(location.split("?")[1] ?? ""), [location]);
-  const [query, setQuery] = useState(params.get("q") ?? "");
-  const [severities, setSeverities] = useState<Severity[]>([]);
-  const [applicability, setApplicability] = useState<Applicability[]>([]);
-  const [category, setCategory] = useState("");
-  const [kevOnly, setKevOnly] = useState(false);
-  const [fix, setFix] = useState("all");
-  const [asset, setAsset] = useState("all");
-  const [sort, setSort] = useState("risk");
+  const [params, updateParams] = useUrlState();
+  const query = params.get("q") ?? "";
+  const severities = listParam(params.get("severity")) as Severity[];
+  const applicability = listParam(params.get("applicability")) as Applicability[];
+  const category = params.get("category") ?? "";
+  const kevOnly = params.get("kev") === "true";
+  const fix = params.get("fix") ?? "all";
+  const asset = params.get("asset") ?? "all";
+  const sort = params.get("sort") ?? "risk";
+  const offset = Math.max(0, Number(params.get("offset") ?? "0") || 0);
   const [openId, setOpenId] = useState<string | null>(null);
   const PAGE_SIZE = 100;
-  const [offset, setOffset] = useState(0);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
-  // Keep the URL in sync from the handlers (not an effect) so filtering never
-  // triggers a render-time navigation loop, while links stay shareable.
-  const syncUrl = useCallback(
-    (nextQuery: string, nextSeverities: Severity[]) => {
-      const next = new URLSearchParams();
-      if (nextQuery) next.set("q", nextQuery);
-      if (nextSeverities.length) next.set("severity", nextSeverities.join(","));
-      const qs = next.toString();
-      const target = `/vulnerabilities${qs ? `?${qs}` : ""}`;
-      if (location !== target) navigate(target, { replace: true });
+  const setFilter = useCallback(
+    (key: string, value: string | null) => {
+      updateParams({ [key]: value, offset: null });
     },
-    [location],
+    [updateParams],
   );
 
   const fetcher = useCallback(
@@ -66,24 +67,17 @@ export default function Vulnerabilities() {
         limit: PAGE_SIZE,
         offset: offset || undefined,
       }),
-    [query, severities, applicability, category, kevOnly, fix, asset, sort, offset],
+    [query, severities.join(","), applicability.join(","), category, kevOnly, fix, asset, sort, offset],
   );
   const { data, error, loading, reload } = useAsync(fetcher, [fetcher]);
-
-  // A filter or sort change starts the list over; never keep a stale page.
-  const filterKey = [query, severities.join(), applicability.join(), category, String(kevOnly), fix, asset, sort].join("|");
-  useEffect(() => {
-    setOffset(0);
-  }, [filterKey]);
 
   // If the filtered total shrank below the current page, move to the last page.
   useEffect(() => {
     if (data && data.total > 0 && offset >= data.total) {
-      setOffset(Math.max(0, Math.floor((data.total - 1) / PAGE_SIZE) * PAGE_SIZE));
+      updateParams({ offset: String(Math.max(0, Math.floor((data.total - 1) / PAGE_SIZE) * PAGE_SIZE)) });
     }
-  }, [data?.total, offset]);
+  }, [data?.total, offset, updateParams]);
 
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const shown = data?.items ?? [];
   const hasFilters =
     query || severities.length > 0 || applicability.length > 0 || category || kevOnly || fix !== "all" || asset !== "all";
@@ -91,13 +85,17 @@ export default function Vulnerabilities() {
     severities.length + applicability.length + (category ? 1 : 0) + (kevOnly ? 1 : 0) + (fix !== "all" ? 1 : 0) + (asset !== "all" ? 1 : 0);
 
   function clearFilters() {
-    setQuery("");
-    setSeverities([]);
-    setApplicability([]);
-    setCategory("");
-    setKevOnly(false);
-    setFix("all");
-    setAsset("all");
+    updateParams({
+      q: null,
+      severity: null,
+      applicability: null,
+      category: null,
+      kev: null,
+      fix: null,
+      asset: null,
+      sort: null,
+      offset: null,
+    });
   }
 
   return (
@@ -128,10 +126,7 @@ export default function Vulnerabilities() {
                 <Input
                   id="vuln-search"
                   value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    syncUrl(e.target.value, severities);
-                  }}
+                  onChange={(e) => setFilter("q", e.target.value || null)}
                   placeholder="CVE, package, host or advisory ID…"
                   className="pl-8"
                 />
@@ -141,7 +136,7 @@ export default function Vulnerabilities() {
               <label htmlFor="sort" className="sr-only">
                 Sort findings
               </label>
-              <Select id="sort" value={sort} onChange={(e) => setSort(e.target.value)}>
+              <Select id="sort" value={sort} onChange={(e) => setFilter("sort", e.target.value === "risk" ? null : e.target.value)}>
                 <option value="risk">Sort: remediation priority</option>
                 <option value="severity">Sort: severity</option>
                 <option value="epss">Sort: EPSS probability</option>
@@ -169,7 +164,7 @@ export default function Vulnerabilities() {
               <label htmlFor="fix" className="sr-only">
                 Filter by fix availability
               </label>
-              <Select id="fix" value={fix} onChange={(e) => setFix(e.target.value)}>
+              <Select id="fix" value={fix} onChange={(e) => setFilter("fix", e.target.value === "all" ? null : e.target.value)}>
                 <option value="all">Any fix state</option>
                 <option value="available">Fix available</option>
                 <option value="none">No published fix</option>
@@ -179,7 +174,7 @@ export default function Vulnerabilities() {
               <label htmlFor="asset" className="sr-only">
                 Filter by asset
               </label>
-              <Select id="asset" value={asset} onChange={(e) => setAsset(e.target.value)}>
+              <Select id="asset" value={asset} onChange={(e) => setFilter("asset", e.target.value === "all" ? null : e.target.value)}>
                 <option value="all">All assets</option>
                 {(data?.facets.assets ?? []).map((a) => (
                   <option key={a.key} value={a.key}>
@@ -209,8 +204,7 @@ export default function Vulnerabilities() {
                   aria-pressed={active}
                   onClick={() => {
                     const next = active ? severities.filter((x) => x !== sev) : [...severities, sev];
-                    setSeverities(next);
-                    syncUrl(query, next);
+                    setFilter("severity", next.length ? next.join(",") : null);
                   }}
                   className={cn(
                     "rounded-full border px-2.5 py-1 text-xs",
@@ -225,7 +219,7 @@ export default function Vulnerabilities() {
             <button
               type="button"
               aria-pressed={kevOnly}
-              onClick={() => setKevOnly((v) => !v)}
+              onClick={() => setFilter("kev", kevOnly ? null : "true")}
               className={cn(
                 "rounded-full border px-2.5 py-1 text-xs",
                 kevOnly ? "border-critical bg-critical-soft font-medium text-critical" : "border-border text-muted hover:bg-surface-2",
@@ -236,7 +230,7 @@ export default function Vulnerabilities() {
             <button
               type="button"
               aria-pressed={fix === "available"}
-              onClick={() => setFix(fix === "available" ? "all" : "available")}
+              onClick={() => setFilter("fix", fix === "available" ? null : "available")}
               className={cn(
                 "rounded-full border px-2.5 py-1 text-xs",
                 fix === "available" ? "border-accent bg-accent-soft font-medium text-accent" : "border-border text-muted hover:bg-surface-2",
@@ -255,7 +249,10 @@ export default function Vulnerabilities() {
                   key={app}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setApplicability((s) => (active ? s.filter((x) => x !== app) : [...s, app]))}
+                  onClick={() => {
+                    const next = active ? applicability.filter((x) => x !== app) : [...applicability, app];
+                    setFilter("applicability", next.length ? next.join(",") : null);
+                  }}
                   className={cn(
                     "rounded-full border px-2.5 py-1 text-xs",
                     active ? "border-accent bg-accent-soft font-medium text-accent" : "border-border text-muted hover:bg-surface-2",
@@ -281,7 +278,7 @@ export default function Vulnerabilities() {
                   key={cat.key}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setCategory(active ? "" : cat.key)}
+                  onClick={() => setFilter("category", active ? null : cat.key)}
                   className={cn(
                     "rounded-full border px-2.5 py-1 text-xs",
                     active ? "border-accent bg-accent-soft font-medium text-accent" : "border-border text-muted hover:bg-surface-2",
@@ -360,7 +357,7 @@ export default function Vulnerabilities() {
                       {v.cvss !== null ? <div className="num mt-1 text-xs text-muted">CVSS {v.cvss.toFixed(1)}</div> : null}
                     </Td>
                     <Td>
-                      <ApplicabilityBadge value={v.affected} />
+                      <ApplicabilityBadge value={effectiveApplicability(v) as typeof v.affected} />
                     </Td>
                     <Td>
                       <div className="flex flex-col items-start gap-1">
@@ -389,7 +386,7 @@ export default function Vulnerabilities() {
                 size="sm"
                 variant="ghost"
                 disabled={offset === 0}
-                onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                onClick={() => updateParams({ offset: offset - PAGE_SIZE > 0 ? String(offset - PAGE_SIZE) : null })}
                 aria-label="Previous page"
               >
                 <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" /> Previous
@@ -401,7 +398,7 @@ export default function Vulnerabilities() {
                 size="sm"
                 variant="ghost"
                 disabled={offset + PAGE_SIZE >= data.total}
-                onClick={() => setOffset(offset + PAGE_SIZE)}
+                onClick={() => updateParams({ offset: String(offset + PAGE_SIZE) })}
                 aria-label="Next page"
               >
                 Next <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />

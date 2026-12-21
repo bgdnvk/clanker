@@ -208,8 +208,13 @@ counts, reopened and remediated counts.
 
 ## 9. Known limitations
 
-* Windows Update Agent (`wsusscn2.cab`) offline catalog import is not implemented; offline use relies
-  on cached MSRC CVRF data and the endpoint's own build/CBS/DISM/history evidence.
+* Offline Windows Update Agent catalogs: pass `--windows-catalog <wsusscn2.xml|wsusscn2.cab>` on the
+  agent scan (or set `CLANKER_GUARD_WINDOWS_CATALOG`). Extracted WSUSSCN2 XML is parsed directly;
+  `.cab` files are extracted with `cabextract`, Windows `expand.exe` or `7z` when present. The
+  catalog supplies missing-update applicability when WUA is unavailable and is merged idempotently
+  when both exist. The catalog file itself must come from a trusted Microsoft source; signature
+  verification of the cabinet is left to the operator/host tooling and is not performed by this
+  parser.
 * Build correlation is limited to the imported Microsoft advisory window (default 24 months;
   configurable up to 132). A host older than the window is reported incomplete rather than assumed
   patched; import more history for very old/unsupported systems.
@@ -222,5 +227,16 @@ counts, reopened and remediated counts.
   as indeterminate missing updates unless MSRC names the matched OS product.
 * Windows Update history is bounded to the most recent 200 entries and is supplemental; CBS/DISM
   package naming varies across Windows versions/locales.
-* Registry/file version analysis for individual OS binaries is not performed; build/CVRF fixed
-  build is the authoritative cumulative servicing signal.
+* Per-binary verification compares file versions of core OS binaries reported by the agent
+  (`System32\ntdll.dll`, `kernel32.dll`, `kernelbase.dll`, `winver.exe`) with the registry build.
+  A stale binary under a newer build is flagged as a partial-install/pending-reboot limitation and
+  makes build evidence incomplete. Arbitrary binaries are not inspected.
+* Hidden Windows updates (`IsHidden=1`) are excluded from WUA applicability by design; when present
+  the count is shown in diagnostics and a coverage limitation is recorded. A clean WUA note is
+  suppressed whenever hidden updates exist or build analysis is uncertain.
+* The embedded `.NET Framework` / runtime mapping covers shared frameworks and known NDP release
+  numbers; custom components may still fall back to fuzzy matching. Non-OS WUA updates without an
+  OS CVE mapping remain indeterminate limitations.
+* Container image scanning is local `docker save` only; containerd/CRI and remote image registries
+  are not pulled. Unsupported package databases (for example RPM Berkeley DB) are reported in
+  coverage limitations rather than silently skipped.

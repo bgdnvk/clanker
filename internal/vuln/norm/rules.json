@@ -51,6 +51,8 @@
     {"match": "^google chrome beta$", "vendor": "google", "product": "chrome", "channel": "beta"},
     {"match": "^google chrome dev$", "vendor": "google", "product": "chrome", "channel": "dev"},
     {"match": "^google chrome canary$", "vendor": "google", "product": "chrome", "channel": "canary"},
+    {"match": "^microsoft edge update$", "vendor": "microsoft", "product": "edge_update"},
+    {"match": "^microsoft edgeupdate$", "vendor": "microsoft", "product": "edge_update"},
     {"match": "^microsoft edge$", "vendor": "microsoft", "product": "edge"},
     {"match": "^microsoft edge (stable|beta|dev|canary)$", "vendor": "microsoft", "product": "edge", "channel": "$1"},
     {"match": "^microsoft\\.microsoftedge\\.(stable|beta|dev|canary)$", "vendor": "microsoft", "product": "edge_chromium", "channel": "$1"},

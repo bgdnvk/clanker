@@ -3,7 +3,7 @@ import { Check, Loader2, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, getToken, setToken, type EnrolledAgent, type FeedResponse } from "../lib/api";
 import { useAsync } from "../lib/useApi";
-import { useQueryParam } from "../lib/router";
+import { useUrlState } from "../lib/useUrlState";
 import Improvement from "./Improvement";
 import { TicketingSettings } from "../components/TicketingSettings";
 import { AISettings } from "../components/AISettings";
@@ -23,17 +23,23 @@ import { Field, Input, Select } from "../components/ui/Field";
 import { Switch } from "../components/ui/Switch";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
+import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 
 const TABS = ["general", "intelligence", "agents", "integrations", "ai", "automation", "improvement", "access", "audit"] as const;
 
 export default function Settings({ initialTab: initialTabProp }: { initialTab?: string } = {}) {
-  const tabParam = useQueryParam("tab");
+  const [params, updateParams] = useUrlState();
+  const tabParam = params.get("tab");
   const access = useAsync(() => api.accessMe());
   const can = access.data?.permissions ?? { read: true, write: false, admin: false };
   const isAdmin = Boolean(can.admin);
   // An unknown or stale tab value must fall back instead of rendering nothing.
-  const initialTab =
-    initialTabProp ?? (TABS.includes((tabParam ?? "") as (typeof TABS)[number]) ? (tabParam as string) : "general");
+  const tab =
+    TABS.includes((tabParam ?? "") as (typeof TABS)[number])
+      ? (tabParam as string)
+      : initialTabProp && TABS.includes(initialTabProp as (typeof TABS)[number])
+        ? initialTabProp
+        : "general";
   return (
     <div>
       <PageHeader
@@ -41,7 +47,10 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
         description="Manage scanner policies, intelligence feeds, endpoint agents and access."
               help={`Configuration for the scanner, the vulnerability data it uses, the software that collects results from your systems, and the people who can sign in. Daily work happens on the other pages; this one is for setup and governance.`}
       />
-      <Tabs.Root defaultValue={initialTab}>
+      <Tabs.Root
+        value={tab}
+        onValueChange={(value) => updateParams({ tab: value === "general" ? null : value })}
+      >
         <Tabs.List className="mb-5 flex flex-wrap gap-1 border-b border-border" aria-label="Settings sections">
           {[
             ["general", "General"],
@@ -416,6 +425,7 @@ function AgentsTab() {
   // A freshly minted single-use token: shown once with its commands and expiry.
   const [minted, setMinted] = useState<{ token: string; expires: string; warning?: string; commands: Record<string, string>; oneoff: Record<string, string> } | null>(null);
   const [minting, setMinting] = useState(false);
+  const [confirmAgent, setConfirmAgent] = useState<{ action: "revoke" | "remove"; agent: EnrolledAgent } | null>(null);
   const wantWatch = keepAvailable && Boolean(data?.install.keeps_available);
   // The template (with an <enroll-token> placeholder) is always available; minting a
   // token replaces the placeholder with a real one.
@@ -626,15 +636,7 @@ function AgentsTab() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={async () => {
-                            try {
-                              await api.removeAgent(agent.id);
-                              push(`${agent.host} removed`);
-                              reload();
-                            } catch (err) {
-                              push(err instanceof Error ? err.message : "Could not remove the endpoint");
-                            }
-                          }}
+                          onClick={() => setConfirmAgent({ action: "remove", agent })}
                         >
                           Remove
                         </Button>
@@ -642,15 +644,7 @@ function AgentsTab() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={async () => {
-                            try {
-                              await api.revokeAgent(agent.id);
-                              push(`${agent.host} revoked`);
-                              reload();
-                            } catch (err) {
-                              push(err instanceof Error ? err.message : "Could not revoke the endpoint");
-                            }
-                          }}
+                          onClick={() => setConfirmAgent({ action: "revoke", agent })}
                         >
                           Revoke
                         </Button>
@@ -699,6 +693,40 @@ function AgentsTab() {
           </TableWrap>
         )}
       </Card>
+      <ConfirmDialog
+        open={confirmAgent !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmAgent(null);
+        }}
+        title={
+          confirmAgent?.action === "remove"
+            ? `Remove endpoint ${confirmAgent.agent.host}?`
+            : confirmAgent
+              ? `Revoke endpoint ${confirmAgent.agent.host}?`
+              : "Confirm endpoint action"
+        }
+        description={
+          confirmAgent?.action === "remove"
+            ? "This deletes the revoked endpoint record and its activity history. Stored reports stay attributed to the host."
+            : "Revocation invalidates this endpoint's agent credential immediately. The endpoint must be enrolled again with a new token."
+        }
+        confirmLabel={confirmAgent?.action === "remove" ? "Remove endpoint" : "Revoke endpoint"}
+        onConfirm={async () => {
+          if (!confirmAgent) return;
+          try {
+            if (confirmAgent.action === "remove") {
+              await api.removeAgent(confirmAgent.agent.id);
+              push(`${confirmAgent.agent.host} removed`);
+            } else {
+              await api.revokeAgent(confirmAgent.agent.id);
+              push(`${confirmAgent.agent.host} revoked`);
+            }
+            reload();
+          } catch (err) {
+            push(err instanceof Error ? err.message : "Could not update the endpoint", "error");
+          }
+        }}
+      />
     </div>
   );
 }

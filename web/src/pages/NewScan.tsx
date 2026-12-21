@@ -735,14 +735,20 @@ function ScanProgress({ job, onCancel, error }: { job: Job; onCancel: () => void
           </ol>
 
           {job.status === "failed" ? (
-            <Banner tone="danger" title="The assessment failed">
+            <Banner tone="danger" title={job.report_id ? "The assessment completed with incomplete coverage" : "The assessment failed"}>
               <p>{job.error || "No error detail was recorded."}</p>
               <p className="mt-1">
-                Partial work may have completed. Fix the cause and retry; findings from this run are not included in
-                reports.
+                {job.report_id
+                  ? "A stored report exists for this run, but its coverage is incomplete: findings it observed are kept and absence of a finding is not evidence of a fix."
+                  : "The run stopped before producing a report. Fix the cause and retry; no findings were recorded from this run."}
               </p>
-              <div className="mt-2 flex gap-2">
-                <Button size="sm" onClick={() => navigate("/scans/new")}>Retry</Button>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {job.report_id ? (
+                  <Button size="sm" onClick={() => navigate(`/reports/${encodeURIComponent(job.report_id!)}`)}>
+                    View incomplete report
+                  </Button>
+                ) : null}
+                <Button size="sm" variant={job.report_id ? "ghost" : undefined} onClick={() => navigate("/scans/new")}>Retry</Button>
                 <Button size="sm" variant="ghost" onClick={() => navigate("/scans")}>Scan history</Button>
               </div>
             </Banner>
@@ -892,7 +898,7 @@ function QueuedScans({ batch, onNew }: { batch: EndpointBatch; onNew: () => void
                         <Button
                           size="sm"
                           variant="secondary"
-                          onClick={() => navigate(`/vulnerabilities?q=${encodeURIComponent(agent.host)}`)}
+                          onClick={() => navigate(`/vulnerabilities?asset=${encodeURIComponent(agent.host)}`)}
                         >
                           Findings
                         </Button>
