@@ -228,7 +228,7 @@ counts, reopened and remediated counts.
 * Windows Update history is bounded to the most recent 200 entries and is supplemental; CBS/DISM
   package naming varies across Windows versions/locales.
 * Per-binary verification compares file versions of core OS binaries reported by the agent
-  (`System32\ntdll.dll`, `kernel32.dll`, `kernelbase.dll`, `winver.exe`) with the registry build.
+  (`System32\ntdll.dll`, `kernel32.dll`, `kernelbase.dll`) with the registry build. Windows enablement-package shared bases are understood (Windows 10 19041–19045, Windows 11 22621–22635, Windows 11 26100–26200); `winver.exe` is ignored because its file version is intentionally static.
   A stale binary under a newer build is flagged as a partial-install/pending-reboot limitation and
   makes build evidence incomplete. Arbitrary binaries are not inspected.
 * Hidden Windows updates (`IsHidden=1`) are excluded from WUA applicability by design; when present

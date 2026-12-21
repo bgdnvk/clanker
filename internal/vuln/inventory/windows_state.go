@@ -71,7 +71,7 @@ elseif ($k.ServicingBranch) { $channel=[string]$k.ServicingBranch }
 $arch=[string]$env:PROCESSOR_ARCHITECTURE
 $installType=[string]$k.InstallationType
 $binaries=@()
-foreach ($rel in @('System32\ntdll.dll','System32\kernel32.dll','System32\kernelbase.dll','System32\winver.exe')) {
+foreach ($rel in @('System32\ntdll.dll','System32\kernel32.dll','System32\kernelbase.dll')) {
   $bp=Join-Path $env:SystemRoot $rel
   if (Test-Path $bp) {
     $vi=(Get-Item $bp).VersionInfo

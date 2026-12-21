@@ -80,3 +80,25 @@ func TestWindowsAssessmentDeclaresKnownLimitationsAndPendingReboot(t *testing.T)
 		t.Fatalf("offline catalog absence not disclosed: %v", res.Limitations)
 	}
 }
+
+func TestBinaryChecksUnderstandWindowsEnablementBases(t *testing.T) {
+	build, _ := model.ParseWindowsBuild("10.0.22631.6199")
+	// Normal Windows 11 23H2 shares 22621 base binaries; matching revision is fine.
+	if mm := binaryVersionMismatches([]model.WindowsBinaryVersion{{
+		Name: "System32\\ntdll.dll", FileVersion: "10.0.22621.6199 (WinBuild.160101.0800)",
+	}}, build); len(mm) != 0 {
+		t.Fatalf("normal 23H2 enablement binary flagged: %v", mm)
+	}
+	// winver.exe is intentionally static on Windows and must never be flagged.
+	if mm := binaryVersionMismatches([]model.WindowsBinaryVersion{{
+		Name: "System32\\winver.exe", FileVersion: "10.0.22621.1",
+	}}, build); len(mm) != 0 {
+		t.Fatalf("static winver.exe flagged: %v", mm)
+	}
+	// A genuinely older revision is still detected.
+	if mm := binaryVersionMismatches([]model.WindowsBinaryVersion{{
+		Name: "System32\\kernel32.dll", FileVersion: "10.0.22621.5624",
+	}}, build); len(mm) != 1 {
+		t.Fatalf("old binary revision not flagged: %v", mm)
+	}
+}

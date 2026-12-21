@@ -1004,6 +1004,11 @@ func needsReboot(u model.WindowsUpdate) bool {
 func binaryVersionMismatches(binaries []model.WindowsBinaryVersion, build model.WindowsBuild) []string {
 	var out []string
 	for _, b := range binaries {
+		// winver.exe intentionally keeps a static 10.0.22621.1 file version
+		// (older agents 0.4.28 reported it); it is not a servicing artifact.
+		if strings.Contains(strings.ToLower(b.Name), "winver.exe") {
+			continue
+		}
 		raw := strings.TrimSpace(b.FileVersion)
 		if raw == "" {
 			continue
@@ -1015,7 +1020,7 @@ func binaryVersionMismatches(binaries []model.WindowsBinaryVersion, build model.
 		if err != nil {
 			continue
 		}
-		if bv.Major != build.Major || bv.Minor != build.Minor || bv.Build != build.Build {
+		if bv.Major != build.Major || bv.Minor != build.Minor || !binaryBuildBelongsToOS(build.Build, bv.Build) {
 			out = append(out, fmt.Sprintf("%s reports file version %s (build branch %s) while the OS reports build %s",
 				b.Name, strings.TrimSpace(b.FileVersion), bv.String(), build.String()))
 			continue
@@ -1027,6 +1032,26 @@ func binaryVersionMismatches(binaries []model.WindowsBinaryVersion, build model.
 	}
 	sort.Strings(out)
 	return out
+}
+
+// binaryBuildBelongsToOS accepts shared servicing bases used by Windows
+// enablement packages: Windows 10 20H2-22H2 (19042-19045) share 19041
+// binaries; Windows 11 23H2 (22631/22635) shares 22621 binaries; Windows 11
+// 25H2 (26200) shares 26100 binaries. Without this mapping a normal enablement
+// update would look like a branch mismatch.
+func binaryBuildBelongsToOS(osBuild, binaryBuild int) bool {
+	if binaryBuild == osBuild {
+		return true
+	}
+	switch {
+	case osBuild >= 19041 && osBuild <= 19045:
+		return binaryBuild >= 19041 && binaryBuild <= 19045
+	case osBuild >= 22621 && osBuild <= 22635:
+		return binaryBuild >= 22621 && binaryBuild <= 22635
+	case osBuild >= 26100 && osBuild <= 26200:
+		return binaryBuild >= 26100 && binaryBuild <= 26200
+	}
+	return false
 }
 
 func normalizeWindowsSeverity(s string) string {
