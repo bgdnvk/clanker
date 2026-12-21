@@ -13,6 +13,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/cpe"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/norm"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 )
 
@@ -881,4 +882,35 @@ func findingForCVE(findings []model.Finding, id string) *model.Finding {
 		}
 	}
 	return nil
+}
+
+func TestVendorOnlyMappingFallsBackToCPEDictionary(t *testing.T) {
+	db := openDB(t)
+	now := time.Now().UTC()
+	if _, err := db.Exec(`INSERT INTO nvd_cpes (cpe23, vendor, product, version, deprecated)
+		VALUES ('cpe:2.3:a:acme:widget:1.0:*:*:*:*:*:*:*','acme','widget','1.0',0)`); err != nil {
+		t.Fatal(err)
+	}
+	a := &Assessor{DB: db, Now: func() time.Time { return now }}
+	m := a.resolveMapping(context.Background(), nvd.NewStore(db), norm.App{Name: "widget", Vendor: "acme", Product: ""})
+	if m.vendor != "acme" || m.product != "widget" || m.method != "dictionary" {
+		t.Fatalf("vendor-only mapping = %+v, want dictionary acme:widget", m)
+	}
+}
+
+func TestDotNetFrameworkIsMappedAsItsOwnProduct(t *testing.T) {
+	pkgs := dotnetFrameworks(&model.WindowsState{DotNet: []string{
+		"NET Framework 4.x (533320)",
+		"Microsoft.NETCore.App 8.0.6",
+		"Microsoft.AspNetCore.App 8.0.6",
+	}})
+	if len(pkgs) != 3 {
+		t.Fatalf("dotnet packages = %+v", pkgs)
+	}
+	if pkgs[0].Name != "Microsoft .NET Framework 4.8.1" || pkgs[0].Version != "4.8.1" || pkgs[0].Manager != "dotnet-framework" {
+		t.Fatalf("framework mapping = %+v", pkgs[0])
+	}
+	if pkgs[1].Version != "8.0.6" || pkgs[2].Version != "8.0.6" {
+		t.Fatalf("runtime mappings = %+v", pkgs)
+	}
 }

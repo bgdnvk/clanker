@@ -245,20 +245,9 @@ func aggregateProjection(hv *hostView, findings []vulnRow) hostAggregate {
 	var a hostAggregate
 	appProducts := map[string]bool{}
 	for _, row := range findings {
+		effective := model.EffectiveApplicability(row.Affected, row.Effective)
 		a.findingCount++
-		switch row.Severity {
-		case "critical":
-			a.sevCritical++
-		case "high":
-			a.sevHigh++
-		case "medium":
-			a.sevMedium++
-		case "low":
-			a.sevLow++
-		case "unknown":
-			a.sevUnknown++
-		}
-		switch row.Affected {
+		switch effective {
 		case string(model.ApplicabilityConfirmed):
 			a.effConfirmed++
 		case string(model.ApplicabilityValidated):
@@ -281,19 +270,33 @@ func aggregateProjection(hv *hostView, findings []vulnRow) hostAggregate {
 		case "service":
 			a.catService++
 		}
+		if model.IsNotAffectedApplicability(effective) {
+			continue
+		}
+		switch row.Severity {
+		case "critical":
+			a.sevCritical++
+		case "high":
+			a.sevHigh++
+		case "medium":
+			a.sevMedium++
+		case "low":
+			a.sevLow++
+		case "unknown":
+			a.sevUnknown++
+		}
 		if row.KEV {
 			a.kevCount++
 		}
 		if row.FixedVersion != "" {
 			a.fixAvailable++
 		}
-		if row.Affected == string(model.ApplicabilityNotAffected) {
-			continue
-		}
-		// Asset-list effective rule: everything except needs_investigation counts
-		// as actionable.
+		// One shared actionable definition across assets and overview: only
+		// confirmed, validated or probable findings count; potential and
+		// needs_investigation remain visible but are not actionable.
+		actionable := model.IsActionableApplicability(effective)
 		a.assetFindings++
-		if row.Affected != string(model.ApplicabilityNeedsInvestigation) {
+		if actionable {
 			a.assetActionable++
 		}
 		switch row.Severity {
@@ -306,7 +309,6 @@ func aggregateProjection(hv *hostView, findings []vulnRow) hostAggregate {
 			a.assetKEV++
 		}
 
-		// Overview effective rule: confirmed/validated/probable are actionable.
 		a.ovTotal++
 		switch row.Severity {
 		case "critical":
@@ -320,10 +322,9 @@ func aggregateProjection(hv *hostView, findings []vulnRow) hostAggregate {
 		case "unknown":
 			a.ovUnknown++
 		}
-		switch row.Affected {
-		case string(model.ApplicabilityConfirmed), string(model.ApplicabilityValidated), string(model.ApplicabilityProbable):
+		if actionable {
 			a.ovActionable++
-		case string(model.ApplicabilityNeedsInvestigation):
+		} else if effective == string(model.ApplicabilityNeedsInvestigation) {
 			a.ovNeeds++
 		}
 		if row.KEV {
@@ -331,7 +332,7 @@ func aggregateProjection(hv *hostView, findings []vulnRow) hostAggregate {
 		}
 		if category == "application" {
 			a.ovAppFindings++
-			if row.Affected != string(model.ApplicabilityNeedsInvestigation) {
+			if actionable {
 				a.ovAppActionable++
 			}
 			if row.KEV {
@@ -340,7 +341,7 @@ func aggregateProjection(hv *hostView, findings []vulnRow) hostAggregate {
 			appProducts[row.Product] = true
 		} else {
 			a.ovOSFindings++
-			if row.Affected != string(model.ApplicabilityNeedsInvestigation) {
+			if actionable {
 				a.ovOSActionable++
 			}
 		}

@@ -1,16 +1,21 @@
+import { Suspense, lazy } from "react";
 import { AppShell } from "./components/AppShell";
 import { ToastProvider } from "./components/ui/Toast";
+import { LoadingBlock } from "./components/ui/Feedback";
 import { matchRoute, usePathname } from "./lib/router";
-import Login from "./pages/Login";
-import Overview from "./pages/Overview";
-import Assets from "./pages/Assets";
-import AssetDetail from "./pages/AssetDetail";
-import Vulnerabilities from "./pages/Vulnerabilities";
-import Scans from "./pages/Scans";
-import NewScan from "./pages/NewScan";
-import ReportView from "./pages/ReportView";
-import Settings from "./pages/Settings";
-import Remediation from "./pages/Remediation";
+
+// Route-level code splitting keeps the initial dashboard bundle small; each
+// screen (and its charts/settings panels) loads on first visit.
+const Login = lazy(() => import("./pages/Login"));
+const Overview = lazy(() => import("./pages/Overview"));
+const Assets = lazy(() => import("./pages/Assets"));
+const AssetDetail = lazy(() => import("./pages/AssetDetail"));
+const Vulnerabilities = lazy(() => import("./pages/Vulnerabilities"));
+const Scans = lazy(() => import("./pages/Scans"));
+const NewScan = lazy(() => import("./pages/NewScan"));
+const ReportView = lazy(() => import("./pages/ReportView"));
+const Settings = lazy(() => import("./pages/Settings"));
+const Remediation = lazy(() => import("./pages/Remediation"));
 
 function Routes() {
   const pathname = usePathname();
@@ -41,6 +46,14 @@ function Routes() {
   );
 }
 
+function RouteFallback() {
+  return (
+    <div className="mx-auto max-w-4xl">
+      <LoadingBlock label="Loading screen" />
+    </div>
+  );
+}
+
 export default function App() {
   const pathname = usePathname();
   // The sign-in screen renders outside the shell: it has no navigation, and it
@@ -48,14 +61,18 @@ export default function App() {
   if (pathname === "/login") {
     return (
       <ToastProvider>
-        <Login />
+        <Suspense fallback={<RouteFallback />}>
+          <Login />
+        </Suspense>
       </ToastProvider>
     );
   }
   return (
     <ToastProvider>
       <AppShell>
-        <Routes />
+        <Suspense fallback={<RouteFallback />}>
+          <Routes />
+        </Suspense>
       </AppShell>
     </ToastProvider>
   );

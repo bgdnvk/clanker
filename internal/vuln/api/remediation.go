@@ -439,7 +439,13 @@ func (s *Server) handleRemediationList(w http.ResponseWriter, r *http.Request) {
 
 // handleRemediationGroups folds findings into remediation units.
 func (s *Server) handleRemediationGroups(w http.ResponseWriter, r *http.Request) {
-	groups, err := s.remediate.Groups(r.Context(), s.currentPolicy(r))
+	q := r.URL.Query()
+	filter := remediate.Filter{
+		Team: strings.TrimSpace(q.Get("team")), State: strings.TrimSpace(q.Get("state")),
+		Owner: strings.TrimSpace(q.Get("owner")), Asset: strings.TrimSpace(q.Get("asset")),
+		Overdue: q.Get("overdue") == "true" || q.Get("overdue") == "1",
+	}
+	groups, err := s.remediate.GroupsFiltered(r.Context(), filter, s.currentPolicy(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "remediation_error", err.Error())
 		return
@@ -782,37 +788,79 @@ func validateAccess(o remediate.Ownership) error {
 // The queue is per finding, but the decision ("I am taking this", "we accept this risk") is almost
 // always per upgrade: 1,067 CVEs on one missing KB share one owner and one deadline. Doing it one
 // row at a time is the reason nobody does it at all.
+// remediationItemsForGroup selects the items a group action/ticket targets.
+// Explicit item_ids are preferred so a group that merged multiple fixed
+// versions (desktop applications) acts on exactly the rows the operator saw.
+func (s *Server) remediationItemsForGroup(ctx context.Context, asset, product, fixed string, itemIDs []string) ([]remediate.Item, error) {
+	if len(itemIDs) > 0 {
+		var out []remediate.Item
+		seen := map[string]bool{}
+		for _, id := range itemIDs {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			item, err := s.remediate.Get(id)
+			if err != nil {
+				if errors.Is(err, remediate.ErrNotFound) {
+					continue
+				}
+				return nil, err
+			}
+			if asset != "" && !strings.EqualFold(item.Asset, asset) {
+				continue
+			}
+			if terminalRemediationState(item.State) {
+				continue
+			}
+			out = append(out, *item)
+		}
+		return out, nil
+	}
+	items, err := s.remediate.List(ctx, remediate.Filter{Asset: asset}, s.currentPolicy(nil))
+	if err != nil {
+		return nil, err
+	}
+	var out []remediate.Item
+	for _, it := range items {
+		if it.FixedVersion != fixed || !strings.EqualFold(it.Product, product) {
+			continue
+		}
+		if terminalRemediationState(it.State) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+func terminalRemediationState(st remediate.State) bool {
+	return st == remediate.StateResolved || st == remediate.StateRiskAccepted || st == remediate.StateFalsePositive
+}
+
 func (s *Server) handleRemediationGroupAction(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Asset   string `json:"asset"`
-		Product string `json:"product"`
-		Fixed   string `json:"fixed_version"`
-		Action  string `json:"action"` // claim | accept
-		Reason  string `json:"reason"`
-		Days    int    `json:"days"`
+		Asset   string   `json:"asset"`
+		Product string   `json:"product"`
+		Fixed   string   `json:"fixed_version"`
+		ItemIDs []string `json:"item_ids"`
+		Action  string   `json:"action"` // claim | accept
+		Reason  string   `json:"reason"`
+		Days    int      `json:"days"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
 		return
 	}
-	if strings.TrimSpace(body.Asset) == "" || strings.TrimSpace(body.Fixed) == "" {
-		writeError(w, http.StatusBadRequest, "invalid_request", "asset and fixed_version are required")
+	if strings.TrimSpace(body.Asset) == "" || (strings.TrimSpace(body.Fixed) == "" && len(body.ItemIDs) == 0) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "asset and fixed_version or item_ids are required")
 		return
 	}
-	items, err := s.remediate.List(r.Context(), remediate.Filter{Asset: body.Asset}, s.currentPolicy(r))
+	targets, err := s.remediationItemsForGroup(r.Context(), body.Asset, body.Product, body.Fixed, body.ItemIDs)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "remediation_error", err.Error())
 		return
-	}
-	var targets []remediate.Item
-	for _, it := range items {
-		if it.FixedVersion != body.Fixed || !strings.EqualFold(it.Product, body.Product) {
-			continue
-		}
-		if it.State == remediate.StateResolved || it.State == remediate.StateRiskAccepted || it.State == remediate.StateFalsePositive {
-			continue
-		}
-		targets = append(targets, it)
 	}
 	if len(targets) == 0 {
 		writeError(w, http.StatusConflict, "nothing_to_change", "no open findings match that upgrade on this asset")

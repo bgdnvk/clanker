@@ -53,7 +53,7 @@ test.describe("endpoint scan workflow", () => {
     await expect(page.getByRole("button", { name: "Report", exact: true })).toBeVisible();
 
     await findingsButton.click();
-    await expect(page).toHaveURL(new RegExp(`/vulnerabilities\\?q=${encodeURIComponent(endpoint.host)}`));
+    await expect(page).toHaveURL(new RegExp(`/vulnerabilities\\?asset=${encodeURIComponent(endpoint.host)}`));
     await expect(page.getByText("CVE-2026-8888").first()).toBeVisible();
 
     // Report readback: the stored report is the one the endpoint uploaded.
@@ -123,7 +123,7 @@ test.describe("endpoint scan workflow", () => {
 
     await expect(page.getByText(`report ${reportId}`)).toBeVisible({ timeout: 15_000 });
     await page.getByRole("button", { name: "Findings", exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/vulnerabilities\\?q=${encodeURIComponent(endpoint.host)}`));
+    await expect(page).toHaveURL(new RegExp(`/vulnerabilities\\?asset=${encodeURIComponent(endpoint.host)}`));
     await expect(page.getByText(/No findings match these filters/i)).toBeVisible();
 
     await page.goto(`/reports/${reportId}`);

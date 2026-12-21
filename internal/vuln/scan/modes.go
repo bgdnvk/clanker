@@ -236,8 +236,9 @@ func runSBOM(ctx context.Context, opts Options) (Result, error) {
 			Arch:      "container",
 			DistroID:  distroID(res.OS),
 		}
+		limitations = append(limitations, res.Limitations...)
 		limitations = append(limitations,
-			"container inventory comes from distribution package databases inside the image layers; RPM-based images are not supported yet")
+			"container inventory comes from distribution package databases in the merged final image filesystem; layers are not executed and remote registry/containerd pulls are not performed")
 	} else {
 		opts.report(Stage{Name: "inventory", Percent: 10, Detail: "parsing bill of materials"})
 		doc, err := sbom.ParseFile(opts.SBOMPath)
@@ -278,6 +279,18 @@ func distroID(ecosystem string) string {
 		return "debian"
 	case strings.HasPrefix(ecosystem, "Alpine"):
 		return "alpine"
+	case strings.HasPrefix(ecosystem, "Rocky"):
+		return "rocky"
+	case strings.HasPrefix(ecosystem, "AlmaLinux"):
+		return "almalinux"
+	case strings.HasPrefix(ecosystem, "Red Hat"):
+		return "rhel"
+	case strings.HasPrefix(ecosystem, "CentOS"):
+		return "centos"
+	case strings.HasPrefix(ecosystem, "Fedora"):
+		return "fedora"
+	case strings.HasPrefix(ecosystem, "openSUSE"), strings.HasPrefix(ecosystem, "SUSE"):
+		return "suse"
 	}
 	return ""
 }

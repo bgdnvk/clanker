@@ -266,11 +266,17 @@ func (s *Server) handleScans(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "jobs_error", err.Error())
 		return
 	}
-	runs, _ := s.store.ListRuns(ctx, 50)
+	runs, _ := s.store.ListRuns(ctx, 51)
+	runsTruncated := len(runs) > 50
+	if runsTruncated {
+		runs = runs[:50]
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"jobs":   jobs,
-		"runs":   runs,
-		"active": s.jobs.active(),
+		"jobs":           jobs,
+		"runs":           runs,
+		"runs_truncated": runsTruncated,
+		"runs_limit":     50,
+		"active":         s.jobs.active(),
 	})
 }
 
@@ -564,7 +570,8 @@ func (s *Server) handleCancelScan(w http.ResponseWriter, r *http.Request) {
 // ------------------------------------------------------------------- reports ---
 
 func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
-	runs, err := s.store.ListRuns(r.Context(), 100)
+	const limit = 100
+	runs, err := s.store.ListRuns(r.Context(), limit+1)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "reports_error", err.Error())
 		return
@@ -572,7 +579,13 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 	if runs == nil {
 		runs = []intel.RunSummary{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": runs, "total": len(runs)})
+	truncated := len(runs) > limit
+	if truncated {
+		runs = runs[:limit]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": runs, "total": len(runs), "limit": limit, "truncated": truncated,
+	})
 }
 
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
@@ -870,12 +883,23 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		s.writeDatasetError(w, err)
 		return
 	}
+	// Map enrolled agent versions so the endpoints table can show the agent
+	// version alongside the scanner build that produced the latest report.
+	agentVersions := map[string]string{}
+	if list, err := s.fleet.List(r.Context()); err == nil {
+		for _, a := range list {
+			if !a.Revoked {
+				agentVersions[strings.ToLower(a.Host)] = a.Version
+			}
+		}
+	}
 	endpoints := []map[string]any{}
 	for _, hv := range ds.Hosts {
 		endpoints = append(endpoints, map[string]any{
 			"host": hv.Host, "scan_tool": hv.ToolVersion,
-			"last_scan": hv.FinishedAt.UTC().Format(time.RFC3339),
-			"os":        hv.Asset.OS, "os_version": hv.Asset.OSVersion,
+			"agent_version": agentVersions[strings.ToLower(hv.Host)],
+			"last_scan":     hv.FinishedAt.UTC().Format(time.RFC3339),
+			"os":            hv.Asset.OS, "os_version": hv.Asset.OSVersion,
 			"findings": len(hv.Findings), "mode": hv.Mode,
 		})
 	}
@@ -955,8 +979,8 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 		"local": local, "endpoints": endpoints, "install": install,
 		"fleet":        fleetView,
 		"managed_mode": true,
-		"managed_note": "Endpoints enroll with a per-agent token and report findings and status to this server only. " +
-			"There is no remote command channel: the server cannot ask an agent to run anything, and nothing is sent to a third party.",
+		"managed_note": "Endpoints enroll with a per-agent token, poll this server for queued assessment tasks and report findings and status back to it only. " +
+			"The server cannot execute arbitrary commands on an endpoint: the only remote action is queueing the same read-only assessment the endpoint already runs. Nothing is sent to a third party.",
 	})
 }
 

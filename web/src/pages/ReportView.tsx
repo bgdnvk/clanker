@@ -11,6 +11,7 @@ import { useToast } from "../components/ui/Toast";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { ApplicabilityBadge, ConfidenceBadge, FixBadge, KevBadge, SeverityBadge } from "../components/badges";
 import type { Applicability, Severity } from "../lib/api";
+import { effectiveApplicability, isNotAffectedFinding, summarizeFindings } from "../lib/applicability";
 
 interface ReportFinding {
   finding_id: string;
@@ -20,6 +21,7 @@ interface ReportFinding {
   vulnerability_id: string;
   severity: Severity;
   affected: Applicability;
+  effective_affected?: Applicability;
   confidence: "high" | "medium" | "low";
   cisa_kev: boolean;
   epss?: { score: number } | null;
@@ -56,8 +58,17 @@ export default function ReportView({ id }: { id: string }) {
   if (error) return <ErrorState message={error.message} onRetry={reload} />;
   if (!data) return null;
 
-  const findings = ((data.findings ?? []) as unknown as ReportFinding[]).filter((f) => f.affected !== "not_affected");
-  const summary = data.summary;
+  const allFindings = (data.findings ?? []) as unknown as ReportFinding[];
+  const findings = allFindings.filter((f) => !isNotAffectedFinding(f));
+  // Compute the visible summary from the same findings the table shows, so a
+  // historical report whose stored summary included not_affected rows still
+  // matches the canonical definition and the other screens.
+  const computed = summarizeFindings(allFindings);
+  const summary = {
+    by_severity: computed.by_severity,
+    kev_count: computed.kev,
+    actionable: computed.actionable,
+  };
   const windows = data.windows_diagnostics;
   const excludedWindows = windows?.excluded ?? [];
 
@@ -174,6 +185,10 @@ export default function ReportView({ id }: { id: string }) {
                 <Row label="Installed updates" value={String(windows.installed_update_count)} />
                 <Row label="Missing updates" value={String(windows.missing_update_count)} />
                 <Row label="WUA query status" value={windows.wua_status || "not reported"} />
+                {windows.hidden_update_count ? <Row label="Hidden updates excluded" value={String(windows.hidden_update_count)} /> : null}
+                {windows.pending_reboot ? <Row label="Pending reboot" value={(windows.pending_reboot_reasons ?? []).join(", ") || "yes"} /> : null}
+                {windows.partial_install_detected ? <Row label="Partial-install check" value="mismatched core binaries" /> : null}
+                {windows.offline_catalog_used ? <Row label="Offline catalog" value="used for applicability" /> : null}
                 <Row label="Advisory freshness" value={windows.advisory_freshness || "unknown"} />
                 <Row label="Advisory window" value={windows.advisory_oldest && windows.advisory_newest ? `${windows.advisory_oldest} → ${windows.advisory_newest} (${windows.advisory_documents})` : `${windows.advisory_documents} documents`} />
                 <Row label="Fixed-build fixes" value={String(windows.fixed_build_fixes)} />
@@ -301,7 +316,7 @@ export default function ReportView({ id }: { id: string }) {
                   <Tr key={f.finding_id + f.vulnerability_id}>
                     <Td>
                       <Link
-                        to={`/vulnerabilities?q=${encodeURIComponent(f.vulnerability_id)}`}
+                        to={`/vulnerabilities?q=${encodeURIComponent(f.vulnerability_id)}&asset=${encodeURIComponent(data.metadata.host)}`}
                         className="mono text-xs text-accent underline underline-offset-2"
                       >
                         {f.vulnerability_id}
@@ -323,7 +338,7 @@ export default function ReportView({ id }: { id: string }) {
                       {f.cisa_kev ? <div className="mt-1"><KevBadge /></div> : null}
                     </Td>
                     <Td>
-                      <ApplicabilityBadge value={f.affected} />
+                      <ApplicabilityBadge value={effectiveApplicability(f) as Applicability} />
                     </Td>
                     <Td>
                       <ConfidenceBadge value={f.confidence} />

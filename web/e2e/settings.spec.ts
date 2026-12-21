@@ -92,7 +92,7 @@ test.describe("settings", () => {
       await expect(page.getByText(/build-agent-release\.sh/).first()).toBeVisible();
     }
     // What is claimed about data flow must match what the agent actually does.
-    await expect(page.getByText(/no remote command channel/i)).toBeVisible();
+    await expect(page.getByText(/cannot execute arbitrary commands/i)).toBeVisible();
     await expect(page.getByText(/nothing is sent to a third party/i).first()).toBeVisible();
     await expect(page.getByText(/no agent-to-server channel/i)).toHaveCount(0);
   });

@@ -224,6 +224,16 @@ type WindowsState struct {
 	MissingUpdates []WindowsUpdate `json:"missing_updates,omitempty"`
 	// DotNet lists installed .NET Framework / runtime versions.
 	DotNet []string `json:"dotnet,omitempty"`
+	// HiddenUpdates lists updates hidden from Windows Update results. They are
+	// excluded from WUA applicability by design and disclosed as a limitation.
+	HiddenUpdates []string `json:"hidden_updates,omitempty"`
+	// BinaryVersions records file versions of core OS binaries when the agent
+	// could read them, so a partially applied update with stale DLLs is visible.
+	BinaryVersions []WindowsBinaryVersion `json:"binary_versions,omitempty"`
+	// OfflineCatalogUsed marks applicability evidence sourced from a configured
+	// wsusscn2.cab offline catalog instead of the live Windows Update Agent.
+	OfflineCatalogUsed bool   `json:"offline_catalog_used,omitempty"`
+	OfflineCatalogPath string `json:"offline_catalog_path,omitempty"`
 	// PendingReboot marks a host whose servicing state is not final until it reboots.
 	PendingReboot  bool     `json:"pending_reboot,omitempty"`
 	PendingReasons []string `json:"pending_reboot_reasons,omitempty"`
@@ -232,6 +242,13 @@ type WindowsState struct {
 	WUAStatus string `json:"wua_status,omitempty"`
 	// CollectorStatus records per-source outcomes so partial coverage is visible.
 	CollectorStatus map[string]string `json:"collector_status,omitempty"`
+}
+
+// WindowsBinaryVersion is one core OS binary file version observation.
+type WindowsBinaryVersion struct {
+	Name           string `json:"name"`
+	FileVersion    string `json:"file_version,omitempty"`
+	ProductVersion string `json:"product_version,omitempty"`
 }
 
 // InstalledUpdate is one normalized installed-update record. Sources include
@@ -267,44 +284,50 @@ type WindowsUpdateHistory struct {
 // seen, which advisory window was used, how many CVEs were confirmed or excluded,
 // and why individual CVEs were excluded.
 type WindowsDiagnostics struct {
-	AssessedAt             time.Time             `json:"assessed_at"`
-	Product                string                `json:"product,omitempty"`
-	Edition                string                `json:"edition,omitempty"`
-	DisplayVersion         string                `json:"display_version,omitempty"`
-	Architecture           string                `json:"architecture,omitempty"`
-	InstallationType       string                `json:"installation_type,omitempty"`
-	ServicingChannel       string                `json:"servicing_channel,omitempty"`
-	SupportStatus          string                `json:"support_status,omitempty"`
-	SupportNotes           []string              `json:"support_notes,omitempty"`
-	Major                  int                   `json:"major,omitempty"`
-	Minor                  int                   `json:"minor,omitempty"`
-	BuildNumber            string                `json:"build_number,omitempty"`
-	UBR                    int                   `json:"ubr,omitempty"`
-	FullBuild              string                `json:"full_build,omitempty"`
-	BuildValid             bool                  `json:"build_valid"`
-	InstalledUpdateCount   int                   `json:"installed_update_count"`
-	InstalledUpdateSources map[string]int        `json:"installed_update_sources,omitempty"`
-	MissingUpdateCount     int                   `json:"missing_update_count"`
-	WUAStatus              string                `json:"wua_status,omitempty"`
-	CollectorStatus        map[string]string     `json:"collector_status,omitempty"`
-	AdvisorySyncedAt       *time.Time            `json:"advisory_synced_at,omitempty"`
-	AdvisoryFreshness      string                `json:"advisory_freshness,omitempty"`
-	AdvisoryDocuments      int                   `json:"advisory_documents"`
-	AdvisoryOldest         string                `json:"advisory_oldest,omitempty"`
-	AdvisoryNewest         string                `json:"advisory_newest,omitempty"`
-	FixedBuildFixes        int                   `json:"fixed_build_fixes"`
-	CVEsEvaluated          int                   `json:"cves_evaluated"`
-	CVEsExcluded           int                   `json:"cves_excluded"`
-	ConfirmedVulnerable    int                   `json:"confirmed_vulnerable"`
-	WUAFindings            int                   `json:"wua_findings"`
-	BuildFindings          int                   `json:"build_findings"`
-	DuplicateEvidence      int                   `json:"duplicate_evidence"`
-	UncertainAssessments   int                   `json:"uncertain_assessments"`
-	Excluded               []WindowsCVEExclusion `json:"excluded,omitempty"`
-	Reopened               int                   `json:"reopened"`
-	Remediated             int                   `json:"remediated"`
-	Warnings               []string              `json:"warnings,omitempty"`
-	BuildConfidence        string                `json:"build_confidence,omitempty"`
+	AssessedAt              time.Time             `json:"assessed_at"`
+	Product                 string                `json:"product,omitempty"`
+	Edition                 string                `json:"edition,omitempty"`
+	DisplayVersion          string                `json:"display_version,omitempty"`
+	Architecture            string                `json:"architecture,omitempty"`
+	InstallationType        string                `json:"installation_type,omitempty"`
+	ServicingChannel        string                `json:"servicing_channel,omitempty"`
+	SupportStatus           string                `json:"support_status,omitempty"`
+	SupportNotes            []string              `json:"support_notes,omitempty"`
+	Major                   int                   `json:"major,omitempty"`
+	Minor                   int                   `json:"minor,omitempty"`
+	BuildNumber             string                `json:"build_number,omitempty"`
+	UBR                     int                   `json:"ubr,omitempty"`
+	FullBuild               string                `json:"full_build,omitempty"`
+	BuildValid              bool                  `json:"build_valid"`
+	InstalledUpdateCount    int                   `json:"installed_update_count"`
+	InstalledUpdateSources  map[string]int        `json:"installed_update_sources,omitempty"`
+	MissingUpdateCount      int                   `json:"missing_update_count"`
+	HiddenUpdateCount       int                   `json:"hidden_update_count"`
+	PendingReboot           bool                  `json:"pending_reboot"`
+	PendingReasons          []string              `json:"pending_reboot_reasons,omitempty"`
+	PartialInstallDetected  bool                  `json:"partial_install_detected"`
+	BinaryVersionMismatches []string              `json:"binary_version_mismatches,omitempty"`
+	OfflineCatalogUsed      bool                  `json:"offline_catalog_used,omitempty"`
+	WUAStatus               string                `json:"wua_status,omitempty"`
+	CollectorStatus         map[string]string     `json:"collector_status,omitempty"`
+	AdvisorySyncedAt        *time.Time            `json:"advisory_synced_at,omitempty"`
+	AdvisoryFreshness       string                `json:"advisory_freshness,omitempty"`
+	AdvisoryDocuments       int                   `json:"advisory_documents"`
+	AdvisoryOldest          string                `json:"advisory_oldest,omitempty"`
+	AdvisoryNewest          string                `json:"advisory_newest,omitempty"`
+	FixedBuildFixes         int                   `json:"fixed_build_fixes"`
+	CVEsEvaluated           int                   `json:"cves_evaluated"`
+	CVEsExcluded            int                   `json:"cves_excluded"`
+	ConfirmedVulnerable     int                   `json:"confirmed_vulnerable"`
+	WUAFindings             int                   `json:"wua_findings"`
+	BuildFindings           int                   `json:"build_findings"`
+	DuplicateEvidence       int                   `json:"duplicate_evidence"`
+	UncertainAssessments    int                   `json:"uncertain_assessments"`
+	Excluded                []WindowsCVEExclusion `json:"excluded,omitempty"`
+	Reopened                int                   `json:"reopened"`
+	Remediated              int                   `json:"remediated"`
+	Warnings                []string              `json:"warnings,omitempty"`
+	BuildConfidence         string                `json:"build_confidence,omitempty"`
 }
 
 // WindowsCVEExclusion records why one CVE was not reported as vulnerable.

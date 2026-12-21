@@ -15,6 +15,7 @@ import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { ApplicabilityBadge, FixBadge, KevBadge, SeverityBadge } from "../components/badges";
 import { cn } from "../lib/cn";
 import { AssetVulnerabilityTrends } from "../components/AssetVulnerabilityTrends";
+import { effectiveApplicability, isActionableFinding, isNotAffectedFinding } from "../lib/applicability";
 
 export default function AssetDetail({ host }: { host: string }) {
   const { push } = useToast();
@@ -42,14 +43,14 @@ export default function AssetDetail({ host }: { host: string }) {
   const findingsByPackage = useMemo(() => {
     const m = new Map<string, { count: number; actionable: number; q: string }>();
     for (const f of findings) {
-      if (f.affected === "not_affected") continue;
+      if (isNotAffectedFinding(f)) continue;
       const keys = new Set<string>();
       if (f.package_ref) keys.add(f.package_ref.toLowerCase());
       keys.add(`${f.product.toLowerCase()}\u0000${f.installed_version}`);
       for (const key of keys) {
         const cur = m.get(key) ?? { count: 0, actionable: 0, q: f.product };
         cur.count++;
-        if (f.affected !== "needs_investigation") cur.actionable++;
+        if (isActionableFinding(f)) cur.actionable++;
         m.set(key, cur);
       }
     }
@@ -81,9 +82,7 @@ export default function AssetDetail({ host }: { host: string }) {
     }
   }
 
-  const actionable = findings.filter(
-    (f) => f.affected !== "needs_investigation" && f.affected !== "not_affected",
-  ).length;
+  const actionable = findings.filter((f) => isActionableFinding(f)).length;
 
   return (
     <div className="space-y-4">
@@ -178,7 +177,7 @@ export default function AssetDetail({ host }: { host: string }) {
                 {findings.slice(0, 200).map((f) => (
                   <Tr key={f.id}>
                     <Td>
-                      <Link to={`/vulnerabilities?q=${encodeURIComponent(f.cve)}`} className="mono text-accent underline underline-offset-2">
+                      <Link to={`/vulnerabilities?q=${encodeURIComponent(f.cve)}&asset=${encodeURIComponent(data.host)}`} className="mono text-accent underline underline-offset-2">
                         {f.cve}
                       </Link>
                       <div className="text-xs text-muted">{f.source}</div>
@@ -191,7 +190,7 @@ export default function AssetDetail({ host }: { host: string }) {
                       <SeverityBadge severity={f.severity} />
                     </Td>
                     <Td>
-                      <ApplicabilityBadge value={f.affected} />
+                      <ApplicabilityBadge value={effectiveApplicability(f) as typeof f.affected} />
                       {f.kev ? <div className="mt-1"><KevBadge ransomware={f.kev_ransomware} /></div> : null}
                     </Td>
                     <Td>
@@ -282,7 +281,7 @@ export default function AssetDetail({ host }: { host: string }) {
                         <Td>
                           {fk && fk.count > 0 ? (
                             <Link
-                              to={`/vulnerabilities?q=${encodeURIComponent(fk.q)}`}
+                              to={`/vulnerabilities?q=${encodeURIComponent(fk.q)}&asset=${encodeURIComponent(data.host)}`}
                               className={`num text-xs font-semibold underline underline-offset-2 ${fk.actionable > 0 ? "text-high" : "text-muted"}`}
                             >
                               {fk.actionable > 0 ? `${fk.actionable} finding${fk.actionable === 1 ? "" : "s"}` : `${fk.count} record${fk.count === 1 ? "" : "s"}`}

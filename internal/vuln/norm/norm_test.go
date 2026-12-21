@@ -209,3 +209,18 @@ func TestEdgeWebView2AndSystemComponentsAreNotEdge(t *testing.T) {
 		}
 	}
 }
+
+func TestEdgeUpdateIsNotMappedToLegacyEdge(t *testing.T) {
+	app := Default.Normalize("Microsoft Edge Update", "Microsoft Corporation", "1.3.195.39", "x64")
+	if app.Vendor != "microsoft" || app.Product != "edge_update" {
+		t.Fatalf("Microsoft Edge Update mapped to %+v", app)
+	}
+	if app.Product == "edge" || app.Product == "edge_chromium" {
+		t.Fatalf("Edge Update must not become a browser lineage finding: %+v", app)
+	}
+	// The actual browser still maps to the Edge lineage.
+	browser := Default.Normalize("Microsoft Edge", "Microsoft Corporation", "131.0.2903.112", "x64")
+	if browser.Product != "edge_chromium" {
+		t.Fatalf("modern Edge browser mapped to %+v", browser)
+	}
+}

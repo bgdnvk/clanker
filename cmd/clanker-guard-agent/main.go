@@ -165,21 +165,22 @@ func foregroundScan(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	var (
-		local       = fs.Bool("local", true, "assess this endpoint")
-		offline     = fs.Bool("offline", false, "use only cached intelligence")
-		format      = fs.String("format", "json", "json, markdown, sarif or html")
-		output      = fs.String("output", "", "report path ('-' for stdout)")
-		cachePath   = fs.String("cache", "", "intelligence cache path")
-		failOn      = fs.String("fail-on", "", "exit 2 at or above this severity")
-		failOnKEV   = fs.Bool("fail-on-kev", false, "exit 2 for KEV findings")
-		noPython    = fs.Bool("no-python", false, "skip Python inventory")
-		noNPM       = fs.Bool("no-npm", false, "skip npm inventory")
-		noRuby      = fs.Bool("no-ruby", false, "skip Ruby inventory")
-		quiet       = fs.Bool("quiet", false, "suppress the human summary")
-		notAffected = fs.Bool("include-not-affected", false, "include not-affected records")
-		criticality = fs.Float64("asset-criticality", 0, "asset criticality 0..1")
-		noReport    = fs.Bool("no-report", false, "do not upload the report even if enrolled")
-		configPath  = fs.String("config", "", "agent enrollment config path")
+		local          = fs.Bool("local", true, "assess this endpoint")
+		offline        = fs.Bool("offline", false, "use only cached intelligence")
+		format         = fs.String("format", "json", "json, markdown, sarif or html")
+		output         = fs.String("output", "", "report path ('-' for stdout)")
+		cachePath      = fs.String("cache", "", "intelligence cache path")
+		failOn         = fs.String("fail-on", "", "exit 2 at or above this severity")
+		failOnKEV      = fs.Bool("fail-on-kev", false, "exit 2 for KEV findings")
+		noPython       = fs.Bool("no-python", false, "skip Python inventory")
+		noNPM          = fs.Bool("no-npm", false, "skip npm inventory")
+		noRuby         = fs.Bool("no-ruby", false, "skip Ruby inventory")
+		quiet          = fs.Bool("quiet", false, "suppress the human summary")
+		notAffected    = fs.Bool("include-not-affected", false, "include not-affected records")
+		criticality    = fs.Float64("asset-criticality", 0, "asset criticality 0..1")
+		noReport       = fs.Bool("no-report", false, "do not upload the report even if enrolled")
+		configPath     = fs.String("config", "", "agent enrollment config path")
+		windowsCatalog = fs.String("windows-catalog", "", "offline WSUSSCN2 catalog (.cab or extracted XML) for Windows applicability")
 	)
 	if err := fs.Parse(args); err != nil {
 		return 3
@@ -217,6 +218,7 @@ func foregroundScan(ctx context.Context, args []string) int {
 		ToolVersion:        version,
 		AssetCriticality:   *criticality,
 		Progress:           progress,
+		WindowsCatalogPath: *windowsCatalog,
 		Stdout:             os.Stdout,
 		Stderr:             os.Stderr,
 	})

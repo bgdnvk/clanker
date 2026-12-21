@@ -13,6 +13,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/improve"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 )
 
@@ -140,9 +141,9 @@ func (s *Server) handleAssetsFast(w http.ResponseWriter, r *http.Request) {
 		WHERE a.applicability <> '' AND a.applicability <> f.effective`)
 	adjust := func(host, affected, severity string, kev int, sign int) {
 		a := aggs[host]
-		if affected != "not_affected" {
+		if !model.IsNotAffectedApplicability(affected) {
 			a.findings += sign
-			if affected != "needs_investigation" {
+			if model.IsActionableApplicability(affected) {
 				a.actionable += sign
 			}
 			switch severity {
@@ -327,14 +328,19 @@ func (s *Server) handleAssetDetailFast(w http.ResponseWriter, r *http.Request) {
 	if agentVersion == "" {
 		agentVersion = s.enrolledAgentVersion(r, hv.Host)
 	}
+	coverageNotices := append([]string{}, hv.Coverage.NotCovered...)
+	if coverageNotices == nil {
+		coverageNotices = []string{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"host":      hv.Host,
-		"asset":     hv.Asset,
-		"report_id": hv.ReportID,
-		"last_scan": hv.FinishedAt.UTC().Format(time.RFC3339),
-		"mode":      hv.Mode,
-		"offline":   hv.Offline,
-		"agent_id":  agentID,
+		"coverage_notices": coverageNotices,
+		"host":             hv.Host,
+		"asset":            hv.Asset,
+		"report_id":        hv.ReportID,
+		"last_scan":        hv.FinishedAt.UTC().Format(time.RFC3339),
+		"mode":             hv.Mode,
+		"offline":          hv.Offline,
+		"agent_id":         agentID,
 		"agent": map[string]any{
 			"scan_tool": hv.ToolVersion,
 			"last_scan": hv.FinishedAt.UTC().Format(time.RFC3339),
@@ -459,7 +465,7 @@ func (s *Server) handleVulnerabilitiesFast(w http.ResponseWriter, r *http.Reques
 	catCounts := map[string]int{"os": catOS, "application": catApplication, "service": catService}
 	// Adjust applicability facets for analyst corrections (rare). Effective
 	// changes do not alter severity/category/KEV/fix-available totals.
-	overlayRows, err := db.QueryContext(ctx, `SELECT f.effective, a.applicability
+	overlayRows, err := db.QueryContext(ctx, `SELECT f.effective, a.applicability, f.kev, f.fixed_version <> ''
 		FROM read_model_findings f JOIN read_model_analyst a ON a.finding_id = f.id
 		WHERE a.applicability <> '' AND a.applicability <> f.effective`)
 	if err != nil {
@@ -468,13 +474,27 @@ func (s *Server) handleVulnerabilitiesFast(w http.ResponseWriter, r *http.Reques
 	}
 	for overlayRows.Next() {
 		var baseAffected, newAffected string
-		if err := overlayRows.Scan(&baseAffected, &newAffected); err != nil {
+		var kev, fix int
+		if err := overlayRows.Scan(&baseAffected, &newAffected, &kev, &fix); err != nil {
 			overlayRows.Close()
 			s.writeDatasetError(w, err)
 			return
 		}
 		appCounts[baseAffected]--
 		appCounts[newAffected]++
+		baseActive, newActive := 0, 0
+		if !model.IsNotAffectedApplicability(baseAffected) {
+			baseActive = 1
+		}
+		if !model.IsNotAffectedApplicability(newAffected) {
+			newActive = 1
+		}
+		if kev != 0 {
+			kevTotal += newActive - baseActive
+		}
+		if fix != 0 {
+			fixTotal += newActive - baseActive
+		}
 	}
 	overlayRows.Close()
 	for _, sev := range []string{"critical", "high", "medium", "low", "unknown"} {
@@ -658,7 +678,7 @@ type overviewContrib struct {
 
 func overviewContribution(affected, severity string, kev bool, category string) overviewContrib {
 	var c overviewContrib
-	if affected == "not_affected" {
+	if model.IsNotAffectedApplicability(affected) {
 		return c
 	}
 	c.total = 1
@@ -674,10 +694,10 @@ func overviewContribution(affected, severity string, kev bool, category string) 
 	case "unknown":
 		c.unknown = 1
 	}
-	switch affected {
-	case "confirmed_applicability", "validated_behavior", "probable":
+	actionable := model.IsActionableApplicability(affected)
+	if actionable {
 		c.actionable = 1
-	case "needs_investigation":
+	} else if affected == "needs_investigation" {
 		c.needs = 1
 	}
 	if kev {
@@ -685,7 +705,7 @@ func overviewContribution(affected, severity string, kev bool, category string) 
 	}
 	if category == "application" {
 		c.appFindings = 1
-		if affected != "needs_investigation" {
+		if actionable {
 			c.appActionable = 1
 		}
 		if kev {
@@ -693,7 +713,7 @@ func overviewContribution(affected, severity string, kev bool, category string) 
 		}
 	} else {
 		c.osFindings = 1
-		if affected != "needs_investigation" {
+		if actionable {
 			c.osActionable = 1
 		}
 	}
@@ -938,6 +958,12 @@ func (s *Server) handleOverviewFast(w http.ResponseWriter, r *http.Request) {
 	for _, id := range prioIDs {
 		var raw string
 		err := db.QueryRowContext(ctx, `SELECT row_json FROM read_model_finding_rows WHERE finding_id = ?`, id).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			// A concurrent ingest projected/replaced this host between the id
+			// query and the row read. Skip this page's stale id; the next read
+			// sees the new generation instead of returning a 500.
+			continue
+		}
 		if err != nil {
 			s.writeDatasetError(w, err)
 			return

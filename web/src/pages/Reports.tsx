@@ -52,6 +52,12 @@ export default function Reports({ embedded = false }: { embedded?: boolean }) {
       {loading && !data ? <LoadingBlock label="Loading reports" /> : null}
       {error ? <ErrorState message={error.message} onRetry={reload} /> : null}
 
+      {data?.truncated ? (
+        <p className="text-xs text-muted">
+          Showing the newest {data.limit ?? 100} reports. Older assessments remain stored and are reachable from scan history or the API.
+        </p>
+      ) : null}
+
       {data ? (
         <Card>
           {(data.items ?? []).length === 0 ? (

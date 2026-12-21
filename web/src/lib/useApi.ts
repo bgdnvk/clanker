@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError } from "./api";
+import { ApiError, withAbortSignal } from "./api";
 
 export interface AsyncState<T> {
   data: T | null;
@@ -12,7 +12,7 @@ export interface AsyncState<T> {
  * Tiny data-fetch hook: no cache layer, no global store. Pages own their data,
  * which keeps the surface small and the behaviour predictable.
  */
-export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []): AsyncState<T> {
+export function useAsync<T>(fn: (signal?: AbortSignal) => Promise<T>, deps: unknown[] = []): AsyncState<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
@@ -22,10 +22,10 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []): AsyncSt
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError(null);
-    fnRef
-      .current()
+    withAbortSignal(controller.signal, () => fnRef.current(controller.signal))
       .then((result) => {
         if (!cancelled) {
           setData(result);
@@ -43,6 +43,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []): AsyncSt
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce]);

@@ -70,11 +70,19 @@ if ((Get-ItemProperty $au -ErrorAction SilentlyContinue).UseWUServer -eq 1) { $c
 elseif ($k.ServicingBranch) { $channel=[string]$k.ServicingBranch }
 $arch=[string]$env:PROCESSOR_ARCHITECTURE
 $installType=[string]$k.InstallationType
+$binaries=@()
+foreach ($rel in @('System32\ntdll.dll','System32\kernel32.dll','System32\kernelbase.dll','System32\winver.exe')) {
+  $bp=Join-Path $env:SystemRoot $rel
+  if (Test-Path $bp) {
+    $vi=(Get-Item $bp).VersionInfo
+    $binaries += [pscustomobject]@{name=$rel; file_version=[string]$vi.FileVersion; product_version=[string]$vi.ProductVersion}
+  }
+}
 [pscustomobject]@{
   product=$k.ProductName; display=$k.DisplayVersion; build=$k.CurrentBuild; build_number=$k.CurrentBuildNumber;
   major=$k.CurrentMajorVersionNumber; minor=$k.CurrentMinorVersionNumber; ubr=$k.UBR;
   edition=$k.EditionID; installation_type=$installType; servicing_channel=$channel; architecture=$arch;
-  installed_kbs=$kbs; dotnet=$dotnet; pending_reboot=$pending; cbs_packages=$cbs
+  installed_kbs=$kbs; dotnet=$dotnet; pending_reboot=$pending; cbs_packages=$cbs; binary_versions=$binaries
 } | ConvertTo-Json -Compress -Depth 5`
 
 // windowsUpdateScript asks the Windows Update Agent what is applicable and missing.
@@ -97,7 +105,12 @@ try {
       downloaded=$u.IsDownloaded; support_url=$u.SupportURL
     }
   }
-  [pscustomobject]@{ status='ok'; updates=$out } | ConvertTo-Json -Compress -Depth 5
+  $hidden = @()
+  try {
+    $hiddenResult = $searcher.Search("IsInstalled=0 and IsHidden=1 and Type='Software'")
+    foreach ($hu in $hiddenResult.Updates) { $hidden += [string]$hu.Title }
+  } catch { }
+  [pscustomobject]@{ status='ok'; updates=$out; hidden_updates=$hidden } | ConvertTo-Json -Compress -Depth 5
 } catch {
   [pscustomobject]@{ status='unavailable'; error=$_.Exception.Message } | ConvertTo-Json -Compress
 }`
@@ -196,6 +209,11 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 		DotNet        []string              `json:"dotnet"`
 		Pending       []string              `json:"pending_reboot"`
 		CBSPackages   []rawServicingPackage `json:"cbs_packages"`
+		Binaries      []struct {
+			Name           string `json:"name"`
+			FileVersion    string `json:"file_version"`
+			ProductVersion string `json:"product_version"`
+		} `json:"binary_versions"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
 		state.CollectorStatus["identity"] = "failed: unreadable output"
@@ -231,6 +249,20 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 	state.DotNet = raw.DotNet
 	state.PendingReasons = raw.Pending
 	state.PendingReboot = len(raw.Pending) > 0
+	for _, b := range raw.Binaries {
+		if strings.TrimSpace(b.Name) == "" {
+			continue
+		}
+		state.BinaryVersions = append(state.BinaryVersions, model.WindowsBinaryVersion{
+			Name: strings.TrimSpace(b.Name), FileVersion: strings.TrimSpace(b.FileVersion),
+			ProductVersion: strings.TrimSpace(b.ProductVersion),
+		})
+	}
+	if len(state.BinaryVersions) > 0 {
+		state.CollectorStatus["binary_versions"] = fmt.Sprintf("ok (%d core binaries)", len(state.BinaryVersions))
+	} else {
+		state.CollectorStatus["binary_versions"] = "no core binary versions reported"
+	}
 	state.CollectorStatus["identity"] = "ok"
 	if len(state.InstalledUpdates) == 0 {
 		state.CollectorStatus["hotfix"] = "no KB updates reported (Get-HotFix returned none; this may be a permission limit)"
@@ -252,9 +284,11 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 				Downloaded      bool     `json:"downloaded"`
 				SupportURL      string   `json:"support_url"`
 			} `json:"updates"`
+			HiddenUpdates []string `json:"hidden_updates"`
 		}
 		if err := json.Unmarshal(wua, &res); err == nil && res.Status == "ok" {
 			state.WUAStatus = "ok"
+			state.HiddenUpdates = append([]string(nil), res.HiddenUpdates...)
 			for _, u := range res.Updates {
 				state.MissingUpdates = append(state.MissingUpdates, model.WindowsUpdate{
 					Title: u.Title, KBs: u.KBs, MsrcSeverity: u.Severity,
@@ -262,7 +296,7 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 					Downloaded: u.Downloaded, SupportURL: u.SupportURL,
 				})
 			}
-			state.CollectorStatus["windows_update"] = fmt.Sprintf("ok (%d applicable updates)", len(state.MissingUpdates))
+			state.CollectorStatus["windows_update"] = fmt.Sprintf("ok (%d applicable updates, %d hidden excluded)", len(state.MissingUpdates), len(state.HiddenUpdates))
 		} else {
 			reason := "unavailable"
 			if res.Error != "" {

@@ -453,6 +453,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/preview", s.handleTicketingPreview)
 	s.mux.HandleFunc("GET /api/integrations/ticketing/{provider}/tickets", s.handleTicketingTickets)
 	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets", s.handleTicketingCreateTicket)
+	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/group-ticket", s.handleTicketingCreateGroupTicket)
 	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/link", s.handleTicketingLinkTicket)
 	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/refresh", s.handleTicketingTicketRefresh)
 	s.mux.HandleFunc("POST /api/integrations/ticketing/{provider}/tickets/{id}/close", s.handleTicketingTicketClose)

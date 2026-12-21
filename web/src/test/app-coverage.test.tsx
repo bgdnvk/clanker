@@ -195,7 +195,7 @@ describe("Application vulnerability UI", () => {
     // Open the installed software section and confirm the findings link.
     await userEvent.click(await screen.findByRole("button", { name: /Installed software/ }));
     const link = screen.getByRole("link", { name: "1 finding" });
-    expect(link).toHaveAttribute("href", "/vulnerabilities?q=google%2Fchrome");
+    expect(link).toHaveAttribute("href", "/vulnerabilities?q=google%2Fchrome&asset=win01");
 
     // The coverage panel must not claim evaluation that did not happen.
     expect(screen.getByText(/NOT evaluated for known vulnerabilities/i)).toBeInTheDocument();

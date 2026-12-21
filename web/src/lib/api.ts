@@ -602,6 +602,12 @@ export interface WindowsDiagnostics {
   installed_update_count: number;
   installed_update_sources?: Record<string, number>;
   missing_update_count: number;
+  hidden_update_count?: number;
+  pending_reboot?: boolean;
+  pending_reboot_reasons?: string[];
+  partial_install_detected?: boolean;
+  binary_version_mismatches?: string[];
+  offline_catalog_used?: boolean;
   wua_status?: string;
   collector_status?: Record<string, string>;
   advisory_synced_at?: string;
@@ -878,21 +884,90 @@ export function setToken(token: string): void {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+// useAsync installs its unmount AbortSignal for the synchronous duration of an
+// API call so fetch requests can be canceled without threading an option
+// through every client method.
+let ambientSignal: AbortSignal | undefined;
+
+export function withAbortSignal<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+  ambientSignal = signal;
+  try {
+    return fn();
+  } finally {
+    ambientSignal = undefined;
+  }
+}
+
+function fetchWithTimeout(
+  path: string,
+  init: RequestInit | undefined,
+  timeoutMs: number,
+): Promise<{ res: Response; cleanup: () => void }> {
+  const controller = new AbortController();
+  let timedOut = false;
+  let abortedByCaller = false;
+  const callerSignal = init?.signal ?? ambientSignal;
+  const onCallerAbort = () => {
+    abortedByCaller = true;
+    controller.abort();
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      abortedByCaller = true;
+      controller.abort();
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const cleanup = () => {
+    window.clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  };
+  return fetch(path, { ...init, headers: init?.headers, signal: controller.signal, credentials: "same-origin" })
+    .then((res) => ({ res, cleanup }))
+    .catch((err) => {
+      cleanup();
+      if (timedOut) {
+        throw new ApiError(0, "timeout", `The request timed out after ${Math.round(timeoutMs / 1000)}s. Try again.`);
+      }
+      if (abortedByCaller) throw new ApiError(0, "aborted", "The request was canceled.");
+      throw err;
+    });
+}
+
+async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set("Accept", "application/json");
   if (init?.body) headers.set("Content-Type", "application/json");
   const token = getToken();
   if (token) headers.set("X-Guard-Token", token);
+  const timeoutMs = init?.timeoutMs ?? 30_000;
+  const { timeoutMs: _ignored, ...fetchInit } = init ?? {};
 
   let res: Response;
+  let cleanup = () => {};
   try {
     // same-origin: the session cookie is scoped to this origin and must travel
     // with the request. Credentials are never attached to another origin.
-    res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+    const result = await fetchWithTimeout(path, { ...fetchInit, headers }, timeoutMs);
+    res = result.res;
+    cleanup = result.cleanup;
   } catch (err) {
+    if (err instanceof ApiError) throw err;
     throw new ApiError(0, "network_error", "Cannot reach the Clanker Guard API. Is `clanker vuln serve` running?");
   }
+  try {
+    return await finishRequest<T>(path, res);
+  } finally {
+    cleanup();
+  }
+}
+
+async function finishRequest<T>(path: string, res: Response): Promise<T> {
   // 401 on the auth endpoints is an ordinary answer (no session yet, wrong
   // password), not "your credential was rejected": dispatching the recovery
   // event for those would re-enter the probe that produced them.
@@ -939,13 +1014,22 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
   const headers = new Headers();
   const token = getToken();
   if (token) headers.set("X-Guard-Token", token);
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 120_000);
   let res: Response;
   try {
-    res = await fetch(path, { headers, credentials: "same-origin" });
+    res = await fetch(path, { headers, credentials: "same-origin", signal: controller.signal });
   } catch {
+    window.clearTimeout(timer);
+    if (timedOut) throw new ApiError(0, "timeout", "The download timed out. Try again.");
     throw new ApiError(0, "network_error", "Cannot reach the Clanker Guard API.");
   }
   if (!res.ok) {
+    window.clearTimeout(timer);
     let message = `${res.status} ${res.statusText}`;
     try {
       const body = (await res.json()) as { error?: string };
@@ -958,7 +1042,15 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
   const disposition = res.headers.get("Content-Disposition") ?? "";
   const match = /filename="?([^";]+)"?/.exec(disposition);
   const filename = match?.[1] ?? fallbackName;
-  const blob = await res.blob();
+  let blob: Blob;
+  try {
+    blob = await res.blob();
+  } catch {
+    if (timedOut) throw new ApiError(0, "timeout", "The download timed out. Try again.");
+    throw new ApiError(0, "download_failed", "The download did not finish.");
+  } finally {
+    window.clearTimeout(timer);
+  }
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -1047,7 +1139,7 @@ export const api = {
     offset?: number;
   }) => request<VulnList>(`/api/vulnerabilities${qs(params)}`),
   vulnerability: (id: string) => request<Vulnerability>(`/api/vulnerabilities/${encodeURIComponent(id)}`),
-  scans: () => request<{ jobs: Job[]; runs: RunSummary[]; active: number }>("/api/scans"),
+  scans: () => request<{ jobs: Job[]; runs: RunSummary[]; active: number; runs_truncated?: boolean; runs_limit?: number }>("/api/scans"),
   scan: (id: string) => request<ScanDetail>(`/api/scans/${encodeURIComponent(id)}`),
   startScan: (body: {
     kind: "local" | "network" | "sbom";
@@ -1065,7 +1157,7 @@ export const api = {
     image?: string;
   }) => request<Job>("/api/scans", { method: "POST", body: JSON.stringify(body) }),
   cancelScan: (id: string) => request<{ id: string; status: string }>(`/api/scans/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
-  reports: () => request<{ items: RunSummary[]; total: number }>("/api/reports"),
+  reports: () => request<{ items: RunSummary[]; total: number; limit?: number; truncated?: boolean }>("/api/reports"),
   report: (id: string) => request<ReportDoc>(`/api/reports/${encodeURIComponent(id)}`),
   exportUrl: (id: string, format: "json" | "markdown" | "sarif" | "html") =>
     `/api/reports/${encodeURIComponent(id)}/export?format=${format}`,
@@ -1144,8 +1236,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  remediationGroups: () =>
-    request<{ items: RemediationGroup[]; total: number; findings: number }>("/api/remediation/groups"),
+  remediationGroups: (params: { team?: string; state?: string; owner?: string; asset?: string; overdue?: boolean } = {}) =>
+    request<{ items: RemediationGroup[]; total: number; findings: number }>(`/api/remediation/groups${qs(params)}`),
   metrics: () => request<ProcessMetrics>("/api/metrics"),
   runMaintenance: () => request<{ ok: boolean }>("/api/maintenance/run", { method: "POST" }),
   backup: () => request<{ path: string; name: string }>("/api/maintenance/backup", { method: "POST" }),
@@ -1165,6 +1257,7 @@ export const api = {
     asset: string;
     product: string;
     fixed_version: string;
+    item_ids?: string[];
     action: "claim" | "accept";
     reason?: string;
     days?: number;
@@ -1221,9 +1314,17 @@ export const api = {
       { method: "POST", body: JSON.stringify(body) },
     ),
   /** One ticket per remediation action (a Windows KB, or a product upgrade). */
-  createGitLabGroupTicket: (body: { asset: string; product: string; fixed_version: string }) =>
+  createGitLabGroupTicket: (body: { asset: string; product: string; fixed_version: string; item_ids?: string[] }) =>
     request<{ ticket: GitLabTicket; created: boolean; reused: boolean; message: string; cves: number }>(
       "/api/integrations/gitlab/group-tickets",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  ticketingGroupTicket: (
+    provider: string,
+    body: { asset: string; product: string; fixed_version: string; item_ids?: string[] },
+  ) =>
+    request<{ ticket: GitLabTicket; created: boolean; reused: boolean; message: string; cves: number }>(
+      `/api/integrations/ticketing/${encodeURIComponent(provider)}/group-ticket`,
       { method: "POST", body: JSON.stringify(body) },
     ),
   refreshGitLabTicket: (id: string) =>

@@ -245,5 +245,5 @@ describe("endpoint scan", () => {
     const findings = await screen.findByRole("button", { name: "Findings" });
     await userEvent.click(findings);
     expect(window.location.pathname).toBe("/vulnerabilities");
-    expect(window.location.search).toBe("?q=web01");
+    expect(window.location.search).toBe("?asset=web01");
   });

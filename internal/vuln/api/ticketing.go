@@ -559,6 +559,160 @@ func (s *Server) handleGitHubCreateTicket(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// handleTicketingCreateGroupTicket files one issue for a remediation unit
+// (upgrade/KB) using the configured provider, GitHub Included.
+func (s *Server) handleTicketingCreateGroupTicket(w http.ResponseWriter, r *http.Request) {
+	providerName, ok := s.ticketingProvider(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Asset   string   `json:"asset"`
+		Product string   `json:"product"`
+		Fixed   string   `json:"fixed_version"`
+		ItemIDs []string `json:"item_ids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
+	if strings.TrimSpace(body.Asset) == "" || (strings.TrimSpace(body.Fixed) == "" && len(body.ItemIDs) == 0) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "asset and fixed_version or item_ids are required")
+		return
+	}
+	items, err := s.remediationItemsForGroup(r.Context(), body.Asset, body.Product, body.Fixed, body.ItemIDs)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "remediation_error", err.Error())
+		return
+	}
+	if len(items) == 0 {
+		writeError(w, http.StatusConflict, "nothing_to_close", "no open findings are closed by that action on this asset")
+		return
+	}
+	fixed := strings.TrimSpace(body.Fixed)
+	if fixed == "" {
+		fixed = items[0].FixedVersion
+	}
+	if fixed == "" {
+		writeError(w, http.StatusConflict, "needs_fixed_version", "the selected findings have no fixed version to ticket")
+		return
+	}
+	group := ticketing.Group{
+		Asset: body.Asset, Product: body.Product, Fixed: fixed,
+		Action: fixed, Kind: "package_upgrade",
+	}
+	if strings.HasPrefix(strings.ToUpper(fixed), "KB") {
+		group.Kind = "windows_update"
+	}
+	ds, dsErr := s.buildDataset(r.Context())
+	kevByVuln := map[string]bool{}
+	if dsErr == nil {
+		for _, row := range ds.Vulns {
+			if row.KEV {
+				kevByVuln[strings.ToLower(row.Asset)+"|"+strings.ToUpper(row.CVE)] = true
+			}
+		}
+	}
+	var reboot bool
+	for _, it := range items {
+		group.Findings = append(group.Findings, ticketing.Finding{
+			VulnerabilityID: it.VulnerabilityID, Severity: it.Severity, EffectiveSeverity: it.Severity,
+			Asset: it.Asset, Product: it.Product, FixedVersion: it.FixedVersion,
+			KEV: kevByVuln[strings.ToLower(it.Asset)+"|"+strings.ToUpper(it.VulnerabilityID)],
+		})
+		if strings.Contains(strings.ToLower(it.Remediation), "restart is required") {
+			reboot = true
+		}
+		if group.Installed == "" && it.InstalledVersion != "" {
+			group.Installed = it.InstalledVersion
+		}
+	}
+	group.Reboot = reboot
+	if own, oerr := s.remediate.Ownership(body.Asset); oerr == nil {
+		group.Access = ticketing.AccessBlock{Host: body.Asset, SSHUser: own.SSHUser, SSHHost: own.SSHHost,
+			SSHJump: own.SSHJump, SSHPort: own.SSHPort, Runbook: own.RunbookURL}
+	}
+	if dsErr == nil {
+		if hv, ok := ds.Hosts[body.Asset]; ok {
+			group.Hostname = firstNonEmptyString(hv.Asset.Hostname, body.Asset)
+			group.OS, group.OSVersion = hv.Asset.OS, hv.Asset.OSVersion
+		}
+	}
+	creator := &ticketing.Creator{Store: s.tickets, IntegrationID: providerName,
+		CreatedBy: s.actorName(r), Log: s.log}
+	errorCode := providerName + "_error"
+	switch providerName {
+	case ticketing.ProviderGitLab:
+		settings, err := s.gitlabSettings()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "gitlab_config_error", err.Error())
+			return
+		}
+		if !settings.Usable() {
+			writeError(w, http.StatusConflict, "gitlab_not_configured",
+				"GitLab ticketing is not ready: enable it in Settings → Integrations → Ticketing and set a server, token and project")
+			return
+		}
+		client, err := s.gitlabClient(settings)
+		if err != nil {
+			writeError(w, http.StatusConflict, "gitlab_not_configured", err.Error())
+			return
+		}
+		project, err := client.Project(r.Context(), settings.ProjectID)
+		if err != nil {
+			writeError(w, gitlabStatus(err), errorCode, humanTicketingError(err))
+			return
+		}
+		creator.Client = client
+		creator.ProjectID = settings.ProjectID
+		creator.ProjectPath = project.PathWithNamespace
+		if settings.Assignee != "" {
+			if user, uerr := client.FindUser(r.Context(), settings.Assignee); uerr == nil {
+				creator.AssigneeID, creator.AssigneeName = user.ID, user.Username
+			}
+		}
+	case ticketing.ProviderGitHub:
+		settings, err := s.githubSettings()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "github_config_error", err.Error())
+			return
+		}
+		if !settings.Usable() {
+			writeError(w, http.StatusConflict, "github_not_configured",
+				"GitHub ticketing is not ready: enable it in Settings → Integrations → Ticketing and set a token and repository")
+			return
+		}
+		client, err := s.githubClient(settings)
+		if err != nil {
+			writeError(w, http.StatusConflict, "github_not_configured", err.Error())
+			return
+		}
+		target := strings.TrimSpace(settings.Repository)
+		project, err := client.Project(r.Context(), target)
+		if err != nil {
+			writeError(w, gitlabStatus(err), errorCode, humanTicketingError(err))
+			return
+		}
+		creator.Provider = client
+		creator.TargetID = target
+		creator.ProjectID = project.ID
+		creator.ProjectPath = project.PathWithNamespace
+		creator.AssigneeName = settings.Assignee
+	}
+	res, err := creator.CreateGroup(r.Context(), group)
+	if err != nil {
+		writeError(w, gitlabStatus(err), errorCode, humanTicketingError(err))
+		return
+	}
+	s.audit(r, "ticket.group", firstNonEmpty(group.Action, group.Fixed),
+		fmt.Sprintf("provider=%s asset=%s action=%s cves=%d issue=#%d created=%t",
+			providerName, group.Asset, group.Action, len(group.Findings), firstNonEmptyInt(res.Ticket.ExternalNumber, res.Ticket.IssueIID), res.Created))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ticket": res.Ticket, "created": res.Created, "reused": res.Reused,
+		"message": res.Message, "cves": len(group.Findings),
+	})
+}
+
 func (s *Server) handleTicketingTicketRefresh(w http.ResponseWriter, r *http.Request) {
 	provider, ok := s.ticketingProvider(w, r)
 	if !ok {
@@ -679,7 +833,9 @@ func (s *Server) ticketingLifecycle(w http.ResponseWriter, r *http.Request, fn f
 		IntegrationID: providerName, ProjectID: t.ProjectID, ProjectPath: t.ProjectPath, Log: s.log}
 	out, err := fn(creator, id)
 	if err != nil {
-		writeError(w, gitlabStatus(err), "github_error", humanTicketingError(err))
+		// Error code follows the selected provider; GitLab lifecycle failures
+		// must not masquerade as github_error.
+		writeError(w, gitlabStatus(err), providerName+"_error", humanTicketingError(err))
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -789,7 +945,7 @@ func (s *Server) handleTicketingLinkTicket(w http.ResponseWriter, r *http.Reques
 		}
 		project, err := client.Project(r.Context(), pid)
 		if err != nil {
-			writeError(w, gitlabStatus(err), "gitlab_error", humanTicketingError(err))
+			writeError(w, gitlabStatus(err), "ticketing_error", humanTicketingError(err))
 			return
 		}
 		provider = ticketing.NewGitLabProvider(client)

@@ -1,9 +1,11 @@
 import { Radar } from "lucide-react";
-import { useState } from "react";
+import { useEffect } from "react";
 import Reports from "./Reports";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useApi";
-import { navigate, useQueryParam } from "../lib/router";
+import { useToast } from "../components/ui/Toast";
+import { navigate } from "../lib/router";
+import { useUrlState } from "../lib/useUrlState";
 import { formatDate, relativeTime } from "../lib/format";
 import { PageHeader } from "../components/PageHeader";
 import { Card, CardHeader } from "../components/ui/Card";
@@ -22,8 +24,27 @@ const statusTone: Record<string, string> = {
 
 export default function Scans({ initialTab = "activity" }: { initialTab?: "activity" | "reports" }) {
   const { data, error, loading, reload } = useAsync(() => api.scans());
-  const tabParam = useQueryParam("tab");
-  const [tab, setTab] = useState<"activity" | "reports">(tabParam === "reports" ? "reports" : initialTab);
+  const { push } = useToast();
+  const [params, updateParams] = useUrlState();
+  const tabParam = params.get("tab");
+  const tab: "activity" | "reports" = tabParam === "reports" ? "reports" : tabParam === "activity" ? "activity" : initialTab;
+  const activeJobs = (data?.jobs ?? []).some((j) => j.status === "running" || j.status === "queued");
+  // Poll while work is in progress so progress, stage and terminal status do
+  // not go stale, and stop automatically once nothing is running.
+  useEffect(() => {
+    if (!data || (data.active === 0 && !activeJobs)) return;
+    const timer = window.setInterval(() => reload(), 1200);
+    return () => window.clearInterval(timer);
+  }, [data, activeJobs, reload]);
+  async function cancelJob(id: string) {
+    try {
+      await api.cancelScan(id);
+      push("Scan cancellation requested");
+      reload();
+    } catch (err) {
+      push(err instanceof Error ? err.message : "Could not cancel the scan", "error");
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -47,7 +68,7 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
             key={value}
             role="tab"
             aria-selected={tab === value}
-            onClick={() => setTab(value as typeof tab)}
+            onClick={() => updateParams({ tab: value === initialTab && value === "activity" ? null : value })}
             className={`-mb-px border-b-2 px-3 py-2 text-sm ${
               tab === value ? "border-accent font-medium text-accent" : "border-transparent text-muted hover:text-fg"
             }`}
@@ -116,11 +137,18 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
                           {relativeTime(j.started_at)}
                         </Td>
                         <Td className="text-right">
-                          {j.report_id ? (
-                            <Button size="sm" variant="ghost" onClick={() => navigate(`/reports/${encodeURIComponent(j.report_id!)}`)}>
-                              Open report
-                            </Button>
-                          ) : null}
+                          <div className="flex flex-wrap justify-end gap-1">
+                            {j.report_id ? (
+                              <Button size="sm" variant="ghost" onClick={() => navigate(`/reports/${encodeURIComponent(j.report_id!)}`)}>
+                                {j.status === "failed" ? "Open incomplete report" : "Open report"}
+                              </Button>
+                            ) : null}
+                            {(j.status === "running" || j.status === "queued") ? (
+                              <Button size="sm" variant="ghost" onClick={() => void cancelJob(j.id)}>
+                                Cancel
+                              </Button>
+                            ) : null}
+                          </div>
                         </Td>
                       </Tr>
                     ))}
@@ -131,7 +159,10 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
           </Card>
 
           <Card>
-            <CardHeader title="Assessment history" description="Stored reports on this host" />
+            <CardHeader
+              title="Assessment history"
+              description={data.runs_truncated ? `Showing the newest ${data.runs_limit ?? 50} assessments; older history remains stored.` : "Stored reports on this host"}
+            />
             {(data.runs ?? []).length === 0 ? (
               <EmptyState title="No assessments yet" description="Run your first scan to create a baseline." />
             ) : (

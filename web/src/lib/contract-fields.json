@@ -1,0 +1,40 @@
+{
+  "description": "Fields the web client reads from the API. internal/vuln/api/contract_test.go fails if any disappears.",
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/overview",
+      "fields": ["has_data", "metrics", "severity", "priority", "coverage", "feeds", "limitations", "errors", "improvements_available", "reviewed_findings"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/agents",
+      "fields": ["local", "endpoints", "install", "fleet", "managed_mode", "managed_note"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings",
+      "fields": ["policy", "offline_default", "release_base", "operations", "webhook_secret_set", "capabilities", "cache_path", "tool_version"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/meta",
+      "fields": ["tool", "version", "capabilities", "read_model", "derivations", "release"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/scans",
+      "fields": ["jobs", "runs", "active", "runs_truncated", "runs_limit"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/reports",
+      "fields": ["items", "total", "limit", "truncated"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/assets/contract-host",
+      "fields": ["host", "asset", "report_id", "last_scan", "mode", "agent_id", "agent", "packages", "package_count", "packages_truncated", "findings", "coverage", "coverage_notices", "complete", "history"]
+    }
+  ]
+}

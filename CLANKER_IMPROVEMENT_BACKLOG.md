@@ -266,9 +266,21 @@ See `CLANKER_ENGINEERING_ASSESSMENT.md` for the full evidence record, scorecard,
 > supervised background loops with panic recovery/status, single-flight
 > maintenance) and P2-9 (master protection, SHA-pinned actions and fixed
 > security tool versions, race-detector job, keyless-signed SBOM/provenance
-> release workflow, WebKit reports stabilization/repeat runs) are implemented
-> with regression tests. Remaining P2 items (P2-7, P2-8, P2-10, P2-11, P2-12)
-> remain open.
+> release workflow, WebKit reports stabilization/repeat runs), P2-7
+> (merged-layer container filesystem with OCI whiteouts, status.d, RPM SQLite
+> and explicit unsupported-format limitations), P2-8 (shared actionable /
+> effective definitions across API/UI/export, Edge Update rule, dictionary
+> fallback, severity mapping and Windows clean-note gating), P2-10 (URL state
+> for filters/tabs, cross-page filter links, scan polling/cancel and
+> incomplete report links, group filters/item IDs/provider-neutral ticket
+> endpoint, accessible confirmations, explicit error states), P2-11 (core
+> binary file-version checks, pending-reboot/hidden-update diagnostics,
+> offline WSUSSCN2 catalog path, .NET Framework mapping and explicit Windows
+> limitations; live KB uninstall remains explicitly blocked with reproducible
+> reason), and P2-12 (API contract manifest/test/OpenAPI, request timeouts and
+> abort, list truncation notices, lazy routes with small main bundle, and a
+> web lint gate in CI) are implemented with regression tests. Remaining items
+> are P3-1 through P3-5.
 
 ### P2-1 — Make reconciliation transactional, ordered, and fleet hosts unique
 

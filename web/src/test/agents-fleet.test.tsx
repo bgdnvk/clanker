@@ -210,6 +210,7 @@ describe("enrolled endpoint fleet", () => {
     const db01 = within(table).getByRole("row", { name: /db01/ });
 
     await userEvent.click(within(db01).getByRole("button", { name: /Revoke/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /Revoke endpoint/i }));
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith("/api/agents/AGT-2/revoke", expect.objectContaining({ method: "POST" })),
     );
@@ -224,6 +225,7 @@ describe("enrolled endpoint fleet", () => {
     const old01 = within(table).getByRole("row", { name: /old01/ });
 
     await userEvent.click(within(old01).getByRole("button", { name: /Remove/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /Remove endpoint/i }));
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith("/api/agents/AGT-3", expect.objectContaining({ method: "DELETE" })),
     );
