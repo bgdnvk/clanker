@@ -214,7 +214,7 @@ DOCKERFILE
 
 log "ship to $HOST"
 run "ssh -o BatchMode=yes '$HOST' 'mkdir -p $REMOTE_DIR'"
-run "scp -q '$STAGE/clanker' '$STAGE/Dockerfile' '$STAGE/ca-certificates.crt' '$HOST:$REMOTE_DIR/'"
+run "scp -q '$STAGE/clanker' '$STAGE/Dockerfile' '$STAGE/ca-certificates.crt' '$ROOT/scripts/backup-intel.py' '$HOST:$REMOTE_DIR/'"
 run "ssh -o BatchMode=yes '$HOST' 'rm -rf $REMOTE_DIR/web && mkdir -p $REMOTE_DIR/web'"
 run "scp -qr '$STAGE/web/.' '$HOST:$REMOTE_DIR/web/'"
 
@@ -314,7 +314,9 @@ if [ "$DRY_RUN" = "1" ]; then
   echo "    [dry-run] would poll /api/health for version $VERSION; failures automatically roll back to $PREV_IMAGE and restore the backup"
 else
   ok=0
-  for _ in $(seq 1 20); do
+  # Large databases can spend 20-30s on startup migrations and read-model
+  # catch-up before the listener answers; allow up to two minutes.
+  for _ in $(seq 1 120); do
     sleep 1
     health="$(ssh -o BatchMode=yes "$HOST" "curl -sS -m 5 http://127.0.0.1:$PORT/api/health" 2>/dev/null || true)"
     if printf '%s' "$health" | grep -q "\"version\":\"$VERSION\""; then
