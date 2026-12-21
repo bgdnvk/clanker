@@ -958,6 +958,12 @@ func (s *Server) handleOverviewFast(w http.ResponseWriter, r *http.Request) {
 	for _, id := range prioIDs {
 		var raw string
 		err := db.QueryRowContext(ctx, `SELECT row_json FROM read_model_finding_rows WHERE finding_id = ?`, id).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			// A concurrent ingest projected/replaced this host between the id
+			// query and the row read. Skip this page's stale id; the next read
+			// sees the new generation instead of returning a 500.
+			continue
+		}
 		if err != nil {
 			s.writeDatasetError(w, err)
 			return
