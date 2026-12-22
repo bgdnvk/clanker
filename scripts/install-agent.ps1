@@ -8,6 +8,8 @@
 #   * The artifact is verified against its published SHA-256 before it is used.
 #   * With -Server the agent enrolls, reports only to that server, and installs a
 #     background task so the dashboard can ask it for scans (-NoService opts out).
+#   * Updating an already-enrolled endpoint with no -Server refreshes and restarts
+#     the background service on the new binary immediately (no reboot needed).
 #   * Installation does not wait for an assessment by default. -Scan explicitly
 #     requests a foreground assessment after service setup. -NoScan wins if both are set.
 #   * With -AutoUpdate the agent checks the signed release origin about once a
@@ -113,11 +115,13 @@ function Complete-AgentInstall {
         Write-Warning "no service installed (-NoService); this endpoint is reachable only while you run: $dest watch"
     }
 
-    # Upgrading an already-enrolled endpoint with the installer (no -Server) must also
-    # refresh the existing service registration. Without this, a scheduled task created
-    # by an older installer keeps launching the console binary directly, bringing back
-    # the visible terminal window on the next logon.
-    if (-not $Server -and -not $NoService) {
+    # Upgrading an already-enrolled endpoint with the installer (no -Server) must
+    # refresh the service registration AND restart it on the new binary. Without
+    # this, the old watcher keeps running the previous build until the next logon
+    # (or a scheduled task created by an older installer launches the console
+    # binary directly, bringing back the visible terminal window).
+    $refreshedService = $false
+    if (-not $Server -and -not $NoService -and -not $Watch) {
         $existingConfig = Join-Path $env:APPDATA "clanker-guard\agent.json"
         if (Test-Path $existingConfig) {
             $svcInfo = $null
@@ -129,13 +133,17 @@ function Complete-AgentInstall {
             } catch {
                 $svcInfo = $null
             }
+            Write-Host ""
             if ($svcInfo -and $svcInfo.installed) {
-                Write-Host ""
-                Write-Host "refreshing the background service definition"
-                & $dest service install
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Warning "the agent was updated but the background service definition could not be refreshed"
-                }
+                Write-Host "refreshing and restarting the background service"
+            } else {
+                Write-Host "installing the background service for the updated agent"
+            }
+            & $dest service install
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "the agent was updated but the background service could not be restarted"
+            } else {
+                $refreshedService = $true
             }
         }
     }
@@ -152,7 +160,7 @@ function Complete-AgentInstall {
 
     Write-Host ""
     Write-Stage "installation complete"
-    if ($installService -or $Watch) {
+    if ($installService -or $Watch -or $refreshedService) {
         Write-Host "  Check the first heartbeat with: cgagent health"
     }
     Write-NextSteps

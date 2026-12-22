@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,5 +177,75 @@ func TestRequeueInterruptedRetriesUntilSuccess(t *testing.T) {
 	tryRequeueInterrupted(context.Background(), client, &pending)
 	if calls != 2 {
 		t.Fatalf("cleared flag still called requeue: %d", calls)
+	}
+}
+
+func TestWatcherAnnouncesVersionAndWaitsForPreviousLock(t *testing.T) {
+	srv, _, path := endpointHarness(t)
+	unlock, err := agent.LockConfig(context.Background(), path, "watch", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		unlock()
+	}()
+	start := time.Now()
+	code := cmdWatch([]string{"--config", path, "--once", "--hold", "1s", "--lock-wait", "3s"})
+	if code != 0 {
+		t.Fatalf("cmdWatch exit code = %d, want 0", code)
+	}
+	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
+		t.Fatalf("watcher did not wait for the previous lock (%s)", elapsed)
+	}
+	_, body := dashDo(t, srv.URL, http.MethodGet, "/api/agents", "")
+	var view struct {
+		Fleet struct {
+			Enrolled []struct {
+				Version string `json:"version"`
+			} `json:"enrolled"`
+		} `json:"fleet"`
+	}
+	if err := json.Unmarshal(body, &view); err != nil {
+		t.Fatalf("agents response: %v\n%s", err, body)
+	}
+	if len(view.Fleet.Enrolled) != 1 || view.Fleet.Enrolled[0].Version != version {
+		t.Fatalf("watcher startup did not announce version %q: %+v", version, view.Fleet.Enrolled)
+	}
+}
+
+func TestWatcherRestartMarkerSpawnsReplacement(t *testing.T) {
+	dir := t.TempDir()
+	argsPath := filepath.Join(dir, "replacement.args")
+	fake := filepath.Join(dir, "clanker-guard-agent")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + fmt.Sprintf("%q", argsPath) + "\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "agent.json")
+	if err := agent.RequestWatcherRestart(cfgPath, fake); err != nil {
+		t.Fatal(err)
+	}
+	if !consumeRestartAndHandover(cfgPath, false) {
+		t.Fatal("restart marker was not consumed")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var raw []byte
+	for time.Now().Before(deadline) {
+		var err error
+		raw, err = os.ReadFile(argsPath)
+		if err == nil && len(raw) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(raw) == 0 {
+		t.Fatal("replacement watcher was not started")
+	}
+	joined := string(raw)
+	for _, want := range []string{"watch", "--config", cfgPath, "--lock-wait=" + agent.WatcherRestartLockWait} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("replacement args missing %q:\n%s", want, joined)
+		}
 	}
 }

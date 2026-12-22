@@ -24,6 +24,8 @@ eval "$(extract_fn verify_manifest_signature "$ROOT/scripts/install-agent.sh")"
 eval "$(extract_fn fetch "$ROOT/scripts/install-agent.sh")"
 eval "$(extract_fn verify "$ROOT/scripts/install-agent.sh")"
 eval "$(extract_fn require_curl "$ROOT/scripts/install-agent.sh")"
+eval "$(extract_fn agent_config_path "$ROOT/scripts/install-agent.sh")"
+eval "$(extract_fn service_restart_needed "$ROOT/scripts/install-agent.sh")"
 
 # 1. Valid pinned-key signature verifies.
 VALID="$TMP/valid"
@@ -89,6 +91,31 @@ set -e
 [ "$code" = "3" ] || fail "installer without curl exit code = $code, want 3"
 printf '%s' "$out" | grep -q "curl is required" || fail "installer without curl did not report the prerequisite: $out"
 [ ! -e "$TARGET_BIN" ] || fail "installer created the bin directory before checking curl"
+ok
+
+# 4c. Updating an already-enrolled host without --server must refresh/restart
+# the service so the new binary reports immediately without a reboot. Fresh
+# installs, --no-service, --watch and unenrolled hosts must not take that path.
+AGENT_CONFIG="$TMP/update-agent.json"
+SERVER=""
+SERVICE=1
+WATCH=0
+if service_restart_needed; then fail "update restart triggered without an enrollment config"; fi
+: > "$AGENT_CONFIG"
+if ! service_restart_needed; then fail "enrolled update did not schedule a service restart"; fi
+SERVER="https://guard.example"
+if service_restart_needed; then fail "re-enrollment should use the install service path, not the update path"; fi
+SERVER=""
+SERVICE=0
+if service_restart_needed; then fail "--no-service must not restart/install a service"; fi
+SERVICE=1
+WATCH=1
+if service_restart_needed; then fail "--watch must stay foreground and not install a service"; fi
+WATCH=0
+CLANKER_GUARD_AGENT_CONFIG="$TMP/other-missing.json"
+AGENT_CONFIG="$(agent_config_path)"
+if service_restart_needed; then fail "missing configured enrollment path triggered restart"; fi
+unset CLANKER_GUARD_AGENT_CONFIG
 ok
 
 # 5. Release builder refuses to build without a signing key before compiling.

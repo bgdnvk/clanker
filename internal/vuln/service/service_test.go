@@ -472,3 +472,62 @@ func TestRootInstallUsesSystemdSystemUnit(t *testing.T) {
 		t.Fatalf("system unit survived uninstall: %v", err)
 	}
 }
+
+// On Windows the scheduled task can already be stopped when an update tries to
+// restart it; schtasks /End then fails with "not running". That must not stop
+// Restart from starting the freshly installed binary.
+func TestWindowsRestartStartsWhenTaskIsAlreadyStopped(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "agent.json")
+	var calls []string
+	m := &Manager{
+		ExePath:    `C:\agent\clanker-guard-agent.exe`,
+		ConfigPath: cfg,
+		goos:       "windows",
+		Run: func(_ context.Context, name string, args ...string) (string, error) {
+			line := name + " " + strings.Join(args, " ")
+			calls = append(calls, line)
+			if strings.Contains(line, "/End") {
+				return "ERROR: The task is not currently running.", errors.New("exit status 1")
+			}
+			return "", nil
+		},
+	}
+	if err := m.Restart(context.Background()); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, "schtasks /End /TN "+Name) || !strings.Contains(joined, "schtasks /Run /TN "+Name) {
+		t.Fatalf("restart calls missing start after stop failure:\n%s", joined)
+	}
+}
+
+func TestWindowsStartFallsBackToStartupShortcut(t *testing.T) {
+	dir := t.TempDir()
+	m := &Manager{
+		ExePath:    `C:\agent\clanker-guard-agent.exe`,
+		ConfigPath: `C:\agent\agent.json`,
+		goos:       "windows",
+		StartupDir: dir,
+		Run: func(context.Context, string, ...string) (string, error) {
+			return "", errors.New("ERROR: Access is denied.")
+		},
+	}
+	if err := m.installStartupShortcut(); err != nil {
+		t.Fatal(err)
+	}
+	started := 0
+	m.StartWatcher = func(exe, cfg string) error {
+		if exe != m.ExePath || cfg != m.ConfigPath {
+			t.Fatalf("start watcher args = %q %q", exe, cfg)
+		}
+		started++
+		return nil
+	}
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if started != 1 {
+		t.Fatalf("StartWatcher calls = %d, want 1", started)
+	}
+}

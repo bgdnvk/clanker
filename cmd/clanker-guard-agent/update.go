@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
+	"github.com/bgdnvk/clanker/internal/vuln/service"
 )
 
 // cmdUpdate checks for and installs a newer signed agent release.
@@ -40,9 +42,10 @@ func cmdUpdate(args []string) int {
 		Version:     version,
 		// When the direct origin is edge-blocked, the enrolled server can
 		// fetch on the agent's behalf; verification still happens locally.
-		MirrorBase:  cfg.Server,
-		MirrorToken: cfg.Token,
-		Logf:        func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) },
+		MirrorBase:   cfg.Server,
+		MirrorToken:  cfg.Token,
+		RestartWatch: restartWatcherAfterCLIUpdate,
+		Logf:         func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) },
 	}
 	ctx := context.Background()
 	res, err := updater.Check(ctx)
@@ -79,7 +82,7 @@ func cmdUpdate(args []string) int {
 		return 3
 	}
 	if res.Updated {
-		fmt.Printf("updated to %s; the watcher (if running) was restarted\n", res.Latest)
+		fmt.Printf("updated to %s; the watcher restarts automatically on the new version (no reboot needed)\n", res.Latest)
 		return 0
 	}
 	fmt.Println(res.Reason)
@@ -105,14 +108,80 @@ func cmdUpdateSwap(args []string) int {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 3
 	}
-	// Restart the watcher under the new binary (detached, no console).
+	// Restart the watcher under the new binary (service when installed,
+	// otherwise detached with no console).
 	cfgPath := configPathOr(configPath)
 	if cfgPath != "" {
-		if err := agent.RestartWatcherDetached(*to, cfgPath); err != nil {
+		if err := restartWatcherAfterUpdate(*to, cfgPath); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: the new binary is installed but the watcher did not start: %v\n", err)
 		}
 	}
 	return 0
+}
+
+// restartWatcherAfterCLIUpdate restarts the agent after an explicit
+// `cgagent update`. On Windows the staged swap helper owns the rename and
+// restart, so the running CLI must not race it by starting a watcher early.
+func restartWatcherAfterCLIUpdate(exePath, configPath string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return restartWatcherAfterUpdate(exePath, configPath)
+}
+
+// restartWatcherAfterUpdate makes a newly installed binary live immediately:
+// restart the installed background service when there is one, otherwise ask a
+// running unmanaged watcher to hand over and start its replacement with a short
+// lock wait. A user should never have to reboot or log out after an update.
+func restartWatcherAfterUpdate(exePath, configPath string) error {
+	ctx := context.Background()
+	mgr := service.New(exePath, configPath)
+	if st := mgr.Current(ctx); st.Installed {
+		if err := mgr.Restart(ctx); err != nil {
+			return fmt.Errorf("restart background service: %w", err)
+		}
+		return nil
+	}
+	if running, err := agent.WatcherRunning(ctx, configPath); err == nil && running {
+		// An unmanaged watcher may be inside a scan. Ask it to spawn its
+		// replacement and exit as soon as it is free; the CLI does not start a
+		// competing process that would time out on the watch lock.
+		return agent.RequestWatcherRestart(configPath, exePath)
+	}
+	return agent.RestartWatcherDetached(exePath, configPath)
+}
+
+// restartWatcherAfterAutoUpdate runs inside the watcher process itself. A
+// systemd or launchd service restarts its unit when this process exits, so the
+// watcher must not spawn a competing replacement in the same unit. Windows'
+// swap helper completes the rename after this process exits and starts the new
+// watcher. An unmanaged watcher starts a detached replacement, which waits for
+// this process to release the watch lock.
+func restartWatcherAfterAutoUpdate(exePath, configPath string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	if supervisedByServiceManager() {
+		return nil
+	}
+	mgr := service.New(exePath, configPath)
+	if st := mgr.Current(context.Background()); st.Installed && st.Running {
+		return nil
+	}
+	// This process is exiting right away; start the replacement with a lock
+	// wait so it acquires the lock as soon as we release it.
+	return agent.RestartWatcherDetached(exePath, configPath)
+}
+
+func supervisedByServiceManager() bool {
+	switch runtime.GOOS {
+	case "linux":
+		return os.Getenv("INVOCATION_ID") != ""
+	case "darwin":
+		return os.Getenv("XPC_SERVICE_NAME") != ""
+	default:
+		return false
+	}
 }
 
 // configPathOr resolves the config path flag against the default.
@@ -124,8 +193,8 @@ func configPathOr(p *string) string {
 }
 
 // maybeAutoUpdate runs the opted-in daily self-update check. It returns true
-// when the binary was replaced and this process must exit (the swap helper
-// starts the new watcher).
+// when the binary was replaced and this process must exit; the service manager,
+// swap helper, or detached replacement takes over without a reboot.
 func maybeAutoUpdate(cfg agent.Config, exePath, configPath string) bool {
 	if !cfg.AutoUpdate {
 		return false
@@ -139,9 +208,10 @@ func maybeAutoUpdate(cfg agent.Config, exePath, configPath string) bool {
 		fmt.Fprintf(os.Stderr, "warning: could not record the update check: %v\n", err)
 	}
 	updater := &agent.Updater{
-		ReleaseBase: cfg.ReleaseBase,
-		Version:     version,
-		Logf:        func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) },
+		ReleaseBase:  cfg.ReleaseBase,
+		Version:      version,
+		RestartWatch: restartWatcherAfterAutoUpdate,
+		Logf:         func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) },
 	}
 	res, err := updater.Update(context.Background(), exePath, configPath)
 	if err != nil {

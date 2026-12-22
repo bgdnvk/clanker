@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
@@ -26,6 +27,7 @@ func cmdWatch(args []string) int {
 	hold := fs.Duration("hold", 25*time.Second, "how long to hold each claim request open (max 30s)")
 	once := fs.Bool("once", false, "claim and run at most one task, then exit")
 	configPath := fs.String("config", "", "agent enrollment config path")
+	lockWait := fs.Duration("lock-wait", 0, "wait up to this long for a previous watcher to exit before giving up")
 	if err := fs.Parse(args); err != nil {
 		return 3
 	}
@@ -53,12 +55,20 @@ func cmdWatch(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: "+err.Error())
 		return 3
 	}
-	unlock, err := agent.LockConfig(context.Background(), *configPath, "watch", 0)
+	if *lockWait < 0 {
+		*lockWait = 0
+	}
+	unlock, err := agent.LockConfig(context.Background(), *configPath, "watch", int(*lockWait/time.Millisecond))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cannot start a second watcher:", err)
 		return 4
 	}
 	defer unlock()
+	// A replacement watcher may acquire the lock after the previous process
+	// exited without consuming its handover marker. Clear any stale marker now
+	// that we own the enrollment; ConsumeRestartRequest below handles requests
+	// written while this watcher is running.
+	agent.ClearRestartRequest(*configPath)
 	client := agent.New(cfg.Server, cfg.Token)
 	// Recover durable outcomes before returning an interrupted claim to the
 	// queue. A one-shot sync is never evidence of a crashed service.
@@ -83,8 +93,21 @@ func cmdWatch(args []string) int {
 	// cannot prevent the watcher from establishing contact.
 
 	ctx := context.Background()
+	// Announce the running version as soon as the watcher starts, before
+	// claiming work. An upgrade then shows the new version on the dashboard
+	// immediately even when a scan is already queued; if the server is
+	// unreachable the claim loop retries the announcement later.
+	versionAnnounced := false
+	announceCtx, announceCancel := context.WithTimeout(ctx, 10*time.Second)
+	if err := client.Checkin(announceCtx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version}); err == nil {
+		versionAnnounced = true
+	}
+	announceCancel()
 	backoff := time.Second
 	for {
+		if consumeRestartAndHandover(*configPath, *once) {
+			return 0
+		}
 		// Replay before polling, including the first poll after reconnect.
 		// A revoked credential is terminal for uploads as well as claims.
 		var task *agent.Task
@@ -136,14 +159,15 @@ func cmdWatch(args []string) int {
 		_ = agent.RecordHeartbeatAt(*configPath, agent.Heartbeat{
 			At: time.Now().UTC(), Host: cfg.Host, AgentID: cfg.AgentID, Server: cfg.Server,
 		})
-		// Announce the running version once per process. Idle check-ins carry
-		// no version, so without this the dashboard keeps showing the version
-		// the agent ENROLLED as until the next scan — a self-updated agent
-		// would look outdated indefinitely.
+		// Fallback announcement when the startup check-in failed because the
+		// server was unreachable: retry once the claim loop reconnects.
 		if !versionAnnounced && task == nil {
 			if err := client.Checkin(ctx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version}); err == nil {
 				versionAnnounced = true
 			}
+		}
+		if consumeRestartAndHandover(*configPath, *once) {
+			return 0
 		}
 		if task != nil {
 			// A task runs under a deadline so no single scan or download can
@@ -162,6 +186,36 @@ func cmdWatch(args []string) int {
 			return 0
 		}
 	}
+}
+
+// consumeRestartAndHandover handles an update request written while this
+// watcher is running. It starts the replacement binary with a lock wait, then
+// returns so this process exits and releases the watch lock. The replacement
+// clears the marker after acquiring the lock and requeues any claimed work.
+func consumeRestartAndHandover(configPath string, once bool) bool {
+	target, requested := agent.ConsumeRestartRequest(configPath)
+	if !requested {
+		return false
+	}
+	fmt.Fprintln(os.Stderr, "watcher restart requested; handing over to the new version")
+	agent.AppendLog("watcher restart requested; exiting for the replacement process")
+	if once {
+		return true
+	}
+	if target == "" {
+		if exe, err := os.Executable(); err == nil {
+			target = strings.TrimSuffix(exe, " (deleted)")
+		}
+	}
+	if target == "" {
+		fmt.Fprintln(os.Stderr, "warning: restart requested but the replacement binary path is unknown")
+		return true
+	}
+	if err := agent.RestartWatcherDetached(target, configPath); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: restart requested but the replacement watcher did not start: %v\n", err)
+		agent.AppendLog("restart handover failed: %v", err)
+	}
+	return true
 }
 
 // tryRequeueInterrupted retries an interrupted-task requeue until the server
