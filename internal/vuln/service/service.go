@@ -167,8 +167,18 @@ func (m *Manager) Start(ctx context.Context) error {
 		_, err = m.Run(ctx, "launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), plist)
 		return err
 	case "windows":
-		_, err := m.Run(ctx, "schtasks", "/Run", "/TN", Name)
-		return err
+		if _, err := m.Run(ctx, "schtasks", "/Run", "/TN", Name); err != nil {
+			// The task may have been refused at install time and replaced by the
+			// Startup shortcut fallback. Restarting an updated binary must work
+			// on that path too.
+			if path := m.startupPath(); path != "" {
+				if _, statErr := os.Stat(path); statErr == nil && m.StartWatcher != nil {
+					return m.StartWatcher(m.ExePath, m.ConfigPath)
+				}
+			}
+			return err
+		}
+		return nil
 	default:
 		return ErrUnsupported
 	}
@@ -193,7 +203,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 				return werr
 			}
 		}
-		if endErr == nil && m.ConfigPath != "" {
+		if m.ConfigPath != "" {
 			if werr := m.waitWatcherStopped(ctx); werr != nil {
 				return werr
 			}
@@ -238,10 +248,18 @@ func (m *Manager) Restart(ctx context.Context) error {
 		return err
 	default:
 		// launchd and schtasks have no restart verb; stop then start is equivalent.
-		if err := m.Stop(ctx); err != nil && !errors.Is(err, ErrUnsupported) {
+		// Stop can report "not running"/"not loaded" when the service is already
+		// stopped; that must not prevent starting the freshly updated binary.
+		stopErr := m.Stop(ctx)
+		if err := m.Start(ctx); err != nil {
 			return err
 		}
-		return m.Start(ctx)
+		if stopErr != nil && !errors.Is(stopErr, ErrUnsupported) {
+			if running, err := agent.WatcherRunning(ctx, m.ConfigPath); err == nil && running {
+				return stopErr
+			}
+		}
+		return nil
 	}
 }
 
@@ -510,8 +528,8 @@ func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 	// A logon task, not a Windows service: no binary in C:\Windows, and it stops when the
 	// user logs out for good (which is when the endpoint is unreachable anyway).
 	// conhost --headless keeps the watcher out of a visible Windows Terminal window.
-	taskCommand := fmt.Sprintf(`"%s" --headless "%s" watch --config "%s"`,
-		windowsHeadlessConhost(), m.ExePath, m.ConfigPath)
+	taskCommand := fmt.Sprintf(`"%s" --headless "%s" watch --config "%s" --lock-wait=%s`,
+		windowsHeadlessConhost(), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait)
 	if _, err := m.Run(ctx, "schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", Name,
 		"/TR", taskCommand); err != nil {
 		// Task creation is refused on some managed machines ("Access is denied"). A per-user
@@ -524,6 +542,15 @@ func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 			// `cmd /c start` gave the watcher its own console, which stayed on screen forever
 			// and piled up with every retry.
 			detail := "installed as a Startup shortcut; the scheduled task was refused (" + shortErr(err) + ")"
+			// Stop a previous watcher so the new binary takes over the lock
+			// immediately; otherwise the replacement would wait 45s and exit
+			// while the old build kept running.
+			if m.StopWatcher != nil && m.ConfigPath != "" {
+				_ = m.StopWatcher(m.ConfigPath)
+				if m.WatcherStartTimeout > 0 {
+					_ = m.waitWatcherStopped(ctx)
+				}
+			}
 			running := false
 			if m.StartWatcher != nil {
 				if werr := m.StartWatcher(m.ExePath, m.ConfigPath); werr != nil {
@@ -537,6 +564,15 @@ func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 				Path: m.startupPath(), Detail: detail}, nil
 		}
 		return Status{Platform: m.goos}, err
+	}
+	// Stop an old task/watcher first so installing over an existing install
+	// starts the new binary instead of racing the old watcher for its lock.
+	_, _ = m.Run(ctx, "schtasks", "/End", "/TN", Name)
+	if m.StopWatcher != nil && m.ConfigPath != "" {
+		_ = m.StopWatcher(m.ConfigPath)
+		if m.WatcherStartTimeout > 0 {
+			_ = m.waitWatcherStopped(ctx)
+		}
 	}
 	_, _ = m.Run(ctx, "schtasks", "/Run", "/TN", Name)
 	// schtasks /Run returns before the watcher process has opened its lock.
@@ -596,8 +632,8 @@ func (m *Manager) installStartupShortcut() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	content := fmt.Sprintf("@echo off\r\nstart \"\" \"%s\" --headless \"%s\" watch --config \"%s\"\r\n",
-		windowsHeadlessConhost(), m.ExePath, m.ConfigPath)
+	content := fmt.Sprintf("@echo off\r\nstart \"\" \"%s\" --headless \"%s\" watch --config \"%s\" --lock-wait=%s\r\n",
+		windowsHeadlessConhost(), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait)
 	return os.WriteFile(path, []byte(content), 0o600)
 }
 

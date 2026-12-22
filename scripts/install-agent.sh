@@ -30,7 +30,9 @@
 #   * With --server, the endpoint enrolls and reports its findings and status to
 #     that server only, and installs a background service so the dashboard can
 #     ask it for scans (--no-service opts out). Without --server nothing is
-#     uploaded anywhere and no service is installed.
+#     uploaded anywhere. On a host that is already enrolled, an update without
+#     --server refreshes and restarts the existing background service on the
+#     new binary so the endpoint reports the new version immediately (no reboot).
 #   * The bin directory is added to the user's shell startup files when it is
 #     not already on PATH, so `clanker-guard-agent ...` works in new shells
 #     (--no-path opts out).
@@ -90,10 +92,31 @@ require_curl() {
   fi
 }
 
+agent_config_path() {
+  # Mirrors internal/vuln/agent.ConfigPath so `service install` watches the same
+  # file `enroll` just wrote.
+  if [ -n "${CLANKER_GUARD_AGENT_CONFIG:-}" ]; then
+    printf '%s' "$CLANKER_GUARD_AGENT_CONFIG"
+    return
+  fi
+  printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/clanker-guard/agent.json"
+}
+
+AGENT_CONFIG="$(agent_config_path)"
+
+# Updating an already-enrolled endpoint without --server must restart the
+# service so the new binary takes effect without a reboot or logout.
+service_restart_needed() {
+  [ -z "$SERVER" ] && [ "$SERVICE" = "1" ] && [ "$WATCH" = "0" ] && [ -f "$AGENT_CONFIG" ]
+}
+
 # download, verify, install + enroll? + service? + done
 STAGE_TOTAL=4
 [ -n "$SERVER" ] && STAGE_TOTAL=$((STAGE_TOTAL + 1))
 { [ -n "$SERVER" ] && [ "$SERVICE" = "1" ] && [ "$WATCH" = "0" ]; } && STAGE_TOTAL=$((STAGE_TOTAL + 1))
+if service_restart_needed; then
+  STAGE_TOTAL=$((STAGE_TOTAL + 1))
+fi
 
 if [ -z "$VERSION" ]; then
   echo "error: --version is required (or set CLANKER_GUARD_VERSION)" >&2
@@ -134,16 +157,6 @@ mkdir -p "$BIN_DIR"
 
 TMPDIR_GUARD="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_GUARD"' EXIT
-
-agent_config_path() {
-  # Mirrors internal/vuln/agent.ConfigPath so `service install` watches the same
-  # file `enroll` just wrote.
-  if [ -n "${CLANKER_GUARD_AGENT_CONFIG:-}" ]; then
-    printf '%s' "$CLANKER_GUARD_AGENT_CONFIG"
-    return
-  fi
-  printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}/clanker-guard/agent.json"
-}
 
 verify_manifest_signature() {
   local dir="$1"
@@ -330,18 +343,39 @@ if [ "$WATCH" = "1" ]; then
   exec "$BIN_DIR/clanker-guard-agent" watch
 fi
 
-if [ "$SERVICE" = "1" ] && [ "$REPORT_SCAN" = "1" ]; then
-  # Installing the service is what makes the endpoint stay reachable; asking an
-  # operator to write a unit file is exactly the kind of work this avoids.
-  echo
-  stage "installing the background service"
-  if "$BIN_DIR/clanker-guard-agent" service install --config "$(agent_config_path)"; then
-    echo "  the endpoint will report as online while the service runs"
+SERVICE_FAILED=0
+if [ "$SERVICE" = "1" ] && [ "$WATCH" = "0" ]; then
+  if [ "$REPORT_SCAN" = "1" ]; then
+    # Installing the service is what makes the endpoint stay reachable; asking an
+    # operator to write a unit file is exactly the kind of work this avoids.
+    echo
+    stage "installing the background service"
+    if "$BIN_DIR/clanker-guard-agent" service install --config "$AGENT_CONFIG"; then
+      echo "  the endpoint will report as online while the service runs"
+    else
+      echo "error: the agent is enrolled, but the background service could not be installed" >&2
+      echo "  run: $BIN_DIR/clanker-guard-agent service install --config \"$AGENT_CONFIG\"" >&2
+      SERVICE_FAILED=1
+    fi
+  elif service_restart_needed; then
+    # Updating an already-enrolled endpoint must make the new binary live now,
+    # not at the next reboot. `service install` rewrites the unit/plist/task
+    # and restarts it on the updated executable.
+    echo
+    stage "restarting the background service on ${VERSION}"
+    if "$BIN_DIR/clanker-guard-agent" service install --config "$AGENT_CONFIG"; then
+      echo "  service restarted; the endpoint will report version ${VERSION} without a reboot"
+    else
+      echo "error: ${VERSION} is installed, but the background service did not restart" >&2
+      echo "  run: $BIN_DIR/clanker-guard-agent service install --config \"$AGENT_CONFIG\"" >&2
+      SERVICE_FAILED=1
+    fi
   else
-    echo "  warning: could not install a service on this system" >&2
-    echo "  the endpoint stays offline until you run: $BIN_DIR/clanker-guard-agent watch" >&2
+    echo
+    echo "note: no background service installed (not enrolled); this endpoint is local-only" >&2
+    echo "      until you enroll it with --server URL --enroll-token TOKEN" >&2
   fi
-else
+elif [ "$SERVICE" = "0" ]; then
   echo
   echo "note: no service installed (--no-service); this endpoint is reachable only while" >&2
   echo "      you run: $BIN_DIR/clanker-guard-agent watch" >&2
@@ -352,6 +386,12 @@ stage "installation complete"
 echo "  The dashboard shows this endpoint after its first check-in, usually"
 echo "  within a minute. Watch progress any time with:"
 echo "    clanker-guard-agent logs"
+
+# A failed service restart on an update is not a scan outcome: the new binary
+# is on disk but the endpoint is still running the old build or is offline.
+if [ "$SERVICE_FAILED" = "1" ]; then
+  exit 4
+fi
 
 # Findings (2) and reduced coverage (4) are scan outcomes, not install failures,
 # but the exit code must still carry them for scripted callers.

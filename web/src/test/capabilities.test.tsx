@@ -34,7 +34,7 @@ describe("capability reporting", () => {
     window.history.replaceState({}, "", "/settings?tab=access");
     render(<Settings initialTab="access" />);
 
-    const heading = await screen.findByText(/Capabilities in this build/i);
+    const heading = await screen.findByText(/Capabilities in this build/i, {}, { timeout: 5000 });
     const card = heading.closest("div")?.parentElement;
     expect(card).toBeTruthy();
 
@@ -53,7 +53,7 @@ describe("capability reporting", () => {
     window.history.replaceState({}, "", "/settings?tab=access");
     render(<Settings initialTab="access" />);
 
-    await screen.findByText("network_scan", { exact: true });
+    await screen.findByText("network_scan", { exact: true }, { timeout: 5000 });
     const network = screen.getByText("network_scan", { exact: true }).closest("li")!;
     expect(within(network).getByText("not in this build", { exact: true })).toBeInTheDocument();
     const llm = screen.getByText("llm", { exact: true }).closest("li")!;

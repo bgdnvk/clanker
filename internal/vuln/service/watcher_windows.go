@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"github.com/bgdnvk/clanker/internal/vuln/agent"
 )
 
 // DETACHED_PROCESS is not exported by the syscall package; it is the flag that matters
@@ -27,7 +29,7 @@ func startWatcherDetached(exePath, configPath string) error {
 	// Launch through conhost --headless so the watcher and every child process it runs
 	// (PowerShell inventory, scanners) share a hidden console rather than a visible
 	// Windows Terminal window.
-	cmd := exec.Command(windowsHeadlessConhost(), "--headless", exePath, "watch", "--config", configPath) // #nosec G204 -- exePath is the installed agent binary and configPath its enrollment file; conhost is the Windows system launcher
+	cmd := exec.Command(windowsHeadlessConhost(), "--headless", exePath, "watch", "--config", configPath, "--lock-wait="+agent.WatcherRestartLockWait) // #nosec G204 -- exePath is the installed agent binary and configPath its enrollment file; conhost is the Windows system launcher
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: detachedProcess | syscall.CREATE_NEW_PROCESS_GROUP,
 		HideWindow:    true,

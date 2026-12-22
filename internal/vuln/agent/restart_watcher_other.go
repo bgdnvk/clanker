@@ -8,7 +8,7 @@ import (
 )
 
 func newWatcherCommand(exePath, configPath string) *exec.Cmd {
-	return exec.Command(exePath, "watch", "--config", configPath) // #nosec G204 -- exePath is the installed agent binary; arguments are fixed
+	return exec.Command(exePath, "watch", "--config", configPath, "--lock-wait="+WatcherRestartLockWait) // #nosec G204 -- exePath is the installed agent binary; arguments are fixed
 }
 
 func detachedProcAttr() *syscall.SysProcAttr {

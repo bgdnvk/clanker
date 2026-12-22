@@ -22,7 +22,7 @@ func windowsHeadlessConhost() string {
 }
 
 func newWatcherCommand(exePath, configPath string) *exec.Cmd {
-	return exec.Command(windowsHeadlessConhost(), "--headless", exePath, "watch", "--config", configPath) // #nosec G204 -- exePath is the installed agent binary and configPath its enrollment file; conhost is the Windows system launcher
+	return exec.Command(windowsHeadlessConhost(), "--headless", exePath, "watch", "--config", configPath, "--lock-wait="+WatcherRestartLockWait) // #nosec G204 -- exePath is the installed agent binary and configPath its enrollment file; conhost is the Windows system launcher
 }
 
 func detachedProcAttr() *syscall.SysProcAttr {

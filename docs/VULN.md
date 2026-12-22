@@ -289,10 +289,15 @@ report, it cannot ask the endpoint to do anything.
   against a pinned public key over HTTPS; the Linux/macOS installer fails closed
   when the signature is missing (there is no unsigned or per-artifact checksum
   fallback), and `scripts/build-agent-release.sh` refuses to build unsigned.
-- **Self-update**: the agent can replace itself, but only from the pinned
-  signed release origin (Ed25519 + SHA-256 verified, atomic swap, watcher
-  restart). Opt-in per endpoint (`enroll --auto-update`); `clanker-guard-agent
-  update` works on demand. The server is never part of the update path — it
+- **Self-update and in-place upgrades**: the agent can replace itself, but only
+  from the pinned signed release origin (Ed25519 + SHA-256 verified, atomic
+  swap). Installing an update or running `clanker-guard-agent update` restarts
+  the installed service on the new binary immediately; an unmanaged watcher
+  hands over to a lock-aware replacement, which announces its version on
+  startup so the dashboard updates without waiting for a scan. No reboot or
+  logout is required. Hosts on 0.4.29 or older need the installer once to pick
+  up this handover behavior. Auto-update is opt-in per endpoint
+  (`enroll --auto-update`); the server is never part of the update path — it
   cannot serve or request an update, and dev builds never self-update.
 - **Still not implemented**: mTLS with per-agent certificates and OS keychain
   credential storage (DPAPI/Keychain). Intelligence snapshots are pulled by
@@ -324,7 +329,12 @@ the content so repeated exports diff cleanly.
 
 Installation: enrolling installs a background service (systemd user unit for a regular account, system unit when run as root /
 LaunchAgent / logon task) so the endpoint stays reachable; `--no-service` opts out
-and nothing is installed beyond the binary. The installed watcher never leaves a
+and nothing is installed beyond the binary. Upgrading an already-enrolled endpoint
+reruns the installer without needing `--server` (or, on 0.4.30+, runs
+`clanker-guard-agent update`): the binary is verified and replaced, the service is
+refreshed and restarted on the new executable, and the watcher announces its new
+version at startup. No reboot or logout is needed, and an upgrade no longer leaves
+the previous build running from memory. The installed watcher never leaves a
 terminal window behind on Windows: it is started detached, and a console it owns
 (one the logon task created) is hidden once the agent is running — a console it
 shares with a person running `watch` by hand is left alone.
@@ -528,20 +538,20 @@ clanker vuln sbom export --output sbom.json   # CycloneDX 1.5 export
 ## 11. Release process for the agent
 
 ```bash
-./scripts/build-agent-release.sh 0.4.29      # linux/darwin/windows × amd64/arm64
-# -> dist/v0.4.29/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
+./scripts/build-agent-release.sh 0.4.30      # linux/darwin/windows × amd64/arm64
+# -> dist/v0.4.30/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
 ```
 
 The agent version is tracked in `AGENT_VERSION`; omit the argument to use it.
-Publish the directory as a release (tag `v0.4.29`) under
-`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.29`.
+Publish the directory as a release (tag `v0.4.30`) under
+`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30`.
 The installers default to that base URL and verify the published checksum before
 installing. On Linux/macOS, `curl` is a prerequisite (the installer fails its
 preflight before writing anything if `curl` is missing; `openssl` and
 `sha256sum`/`shasum` are also required for signature and checksum verification):
 
 ```bash
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.29/install-agent.sh | bash -s -- --version 0.4.29
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30/install-agent.sh | bash -s -- --version 0.4.30
 ```
 
 Verified locally in this build: install from a release base directory, version

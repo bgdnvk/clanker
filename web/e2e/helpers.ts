@@ -27,9 +27,10 @@ export function trackIssues(page: Page): PageIssues {
   page.on("requestfailed", (req) => {
     // Aborted navigations and unmounted useAsync fetches are normal SPA
     // behaviour; browsers word the cancellation differently (Chromium
-    // net::ERR_ABORTED, WebKit "Load request cancelled").
+    // net::ERR_ABORTED, Firefox NS_BINDING_ABORTED, WebKit "Load request
+    // cancelled").
     const failure = req.failure()?.errorText ?? "";
-    if (/ERR_ABORTED|Load request cancelled|canceled|cancelled/i.test(failure)) return;
+    if (/ERR_ABORTED|NS_BINDING_ABORTED|Load request cancelled|canceled|cancelled/i.test(failure)) return;
     issues.failedRequests.push(`${req.method()} ${new URL(req.url()).pathname}: ${req.failure()?.errorText}`);
   });
   return issues;

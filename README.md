@@ -146,13 +146,13 @@ installers are published at
 # verifies the published SHA-256 and signature, enrolls, scans and reports back
 # (paste the command from Settings → Agents: it carries --server and the
 # enrollment token for your dashboard)
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.29/install-agent.sh \
-  | bash -s -- --version 0.4.29 --server http://<dashboard>:8787 --enroll-token <token> --watch
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30/install-agent.sh \
+  | bash -s -- --version 0.4.30 --server http://<dashboard>:8787 --enroll-token <token> --watch
 
 # Windows (PowerShell)
-iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.29/install-agent.ps1 `
+iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30/install-agent.ps1 `
   -OutFile "$env:TEMP\install-agent.ps1" -UseBasicParsing
-& "$env:TEMP\install-agent.ps1" -Version 0.4.29 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
+& "$env:TEMP\install-agent.ps1" -Version 0.4.30 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
 ```
 
 An installed endpoint enrolls once (exchanging the enrollment token for its own
@@ -164,7 +164,13 @@ else, and the server cannot send it commands beyond "run a scan now".
 The installer adds a background service (systemd unit — user unit for a normal
 account, system unit when run as root — LaunchAgent or a logon task) so nothing
 has to be scheduled by hand; `--no-service` skips that, and
-`clanker-guard-agent uninstall --yes` stops and removes the service too. `--watch` (or running `clanker-guard-agent watch` later) leaves the
+`clanker-guard-agent uninstall --yes` stops and removes the service too. Upgrading
+an already-enrolled endpoint does not require a reboot: rerun the installer (with
+or without `--server`), or on 0.4.30+ run `clanker-guard-agent update`, and the
+background service or running watcher is replaced and restarted on the new binary
+immediately; the new version announces itself on startup and the dashboard updates
+without waiting for a scan. Hosts still on 0.4.29 or older need the installer once
+to pick up this handover behavior. `--watch` (or running `clanker-guard-agent watch` later) leaves the
 endpoint available for dashboard-requested scans (New scan → **Endpoint Scan**): the
 agent holds a request open, so a scan starts the moment it is requested and the
 dashboard can tell online (reachable) from offline (unreachable) — while the server
@@ -175,9 +181,9 @@ Point the dashboard at the same host to show these commands in Settings → Agen
 ```bash
 # the dashboard advertises cmd.Version as the agent version, so stamp it to match
 # the published tag when building (a default build reports "dev")
-go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.15.65" -o bin/clanker .
+go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.15.66" -o bin/clanker .
 
-CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.29 \
+CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30 \
   clanker vuln serve --listen 127.0.0.1:8787 --web-dir web/dist
 ```
 
