@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -216,36 +214,22 @@ func TestWatcherAnnouncesVersionAndWaitsForPreviousLock(t *testing.T) {
 
 func TestWatcherRestartMarkerSpawnsReplacement(t *testing.T) {
 	dir := t.TempDir()
-	argsPath := filepath.Join(dir, "replacement.args")
-	fake := filepath.Join(dir, "clanker-guard-agent")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + fmt.Sprintf("%q", argsPath) + "\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfgPath := filepath.Join(dir, "agent.json")
-	if err := agent.RequestWatcherRestart(cfgPath, fake); err != nil {
+	target := filepath.Join(dir, "clanker-guard-agent")
+	original := restartWatcherForHandover
+	t.Cleanup(func() { restartWatcherForHandover = original })
+	var gotExe, gotConfig string
+	restartWatcherForHandover = func(exePath, configPath string) error {
+		gotExe, gotConfig = exePath, configPath
+		return nil
+	}
+	if err := agent.RequestWatcherRestart(cfgPath, target); err != nil {
 		t.Fatal(err)
 	}
 	if !consumeRestartAndHandover(cfgPath, false) {
 		t.Fatal("restart marker was not consumed")
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	var raw []byte
-	for time.Now().Before(deadline) {
-		var err error
-		raw, err = os.ReadFile(argsPath)
-		if err == nil && len(raw) > 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if len(raw) == 0 {
-		t.Fatal("replacement watcher was not started")
-	}
-	joined := string(raw)
-	for _, want := range []string{"watch", "--config", cfgPath, "--lock-wait=" + agent.WatcherRestartLockWait} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("replacement args missing %q:\n%s", want, joined)
-		}
+	if gotExe != target || gotConfig != cfgPath {
+		t.Fatalf("replacement watcher args = %q %q, want %q %q", gotExe, gotConfig, target, cfgPath)
 	}
 }

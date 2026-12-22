@@ -188,6 +188,10 @@ func cmdWatch(args []string) int {
 	}
 }
 
+// restartWatcherForHandover is a seam for tests; production starts the real
+// replacement watcher detached.
+var restartWatcherForHandover = agent.RestartWatcherDetached
+
 // consumeRestartAndHandover handles an update request written while this
 // watcher is running. It starts the replacement binary with a lock wait, then
 // returns so this process exits and releases the watch lock. The replacement
@@ -211,7 +215,7 @@ func consumeRestartAndHandover(configPath string, once bool) bool {
 		fmt.Fprintln(os.Stderr, "warning: restart requested but the replacement binary path is unknown")
 		return true
 	}
-	if err := agent.RestartWatcherDetached(target, configPath); err != nil {
+	if err := restartWatcherForHandover(target, configPath); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: restart requested but the replacement watcher did not start: %v\n", err)
 		agent.AppendLog("restart handover failed: %v", err)
 	}

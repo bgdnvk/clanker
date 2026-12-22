@@ -56,7 +56,7 @@ Latest local results (2026-12-22, server `0.15.66`, agent `0.4.30`):
 
 - **Go:** all packages pass (`go test ./... -count=1`), including 2,037 top-level
   tests and the agent/service update-handover and restart regression tests.
-- **Web unit tests (0.15.65 baseline, unchanged UI code):** **40 files / 174 tests passed** (`npx vitest run --maxWorkers=2`).
+- **Web unit tests:** **40 files / 174 tests passed** (`npx vitest run --maxWorkers=2`) after the jsdom 28.1 security upgrade; `npm audit --audit-level=high` reports 0 vulnerabilities.
 - **Playwright Chromium full suite (0.15.65 baseline, unchanged UI code):** **156 passed, 0 skipped** (including the
   deterministic improvement proposal, findings-cap disclosure, profile menu and
   endpoint scan-job timeline tests).
