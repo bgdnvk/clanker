@@ -259,6 +259,15 @@ describe("fleet permissions", () => {
     expect(await screen.findByRole("button", { name: /New enrollment token/i })).toBeInTheDocument();
   });
 
+  it("places the server's own endpoint card at the bottom of the fleet", async () => {
+    mockAgents();
+    render(<Fleet />);
+    await screen.findByRole("table", { name: /Enrolled endpoints/i });
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings[headings.length - 1]).toBe("This endpoint");
+    expect(headings.indexOf("This endpoint")).toBeGreaterThan(headings.indexOf("Endpoints reporting assessments"));
+  });
+
   it("hides token minting and destructive actions from read-only viewers", async () => {
     mockAgents({ permissions: { read: true, write: false, admin: false } });
     render(<Fleet />);

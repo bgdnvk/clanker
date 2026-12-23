@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Clanker Guard API
-  version: 0.15.68
+  version: 0.15.69
   description: >
     Contract for the Clanker Guard dashboard API. The web client's read fields
     are tracked in web/src/lib/contract-fields.json and checked against live
