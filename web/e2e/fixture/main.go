@@ -65,6 +65,14 @@ func build(path string) error {
 	if err := store.RecordSyncAt(ctx, "EPSS", 2, "fixture", now); err != nil {
 		return err
 	}
+	// A non-matching sentinel advisory keeps the fixture's offline local scan
+	// valid without changing any package verdict.
+	if err := store.SaveAdvisories(ctx, []intel.Advisory{{
+		ID: "FIXTURE-OSV-1", Source: "OSV", Summary: "Fixture sentinel advisory",
+		FetchedAt: now,
+	}}); err != nil {
+		return err
+	}
 	if err := nvd.EnsureSchema(store.DB()); err != nil {
 		return err
 	}

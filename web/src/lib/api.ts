@@ -773,6 +773,116 @@ export interface EnrolledAgent {
   task?: AgentTask;
 }
 
+export interface ScanTargetTask {
+  id: string;
+  agent_id: string;
+  kind: string;
+  status: "queued" | "running" | "done" | "failed";
+  requested_at: string;
+  started_at?: string;
+  finished_at?: string;
+  note?: string;
+  report_id?: string;
+}
+
+export interface ScanTarget {
+  agent_id: string;
+  host: string;
+  ip_address?: string;
+  os: string;
+  os_version?: string;
+  group: string;
+  tags: string[];
+  online: boolean;
+  watching: boolean;
+  agent_state: string;
+  agent_version?: string;
+  last_scan?: string;
+  scan_status: "never" | "completed" | "failed" | "scanning" | "queued";
+  findings: number;
+  actionable: number;
+  critical: number;
+  high: number;
+  kev: number;
+  severity: "critical" | "high" | "medium" | "low" | "none";
+  stale: boolean;
+  task?: ScanTargetTask;
+}
+
+export interface ScanTargetFacet {
+  value: string;
+  count: number;
+}
+
+export interface ScanTargetsResponse {
+  items: ScanTarget[];
+  total: number;
+  all_total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  facets: {
+    os: ScanTargetFacet[];
+    groups: ScanTargetFacet[];
+    tags: ScanTargetFacet[];
+    scan_statuses: ScanTargetFacet[];
+  };
+}
+
+export interface ScanTargetQuery {
+  q?: string;
+  os?: string;
+  group?: string;
+  tag?: string;
+  connectivity?: string;
+  last_scan?: string;
+  severity?: string;
+  scan_status?: string;
+  sort?: string;
+  order?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface ScanTargetSummary {
+  total: number;
+  online: number;
+  offline: number;
+  scanning: number;
+  queued: number;
+  failed: number;
+  never_scanned: number;
+  with_findings: number;
+  critical: number;
+  high: number;
+  critical_or_high: number;
+  unavailable: number;
+  sample_hosts: string[];
+}
+
+export interface ScanBatchResponse {
+  accepted: { agent_id: string; task_id: string; created: boolean }[];
+  errors: { agent_id: string; message: string }[];
+  created: number;
+  already_pending: number;
+  failed: number;
+}
+
+export interface AgentTaskStatus {
+  agent_id: string;
+  host: string;
+  os?: string;
+  online: boolean;
+  watching: boolean;
+  state: string;
+  phase?: string;
+  percent?: number;
+  task_id: string;
+  status: "queued" | "running" | "done" | "failed";
+  report_id?: string;
+  note?: string;
+}
+
 export interface AgentsResponse {
   local: { host: string; version: string; cache_path: string; platform: string; installed: boolean; last_scan?: string };
   endpoints: {
@@ -1508,8 +1618,29 @@ export const api = {
     request<{ agent: EnrolledAgent; tasks?: AgentTask[]; events: { at: string; state: string; phase: string; percent: number; message: string }[] }>(
       `/api/agents/${encodeURIComponent(id)}/events`,
     ),
+  scanTargets: (params: ScanTargetQuery = {}) =>
+    request<ScanTargetsResponse>(`/api/scan-targets${qs(params as Record<string, string | number | boolean | undefined>)}`),
+  scanTargetIds: (params: ScanTargetQuery = {}) =>
+    request<{ ids: string[]; total: number }>(
+      `/api/scan-targets${qs({ ...params, ids_only: 1 } as Record<string, string | number | boolean | undefined>)}`,
+    ),
+  scanTargetSummary: (agentIds: string[]) =>
+    request<ScanTargetSummary>("/api/scan-targets/summary", {
+      method: "POST",
+      body: JSON.stringify({ agent_ids: agentIds }),
+    }),
   queueAgentScan: (id: string) =>
     request<{ task: AgentTask; created: boolean }>(`/api/agents/${encodeURIComponent(id)}/scan`, { method: "POST" }),
+  queueAgentScanBatch: (agentIds: string[]) =>
+    request<ScanBatchResponse>("/api/agents/scan-batch", {
+      method: "POST",
+      body: JSON.stringify({ agent_ids: agentIds }),
+    }),
+  agentTaskStatus: (taskIds: string[]) =>
+    request<{ items: AgentTaskStatus[] }>("/api/agents/scan-status", {
+      method: "POST",
+      body: JSON.stringify({ task_ids: taskIds }),
+    }),
   cancelAgentScan: (id: string, taskId: string) =>
     request<{ cancelled: number }>(`/api/agents/${encodeURIComponent(id)}/scan/cancel?task_id=${encodeURIComponent(taskId)}`, { method: "POST" }),
   revokeAgent: (id: string) =>

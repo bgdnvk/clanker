@@ -283,6 +283,17 @@ report, it cannot ask the endpoint to do anything.
   requests without the header during a rolling upgrade; an explicitly
   incompatible version receives HTTP 426 with the supported range and upgrade
   guidance instead of silently dropping fields.
+- **Bulk endpoint scans**: the New Scan target selector is backed by
+  `GET /api/scan-targets` (server-side search by hostname/IP, OS, ownership group,
+  tags, agent connectivity, last scan, vulnerability severity, scan status,
+  sorting and pagination; `ids_only=1` resolves every matching endpoint across all
+  pages). `POST /api/scan-targets/summary` returns the review summary for up to
+  10,000 selected endpoints, `POST /api/agents/scan-status` provides bounded
+  queued-task status polling, and `POST /api/agents/scan-batch` queues up to 10,000
+  endpoints in one request while preserving the existing one-pending-scan-per-
+  endpoint rule (duplicates return the existing task rather than stacking work).
+  Queueing requires write permission; target reads and summaries require read
+  permission.
 - **Lifecycle**: `service install|uninstall|start|stop|restart|status` and `doctor`
   (binary, enrollment, transport, server, credential, service, cache, queue).
 - **Signed releases**: `SHA256SUMS.sig` (Ed25519) is verified by the installer

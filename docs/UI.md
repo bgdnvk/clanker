@@ -89,6 +89,16 @@ The sidebar has one list of six workflow destinations in order, plus Administrat
   ownership is the first step of assignment, not a separate product.
 * Fleet owns endpoint agents: enrollment commands and token minting, live activity,
   online/offline state, revocation and the hosts that have reported assessments.
+* Endpoint scanning uses server-side target pages and selection: `/api/scan-targets`
+  returns filtered, sorted pages (25/50/100 rows) plus facets; **Select all filtered
+  results** and quick selections resolve every matching endpoint ID across all pages
+  through `ids_only=1`, and `POST /api/agents/scan-batch` queues the chosen endpoints
+  in bounded chunks with per-endpoint errors and one pending task per endpoint.
+  Selections survive pagination, filter changes and stepping back from Review.
+  Asset groups come from the ownership team; tags are the ownership attributes
+  (`environment:`, `service:`, `criticality:`, `exposure:`). Filters, sorting and
+  pagination are performed by the server, so a 10,000-endpoint fleet does not
+  enumerate every row in the browser.
 * Findings is the evidence list; the drawer leads with the verdict and the decision, and the
   raw evidence, confidence reasoning and references are one click away.
 * Administration holds configuration and governance. Account management is admin-only in the
@@ -117,7 +127,7 @@ without leaving the page.
 | **Assets** | Which endpoints are assessed and how bad is each? | filter by OS / finding / scan age; stale badge; links to detail |
 | **Asset detail** | What is on this host and what applies to it? | **Vulnerability Trends** chart (immutable complete-scan snapshots; range controls, severity legend toggles, hover tooltip, report link), findings, packages (progressively disclosed), coverage, skipped checks, scan history |
 | **Findings** (was Vulnerabilities) | What should I fix, and how sure are we? | filters (severity, applicability, KEV, fix availability, asset, text), sort by remediation priority; evidence panel with confidence, reasons to raise/lower, references |
-| **New scan** | How do I run an assessment? | three steps and four types: **Local System**, Network (scope + authorisation), Software/Container, and **Endpoint Scan** (dispatches to an enrolled agent at once when it is online; a request for an unreachable endpoint stays queued and is shown as such) |
+| **New scan** | How do I run an assessment? | three steps and four types: **Local System**, Network (scope + authorisation), Software/Container, and **Endpoint Scan** with a paginated, server-filtered target selector (hostname/IP search; OS, group, tag, connectivity, last-scan, severity and scan-status filters; sorting; quick selections; cross-page Select all filtered results; sticky selection toolbar and review summary) |
 | **Scans** | What ran, what is running, what failed? | live stage + percent for server and endpoint scans, cancel, report links, history; feed-sync jobs are excluded from scan jobs |
 | **Reports** | What did the assessment conclude? | stored reports, JSON/Markdown/SARIF/HTML export, evidence preserved; **software inventory** export (CSV asset list + CycloneDX SBOM) per host, and one environment-wide CSV across every assessed host |
 | **Remediation** | Who owes what, by when, and which upgrade closes it? | work items derived from findings: team, owner, state, SLA due date, overdue flag; filter by team/state/overdue; **My work** scopes the queue to the signed-in operator and each row can be claimed; automated execution is reported as unavailable rather than offered |

@@ -30,3 +30,14 @@ every response includes `X-Request-ID` matching the structured access log.
 `GET /api/audit/export?format=jsonl` returns newline-delimited signed audit
 entries with `X-Guard-Audit-Signature` and `X-Guard-Audit-Head-Hash`;
 see [OBSERVABILITY.md](OBSERVABILITY.md).
+
+Bulk endpoint scan selection: `GET /api/scan-targets` returns a server-filtered,
+sorted page (`items`, `total`, `all_total`, `page`, `page_size`, `pages`,
+`facets`); `ids_only=1` returns `ids` and `total` for every matching endpoint.
+`POST /api/scan-targets/summary` (read permission) summarises up to 10,000
+selected agent IDs for the Review step. `POST /api/agents/scan-batch` (write
+permission) queues up to 10,000 endpoints, de-duplicates IDs and returns
+`accepted`/`errors` with `created`, `already_pending` and `failed` counts.
+`POST /api/agents/scan-status` (read permission) returns compact status rows for
+up to 10,000 tasks. The selectors read `/api/scan-targets` fields declared in
+`contract-fields.json`.

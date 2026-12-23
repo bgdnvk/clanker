@@ -55,6 +55,10 @@ func requiredPermission(r *http.Request) auth.Permission {
 		// Starting or cancelling intelligence synchronization changes the
 		// assessment substrate; read-only users see the status only.
 		return auth.PermAdmin
+	case path == "/api/scan-targets/summary", path == "/api/agents/scan-status":
+		// A read-only summary over a caller-supplied selection; POST keeps a
+		// large selection out of the URL without granting write authority.
+		return auth.PermRead
 	case path == "/api/agents/enroll-token" || strings.HasPrefix(path, "/api/agents/enroll-token/"):
 		// Minting an enrollment token creates a credential for a new machine.
 		return auth.PermAdmin

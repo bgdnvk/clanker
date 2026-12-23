@@ -21,7 +21,7 @@ go test ./internal/vuln/... ./cmd/...
 cd web && npm run build && cd ..
 
 # 2. deploy to docker4 (builds static binary + UI, ships, restarts, verifies)
-./scripts/deploy-docker4.sh --version 0.15.69 \
+./scripts/deploy-docker4.sh --version 0.15.70 \
     --release-base https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31
 
 # 3. verify from the inside and the outside
@@ -39,7 +39,7 @@ version you asked for, `/login` is 200 and `/api/agents` is 401. It can also do
 steps 2–4 in one go:
 
 ```bash
-./scripts/deploy-docker4.sh --version 0.15.69 --commit "fix: ..." --push
+./scripts/deploy-docker4.sh --version 0.15.70 --commit "fix: ..." --push
 ```
 
 ## What the container is

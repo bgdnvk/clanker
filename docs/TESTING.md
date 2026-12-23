@@ -43,6 +43,7 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `vulnerabilities.spec.ts` | table matches the API and is risk-sorted; severity/KEV filters + URL state; result-cap disclosure; `?q=` deep link; detail panel evidence/uncertainty/NVD link; feedback verification (supported *and* unsupported paths) and history persistence; confirm-without-rewrite |
 | `assets.spec.ts` | inventory parity; search + filters; detail (packages disclosure, coverage, history); unknown asset error; long host names |
 | `scans.spec.ts` | three-step flow; network blocked with a reason; **real scan** with server progress, report link, one job per submit; cancellation stops the scan and stores no report |
+| `scan-selection.spec.ts` | Endpoint Scan target selector at **300 / 1,000 / 10,000 assets**: server pagination, filtering, sorting, cross-page quick selection, selection persistence, exact batch submission bodies, IP/severity/connectivity filters and an explicit target-load error state |
 | `reports.spec.ts` | list/report parity; JSON/SARIF/Markdown/HTML validity; **authenticated downloads**; unknown report; "not a statement that the environment is secure" |
 | `settings.spec.ts` | four tabs; policy persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback |
 | `modes.spec.ts` | network: authorisation gate, authorised loopback scan with scope recorded and distro builds never confirmed, expired scope rejected; software: document path scan, SBOM correlation, unsupported document rejected |
@@ -52,20 +53,21 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `responsive.spec.ts` | 1920/1366/768/390/320 × five pages: no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest local results (2026-12-23, server `0.15.67`, agent `0.4.30`):
+Latest local results (2026-12-23, server `0.15.70`, agent `0.4.31`):
 
-- **Go:** all packages pass (`go test ./... -count=1`), including 2,037 top-level
-  tests and the agent/service update-handover and restart regression tests; the
-  Fleet navigation change re-ran `go test ./internal/vuln/api ./cmd -count=1`
-  and `go vet ./internal/vuln/api ./cmd`.
-- **Web unit tests:** **40 files / 176 tests passed** (`npx vitest run --maxWorkers=2`) after the jsdom 28.1 security upgrade; `npm audit --audit-level=high` reports 0 vulnerabilities.
-- **Playwright Chromium full suite:** **157 passed, 0 skipped** (including the
-  top-level Fleet screen, old settings-tab redirect, role-gated fleet actions,
-  deterministic improvement proposal, findings-cap disclosure, profile menu and
-  endpoint scan-job timeline tests).
-- **WebKit stability:** 10/10 consecutive `/reports` list runs passed.
-- TypeScript/lint (`npm run lint`), production build, `go vet`, gosec (CI scope
-  0 issues), shell installer/deploy/workflow/docs-consistency checks passed.
+- **Go:** all packages pass (`go test ./... -count=1`), including the new
+  scan-target 300 / 1,000 / 10,000 pagination, batch-queue and permission tests
+  (`internal/vuln/api` 128.6s, `internal/vuln/fleet` 9.9s).
+- **Web unit tests:** **41 files / 183 tests passed** (`npx vitest run --maxWorkers=2`),
+  including the bulk-selection, chunked batch-queue fallback and status-polling tests.
+- **Playwright Chromium full suite:** **162 passed, 0 skipped** (including the
+  new `scan-selection.spec.ts` cases at 300, 1,000 and 10,000 assets, exact
+  submitted target sets, filter/sort selection persistence and target-load error);
+  this also exercised the deterministic offline local scan after the fixture
+  gained a non-matching sentinel advisory.
+- TypeScript/lint (`npm run lint`), production build and docs/version consistency
+  passed locally; `go vet`, gosec, shell installer/deploy/workflow checks and the
+  full Chromium/Firefox/WebKit matrix run in CI.
 - CI runs the complete browser suite for Chromium, Firefox and WebKit; see the
   latest green PR/master run for the current browser matrix evidence.
 

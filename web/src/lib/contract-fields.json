@@ -13,6 +13,11 @@
     },
     {
       "method": "GET",
+      "path": "/api/scan-targets",
+      "fields": ["items", "total", "all_total", "page", "page_size", "pages", "facets"]
+    },
+    {
+      "method": "GET",
       "path": "/api/settings",
       "fields": ["policy", "offline_default", "release_base", "operations", "webhook_secret_set", "capabilities", "cache_path", "tool_version"]
     },

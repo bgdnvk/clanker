@@ -181,7 +181,7 @@ Point the dashboard at the same host to show these commands in Fleet:
 ```bash
 # the dashboard advertises cmd.Version as the agent version, so stamp it to match
 # the published tag when building (a default build reports "dev")
-go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.15.69" -o bin/clanker .
+go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.15.70" -o bin/clanker .
 
 CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31 \
   clanker vuln serve --listen 127.0.0.1:8787 --web-dir web/dist

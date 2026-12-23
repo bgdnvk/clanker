@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Clanker Guard API
-  version: 0.15.69
+  version: 0.15.70
   description: >
     Contract for the Clanker Guard dashboard API. The web client's read fields
     are tracked in web/src/lib/contract-fields.json and checked against live
@@ -45,6 +45,22 @@ paths:
     get:
       summary: Fleet enrollment, install commands and endpoint inventory
       responses: { "200": { description: AgentsResponse } }
+  /api/scan-targets:
+    get:
+      summary: Server-filtered scan target page (q, os, group, tag, connectivity, last_scan, severity, scan_status, sort, order, page, page_size, ids_only)
+      responses: { "200": { description: ScanTargetsResponse } }
+  /api/scan-targets/summary:
+    post:
+      summary: Summary of selected scan targets for the review step (read permission)
+      responses: { "200": { description: ScanTargetSummary } }
+  /api/agents/scan-batch:
+    post:
+      summary: Queue scans for up to 10,000 endpoints with de-duplication (write permission)
+      responses: { "200": { description: ScanBatchResponse with accepted/errors and created/already_pending/failed counts } }
+  /api/agents/scan-status:
+    post:
+      summary: Compact queued scan task statuses (read permission)
+      responses: { "200": { description: Task status rows } }
   /api/settings:
     get:
       summary: Operational policy and capability settings

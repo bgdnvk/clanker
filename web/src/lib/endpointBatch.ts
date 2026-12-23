@@ -1,22 +1,69 @@
-import type { AgentTask, EnrolledAgent } from "./api";
+import { ApiError, type AgentTask, type AgentTaskStatus, type EnrolledAgent, type ScanBatchResponse } from "./api";
 
 export type EndpointBatch = {
   accepted: { agentId: string; taskId: string }[];
   errors: { agentId: string; message: string }[];
 };
 
+const BATCH_CHUNK = 500;
+
+/**
+ * Queue one or many endpoint scans. When the server exposes the batch endpoint
+ * the selection is sent in bounded chunks instead of one request per endpoint;
+ * older servers fall back to the single-endpoint route.
+ */
 export async function queueBatch(
   ids: string[],
-  queue: (id: string) => Promise<{ task: Pick<AgentTask, "id" | "agent_id"> }>,
+  queue: (id: string) => Promise<{ task: Pick<AgentTask, "id" | "agent_id">; created?: boolean }>,
+  queueMany?: (ids: string[]) => Promise<ScanBatchResponse>,
 ): Promise<EndpointBatch> {
   const result: EndpointBatch = { accepted: [], errors: [] };
-  for (const agentId of ids) {
+  const unique = Array.from(new Set(ids));
+  if (!queueMany) {
+    for (const agentId of unique) {
+      try {
+        const { task } = await queue(agentId);
+        if (!task?.id || task.agent_id !== agentId) throw new Error("The server did not confirm this request.");
+        result.accepted.push({ agentId, taskId: task.id });
+      } catch (err) {
+        result.errors.push({ agentId, message: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return result;
+  }
+  for (let start = 0; start < unique.length; start += BATCH_CHUNK) {
+    const chunk = unique.slice(start, start + BATCH_CHUNK);
     try {
-      const { task } = await queue(agentId);
-      if (!task?.id || task.agent_id !== agentId) throw new Error("The server did not confirm this request.");
-      result.accepted.push({ agentId, taskId: task.id });
+      const response = await queueMany(chunk);
+      if (!response || !Array.isArray(response.accepted) || !Array.isArray(response.errors)) {
+        throw new Error("The server did not return a batch result.");
+      }
+      for (const item of response.accepted) {
+        if (!item?.agent_id || !item?.task_id) {
+          result.errors.push({ agentId: item?.agent_id ?? "unknown", message: "The server did not confirm this request." });
+          continue;
+        }
+        result.accepted.push({ agentId: item.agent_id, taskId: item.task_id });
+      }
+      for (const item of response.errors) {
+        result.errors.push({ agentId: item.agent_id, message: item.message || "Request failed" });
+      }
     } catch (err) {
-      result.errors.push({ agentId, message: err instanceof Error ? err.message : String(err) });
+      const missing = err instanceof ApiError && [404, 405, 501].includes(err.status);
+      if (missing) {
+        for (const agentId of chunk) {
+          try {
+            const { task } = await queue(agentId);
+            if (!task?.id || task.agent_id !== agentId) throw new Error("The server did not confirm this request.");
+            result.accepted.push({ agentId, taskId: task.id });
+          } catch (singleErr) {
+            result.errors.push({ agentId, message: singleErr instanceof Error ? singleErr.message : String(singleErr) });
+          }
+        }
+      } else {
+        const message = err instanceof Error ? err.message : String(err);
+        for (const agentId of chunk) result.errors.push({ agentId, message });
+      }
     }
   }
   return result;
@@ -88,4 +135,73 @@ export function batchSummary(
     };
   }
   return { kind: "finished", text: "Finished. The reports are in Reports and the findings are in Vulnerabilities." };
+}
+
+function queuedAgentFromStatus(item: AgentTaskStatus): EnrolledAgent {
+  return {
+    id: item.agent_id,
+    host: item.host,
+    os: item.os ?? "",
+    version: "",
+    state: (item.state || "enrolled") as EnrolledAgent["state"],
+    phase: item.phase ?? "",
+    percent: item.percent ?? 0,
+    message: item.note ?? "",
+    findings: 0,
+    last_report_id: item.report_id ?? "",
+    enrolled_at: "",
+    online: item.online,
+    watching: item.watching,
+    revoked: false,
+    task: {
+      id: item.task_id,
+      agent_id: item.agent_id,
+      kind: "scan",
+      status: item.status,
+      requested_at: "",
+      report_id: item.report_id,
+      note: item.note,
+    },
+  };
+}
+
+const STATUS_CHUNK = 2000;
+
+// pollBatchStatus updates a large queued batch in bounded requests. Completed
+// receipts are kept from the previous poll, so only outstanding work is asked
+// about again.
+export async function pollBatchStatus(
+  batch: EndpointBatch,
+  previous: EnrolledAgent[],
+  fetchStatus: (taskIds: string[]) => Promise<{ items: AgentTaskStatus[] }>,
+): Promise<EnrolledAgent[]> {
+  const byAgent = new Map<string, EnrolledAgent>();
+  for (const agent of previous) {
+    if (agent.task?.id) byAgent.set(`${agent.id}|${agent.task.id}`, agent);
+  }
+  const pending = batch.accepted.filter((req) => {
+    const prior = byAgent.get(`${req.agentId}|${req.taskId}`);
+    return prior?.task?.status !== "done" && prior?.task?.status !== "failed";
+  });
+  if (pending.length > 0) {
+    const taskIds = pending.map((r) => r.taskId);
+    for (let start = 0; start < taskIds.length; start += STATUS_CHUNK) {
+      const chunk = taskIds.slice(start, start + STATUS_CHUNK);
+      try {
+        const res = await fetchStatus(chunk);
+        for (const item of res.items ?? []) {
+          if (!item.task_id || !item.agent_id) continue;
+          byAgent.set(`${item.agent_id}|${item.task_id}`, queuedAgentFromStatus(item));
+        }
+      } catch {
+        // Retry on the next poll; keep already-known rows.
+      }
+    }
+  }
+  const rows: EnrolledAgent[] = [];
+  for (const req of batch.accepted) {
+    const row = byAgent.get(`${req.agentId}|${req.taskId}`);
+    if (row) rows.push(row);
+  }
+  return rows;
 }

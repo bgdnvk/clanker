@@ -964,10 +964,36 @@ CREATE INDEX IF NOT EXISTS idx_agent_tasks_status ON agent_tasks(agent_id, statu
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_lease ON agent_tasks(status, lease_expires_at);
 `
 
+// QueueScanResult is one endpoint's outcome from a batch scan request.
+type QueueScanResult struct {
+	AgentID string
+	Task    Task
+	Created bool
+	Err     error
+}
+
+// QueueScans queues work for several endpoints while preserving the same
+// one-pending-task-per-endpoint rule as QueueScan. Expired leases are reaped
+// once instead of once per endpoint so a large batch stays bounded.
+func (s *Store) QueueScans(ctx context.Context, agentIDs []string) []QueueScanResult {
+	s.reapExpiredLeases(ctx)
+	out := make([]QueueScanResult, 0, len(agentIDs))
+	for _, id := range agentIDs {
+		task, created, err := s.queueScan(ctx, id)
+		out = append(out, QueueScanResult{AgentID: id, Task: task, Created: created, Err: err})
+	}
+	return out
+}
+
 // QueueScan asks an endpoint for a scan. Re-queueing while one is still pending
 // returns the pending task instead of stacking work: a stuck agent must not
 // accumulate a queue nobody asked for.
 func (s *Store) QueueScan(ctx context.Context, agentID string) (Task, bool, error) {
+	s.reapExpiredLeases(ctx)
+	return s.queueScan(ctx, agentID)
+}
+
+func (s *Store) queueScan(ctx context.Context, agentID string) (Task, bool, error) {
 	agent, err := s.Get(ctx, agentID)
 	if err != nil {
 		return Task{}, false, err
@@ -975,7 +1001,6 @@ func (s *Store) QueueScan(ctx context.Context, agentID string) (Task, bool, erro
 	if agent.Revoked {
 		return Task{}, false, ErrRevoked
 	}
-	s.reapExpiredLeases(ctx)
 	if pending, err := s.pendingTask(ctx, agentID); err != nil {
 		return Task{}, false, err
 	} else if pending != nil {
@@ -1133,6 +1158,32 @@ func (s *Store) Tasks(ctx context.Context, agentID string, limit int) ([]Task, e
 			return nil, err
 		}
 		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// LatestTasks returns the newest task for every endpoint that has one. It is
+// used by scan-target listings so a page of thousands of assets does not issue
+// one query per endpoint.
+func (s *Store) LatestTasks(ctx context.Context) (map[string]Task, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
+		attempts, lease_expires_at FROM (
+		SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
+			attempts, lease_expires_at,
+			ROW_NUMBER() OVER (PARTITION BY agent_id ORDER BY requested_at DESC, rowid DESC) AS rn
+		FROM agent_tasks
+	) WHERE rn = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Task{}
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[t.AgentID] = t
 	}
 	return out, rows.Err()
 }

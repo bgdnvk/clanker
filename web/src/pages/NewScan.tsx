@@ -1,7 +1,9 @@
 import { ArrowRight, AlertTriangle, CheckCircle2, Laptop, Loader2, MonitorSmartphone, Network, Package, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError, downloadReportExport, type EnrolledAgent, type Job } from "../lib/api";
+import { ScanTargetSelector } from "../components/ScanTargetSelector";
 import { navigate } from "../lib/router";
+import { useAsync } from "../lib/useApi";
 import { formatDate } from "../lib/format";
 import { PageHeader } from "../components/PageHeader";
 import { Card, CardBody, CardHeader } from "../components/ui/Card";
@@ -38,7 +40,7 @@ const STAGES: Stage[] = [
   { name: "done", percent: 100 },
 ];
 
-import { batchSummary, queueBatch, pollBatch, type EndpointBatch } from "../lib/endpointBatch";
+import { batchSummary, queueBatch, pollBatch, pollBatchStatus, type EndpointBatch } from "../lib/endpointBatch";
 export default function NewScan() {
   const [step, setStep] = useState(1);
   const [kind, setKind] = useState<Kind>("local");
@@ -55,8 +57,6 @@ export default function NewScan() {
   const [job, setJob] = useState<Job | null>(null);
   // Endpoint Scan: the agents already installed elsewhere. Work is queued here and
   // pulled by the agent, so this page never opens a connection to an endpoint.
-  const [agents, setAgents] = useState<EnrolledAgent[] | null>(null);
-  const [agentError, setAgentError] = useState<string | null>(null);
   const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [queued, setQueued] = useState<EndpointBatch | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,22 +98,6 @@ export default function NewScan() {
     return () => window.clearInterval(timer);
   }, [job]);
 
-  useEffect(() => {
-    if (kind !== "agents" || agents !== null) return;
-    let cancelled = false;
-    api
-      .agents()
-      .then((res) => {
-        if (!cancelled) setAgents(res.fleet?.enrolled ?? []);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setAgentError(err instanceof Error ? err.message : "Could not load the enrolled endpoints.");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [kind, agents]);
-
   const canStart = useMemo(() => {
     if (starting) return false;
     if (kind === "local") return true;
@@ -127,7 +111,7 @@ export default function NewScan() {
     setError(null);
     if (kind === "agents") {
       try {
-        setQueued(await queueBatch(selectedAgents, api.queueAgentScan));
+        setQueued(await queueBatch(selectedAgents, api.queueAgentScan, api.queueAgentScanBatch));
       } catch (err) {
         setError(err instanceof ApiError ? err.message : String(err));
       } finally {
@@ -423,74 +407,7 @@ export default function NewScan() {
       ) : null}
 
       {step === 2 && kind === "agents" ? (
-        <Card>
-          <CardHeader
-            title="Choose endpoints to scan"
-            description="Enrolled agents. Each pulls the request at its next check-in, so no inbound connection is opened to the endpoint."
-          />
-          <CardBody className="space-y-3">
-            {agentError ? <ErrorState message={agentError} /> : null}
-            {agents === null && !agentError ? (
-              <p role="status" className="text-sm text-muted">
-                Loading enrolled endpoints…
-              </p>
-            ) : null}
-            {agents && agents.length === 0 ? (
-              <Banner tone="warn" title="No endpoints are enrolled yet">
-                Install the agent on an endpoint first — Fleet has a copy-and-paste command that enrolls it and
-                reports back. Until then there is nothing to scan from here.
-              </Banner>
-            ) : null}
-            {agents && agents.length > 0 ? (
-              <ul className="space-y-2">
-                {agents.map((agent) => {
-                  const checked = selectedAgents.includes(agent.id);
-                  return (
-                    <li
-                      key={agent.id}
-                      className={cn(
-                        "rounded-md border p-3",
-                        agent.revoked ? "border-border opacity-60" : "border-border-strong",
-                      )}
-                    >
-                      <label className="flex items-start gap-2.5">
-                        <input
-                          type="checkbox"
-                          className="mt-1"
-                          checked={checked}
-                          disabled={agent.revoked}
-                          onChange={(e) =>
-                            setSelectedAgents((cur) =>
-                              e.target.checked ? [...cur, agent.id] : cur.filter((x) => x !== agent.id),
-                            )
-                          }
-                          aria-describedby={`agent-${agent.id}-state`}
-                        />
-                        <span>
-                          <span className="mono text-sm">{agent.host}</span>
-                          {agent.os ? <span className="ml-2 text-xs text-muted">{agent.os}</span> : null}
-                          <span id={`agent-${agent.id}-state`} className="mt-0.5 block text-xs text-muted">
-                            {agent.revoked
-                              ? "revoked — cannot be asked to scan"
-                              : agent.online
-                                ? `online — the scan starts immediately${agent.findings ? ` · ${agent.findings} findings` : ""}`
-                                : "offline (unreachable) — the scan is queued until it reconnects"}
-                          </span>
-                        </span>
-                      </label>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : null}
-            <Banner tone="info" title="How this works">
-              An endpoint that is <span className="font-medium">online</span> is holding a claim request
-              (<span className="mono">clanker-guard-agent watch</span>), so the scan starts the moment you confirm it. One
-              that is <span className="font-medium">offline</span> is unreachable; the request waits and runs as soon as it
-              reconnects. The server never connects to the endpoint itself.
-            </Banner>
-          </CardBody>
-        </Card>
+        <ScanTargetSelector selected={selectedAgents} onChange={setSelectedAgents} onReview={() => setStep(3)} />
       ) : null}
 
       {step === 3 ? (
@@ -509,17 +426,7 @@ export default function NewScan() {
                       : "Endpoint scan"
               }
             />
-            {kind === "agents" ? (
-              <Row
-                label="Endpoints"
-                value={
-                  (agents ?? [])
-                    .filter((a) => selectedAgents.includes(a.id))
-                    .map((a) => a.host)
-                    .join(", ") || "none selected"
-                }
-              />
-            ) : null}
+            {kind === "agents" ? <ScanSelectionReview ids={selectedAgents} /> : null}
             {kind === "network" ? (
               <>
                 <Row label="Authorised by" value={scopeYaml.match(/authorized_by:\s*(.+)/)?.[1]?.trim() || "not set"} />
@@ -575,6 +482,41 @@ export default function NewScan() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function ScanSelectionReview({ ids }: { ids: string[] }) {
+  const { data, error, loading } = useAsync(
+    () => (ids.length ? api.scanTargetSummary(ids) : Promise.resolve(null)),
+    [ids.join(",")],
+  );
+  if (ids.length === 0) return <Row label="Selected systems" value="none selected" />;
+  if (loading && !data) return <Row label="Selected systems" value={`${ids.length.toLocaleString()} selected — loading summary…`} />;
+  if (error) {
+    return (
+      <>
+        <Row label="Selected systems" value={`${ids.length.toLocaleString()} selected`} />
+        <ErrorState message={`Could not load the scan summary: ${error.message}`} />
+      </>
+    );
+  }
+  if (!data) return null;
+  const sample = data.sample_hosts.length
+    ? `${data.sample_hosts.join(", ")}${data.total > data.sample_hosts.length ? ` and ${data.total - data.sample_hosts.length} more` : ""}`
+    : "none";
+  return (
+    <>
+      <Row
+        label="Selected systems"
+        value={`${ids.length.toLocaleString()} selected${data.unavailable ? ` · ${data.unavailable} unavailable` : ""}`}
+      />
+      <Row label="Connectivity" value={`${data.online} online · ${data.offline} offline`} />
+      <Row label="Already queued or scanning" value={`${data.queued + data.scanning}`} />
+      <Row label="Never scanned" value={`${data.never_scanned}`} />
+      <Row label="Failed last scan" value={`${data.failed}`} />
+      <Row label="With findings" value={`${data.with_findings} (${data.critical_or_high} critical or high)`} />
+      <Row label="Systems" value={sample} />
+    </>
   );
 }
 
@@ -814,7 +756,10 @@ function QueuedScans({ batch, onNew }: { batch: EndpointBatch; onNew: () => void
     let timer: number | undefined;
     let previous: EnrolledAgent[] = [];
     const load = async () => {
-      const next = await pollBatch(batch, previous, api.agentEvents);
+      const next =
+        batch.accepted.length > 10
+          ? await pollBatchStatus(batch, previous, api.agentTaskStatus)
+          : await pollBatch(batch, previous, api.agentEvents);
       if (cancelled) return;
       previous = next;
       setAgents(next);
@@ -847,11 +792,14 @@ function QueuedScans({ batch, onNew }: { batch: EndpointBatch; onNew: () => void
           {agents && batch.accepted.filter((req) => !rows.some((a) => a.task?.id === req.taskId)).map((req) => (
             <p key={req.taskId} className="text-sm text-muted">{req.agentId} · {req.taskId} · Status unknown</p>
           ))}
+          {rows.length > 100 ? (
+            <p className="text-xs text-muted">Showing the first 100 of {rows.length} endpoints; the summary below covers all of them.</p>
+          ) : null}
           {rows.length === 0 ? (
             null
           ) : (
             <ul className="space-y-2 text-sm">
-              {rows.map((agent) => {
+              {rows.slice(0, 100).map((agent) => {
                 const status = agent.task?.status;
                 const reportId = agent.task?.report_id;
                 const tone =

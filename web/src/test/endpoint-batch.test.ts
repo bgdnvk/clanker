@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchSummary, queueBatch, taskForRequest } from "../lib/endpointBatch";
+import { batchSummary, pollBatchStatus, queueBatch, taskForRequest } from "../lib/endpointBatch";
 
 describe("batchSummary", () => {
   it("does not say Finished while endpoint state is loading", () => {
@@ -40,4 +40,61 @@ it("never substitutes another endpoint or a later task for the requested one", (
   expect(taskForRequest(req, [later, original])).toEqual(original);
   expect(taskForRequest(req, [later, { ...original, agent_id: "b" }])).toBeUndefined();
   expect(batchSummary(1, [{ task: { status: "unexpected" } }], true).kind).not.toBe("finished");
+});
+
+it("uses the batch endpoint in bounded chunks and preserves per-target errors", async () => {
+  const calls: string[][] = [];
+  const batch = await queueBatch(
+    Array.from({ length: 1200 }, (_, i) => `a-${i}`),
+    async (id) => {
+      throw new Error(`single path should not be used for ${id}`);
+    },
+    async (ids) => {
+      calls.push(ids);
+      return {
+        accepted: ids.filter((_, i) => i !== 1).map((id) => ({ agent_id: id, task_id: `task-${id}`, created: true })),
+        errors: ids.filter((_, i) => i === 1).map((id) => ({ agent_id: id, message: "busy" })),
+        created: ids.length - 1,
+        already_pending: 0,
+        failed: 1,
+      };
+    },
+  );
+  expect(calls.map((c) => c.length)).toEqual([500, 500, 200]);
+  expect(batch.accepted).toHaveLength(1197);
+  expect(batch.errors).toHaveLength(3); // one failing target per chunk
+  expect(batch.accepted[0]).toEqual({ agentId: "a-0", taskId: "task-a-0" });
+});
+
+it("polls large batches through the bounded status endpoint and retains completed receipts", async () => {
+  const batch = {
+    accepted: [
+      { agentId: "a", taskId: "t1" },
+      { agentId: "b", taskId: "t2" },
+    ],
+    errors: [],
+  };
+  const calls: string[][] = [];
+  const first = await pollBatchStatus(batch, [], async (ids) => {
+    calls.push(ids);
+    return {
+      items: [
+        { agent_id: "a", host: "host-a", online: true, watching: true, state: "idle", task_id: "t1", status: "done" as const },
+        { agent_id: "b", host: "host-b", online: false, watching: false, state: "idle", task_id: "t2", status: "running" as const },
+      ],
+    };
+  });
+  expect(calls).toEqual([["t1", "t2"]]);
+  expect(first.map((row) => `${row.id}:${row.task?.status}`)).toEqual(["a:done", "b:running"]);
+
+  const second = await pollBatchStatus(batch, first, async (ids) => {
+    calls.push(ids);
+    return {
+      items: [
+        { agent_id: "b", host: "host-b", online: false, watching: false, state: "idle", task_id: "t2", status: "done" as const },
+      ],
+    };
+  });
+  expect(calls[1]).toEqual(["t2"]);
+  expect(second.map((row) => `${row.id}:${row.task?.status}`)).toEqual(["a:done", "b:done"]);
 });
