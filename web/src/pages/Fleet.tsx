@@ -66,21 +66,6 @@ export default function Fleet() {
       <div className="space-y-3">
       <Card>
         <CardHeader
-          title="This endpoint"
-          description="The server host's own agent-equivalent inventory path"
-        />
-        <CardBody className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
-          <DetailRow label="Hostname" value={data.local.host} />
-          <DetailRow label="Agent version" value={data.local.version} />
-          <DetailRow label="Platform" value={data.local.platform} />
-          <DetailRow label="Last scan" value={data.local.last_scan ? formatDate(data.local.last_scan) : "Never"} />
-          <DetailRow label="Cache" value={<span className="mono text-xs">{data.local.cache_path}</span>} />
-          <DetailRow label="Installation" value={<Badge className="border-low/30 bg-low-soft text-low">installed</Badge>} />
-        </CardBody>
-      </Card>
-
-      <Card>
-        <CardHeader
           title="Install the agent on other endpoints"
           description="The command enrolls the endpoint here, scans it once, reports the findings and installs a background service so it stays reachable. Installers verify a published SHA-256 first."
           actions={
@@ -336,6 +321,20 @@ export default function Fleet() {
             </Table>
           </TableWrap>
         )}
+      </Card>
+      <Card>
+        <CardHeader
+          title="This endpoint"
+          description="The server host's own agent-equivalent inventory path"
+        />
+        <CardBody className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+          <DetailRow label="Hostname" value={data.local.host} />
+          <DetailRow label="Agent version" value={data.local.version} />
+          <DetailRow label="Platform" value={data.local.platform} />
+          <DetailRow label="Last scan" value={data.local.last_scan ? formatDate(data.local.last_scan) : "Never"} />
+          <DetailRow label="Cache" value={<span className="mono text-xs">{data.local.cache_path}</span>} />
+          <DetailRow label="Installation" value={<Badge className="border-low/30 bg-low-soft text-low">installed</Badge>} />
+        </CardBody>
       </Card>
       {canWrite ? (
         <ConfirmDialog
