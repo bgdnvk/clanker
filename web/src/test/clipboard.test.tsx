@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import Settings from "../pages/Settings";
+import Fleet from "../pages/Fleet";
 import { copyText } from "../lib/clipboard";
 
 /**
@@ -55,6 +55,18 @@ function mockAgentsApi() {
           { status: 200 },
         );
       }
+      if (url.startsWith("/api/access/me")) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            username: "admin",
+            role: "admin",
+            permissions: { read: true, write: true, admin: true },
+            accounts: 0,
+          }),
+          { status: 200 },
+        );
+      }
       if (url.startsWith("/api/agents")) {
         return new Response(JSON.stringify(agentsPayload()), { status: 200 });
       }
@@ -78,7 +90,7 @@ function mockAgentsApi() {
 }
 
 beforeEach(() => {
-  window.history.replaceState({}, "", "/settings?tab=agents");
+  window.history.replaceState({}, "", "/fleet");
   setSecureContext(true);
 });
 
@@ -122,7 +134,7 @@ describe("install command copy button", () => {
     Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
     mockAgentsApi();
 
-    render(<Settings />);
+    render(<Fleet />);
     await userEvent.click(await screen.findByRole("button", { name: /New enrollment token/i }));
     const button = await screen.findByRole("button", { name: /Copy Linux install command/i });
     await userEvent.click(button);
@@ -138,7 +150,7 @@ describe("install command copy button", () => {
     Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
     mockAgentsApi();
 
-    render(<Settings />);
+    render(<Fleet />);
     await userEvent.click(await screen.findByRole("button", { name: /New enrollment token/i }));
     const button = await screen.findByRole("button", { name: /Copy enrollment token/i });
     await userEvent.click(button);
@@ -153,7 +165,7 @@ describe("install command copy button", () => {
     Object.defineProperty(document, "execCommand", { value: vi.fn(() => false), configurable: true });
     mockAgentsApi();
 
-    render(<Settings />);
+    render(<Fleet />);
     await userEvent.click(await screen.findByRole("button", { name: /New enrollment token/i }));
     const button = await screen.findByRole("button", { name: /Copy Linux install command/i });
     await userEvent.click(button);

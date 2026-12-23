@@ -15,7 +15,7 @@ const PAGES: { path: string; name: string }[] = [
   { path: "/reports", name: "reports" },
   { path: "/settings", name: "settings general" },
   { path: "/settings?tab=intelligence", name: "settings intelligence" },
-  { path: "/settings?tab=agents", name: "settings agents" },
+  { path: "/fleet", name: "fleet" },
   { path: "/settings?tab=improvement", name: "settings improvement" },
   { path: "/settings?tab=access", name: "settings access" },
   { path: "/account", name: "profile and account" },

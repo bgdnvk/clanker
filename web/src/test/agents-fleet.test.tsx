@@ -1,10 +1,10 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import Settings from "../pages/Settings";
+import Fleet from "../pages/Fleet";
 
 /**
- * The Agents tab is where an operator answers "is my fleet reporting, and what is
+ * The Fleet screen is where an operator answers "is my fleet reporting, and what is
  * each endpoint doing right now". These assertions pin the parts that make it
  * useful: live activity, honest online/offline, and a revoke that is only
  * offered where it can work.
@@ -99,11 +99,23 @@ function agentsFixture() {
   };
 }
 
-function mockAgents(overrides?: { enrolled?: unknown[] }) {
+function mockAgents(overrides?: { enrolled?: unknown[]; permissions?: { read: boolean; write: boolean; admin: boolean } }) {
   const payload = agentsFixture();
   if (overrides?.enrolled) payload.fleet.enrolled = overrides.enrolled as typeof payload.fleet.enrolled;
   const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
+    if (url.startsWith("/api/access/me")) {
+      return new Response(
+        JSON.stringify({
+          authenticated: true,
+          username: "admin",
+          role: overrides?.permissions?.admin ? "admin" : overrides?.permissions?.write ? "operator" : "viewer",
+          permissions: overrides?.permissions ?? { read: true, write: true, admin: true },
+          accounts: 0,
+        }),
+        { status: 200 },
+      );
+    }
     if (url.startsWith("/api/agents/enroll-token")) {
       const linux = `curl -fsSL ${BASE}/releases/download/v0.1.1/install-agent.sh | bash -s -- --version 0.1.1 --server ${BASE} --enroll-token MINTED-SECRET`;
       return new Response(
@@ -144,13 +156,13 @@ function mockAgents(overrides?: { enrolled?: unknown[] }) {
 }
 
 beforeEach(() => {
-  window.history.replaceState({}, "", "/settings?tab=agents");
+  window.history.replaceState({}, "", "/fleet");
 });
 
 describe("enrolled endpoint fleet", () => {
   it("shows each endpoint's live state and activity", async () => {
     mockAgents();
-    render(<Settings />);
+    render(<Fleet />);
 
     const table = await screen.findByRole("table", { name: /Enrolled endpoints/i });
     const web01 = within(table).getByRole("row", { name: /web01/ });
@@ -177,7 +189,7 @@ describe("enrolled endpoint fleet", () => {
 
   it("shows which agent version the install command delivers", async () => {
     mockAgents();
-    render(<Settings />);
+    render(<Fleet />);
     const line = await screen.findByText(/Installs agent version/);
     expect(line).toBeInTheDocument();
     expect(line.textContent).toContain("0.1.1");
@@ -185,7 +197,7 @@ describe("enrolled endpoint fleet", () => {
 
   it("hands the operator a command that enrolls the endpoint with this server", async () => {
     mockAgents();
-    render(<Settings />);
+    render(<Fleet />);
     await screen.findByRole("table", { name: /Enrolled endpoints/i });
 
     // The command is visible before minting, with a placeholder token.
@@ -205,7 +217,7 @@ describe("enrolled endpoint fleet", () => {
 
   it("revokes an endpoint and refreshes the list", async () => {
     const fetchMock = mockAgents();
-    render(<Settings />);
+    render(<Fleet />);
     const table = await screen.findByRole("table", { name: /Enrolled endpoints/i });
     const db01 = within(table).getByRole("row", { name: /db01/ });
 
@@ -220,7 +232,7 @@ describe("enrolled endpoint fleet", () => {
 
   it("removes a revoked endpoint from the fleet", async () => {
     const fetchMock = mockAgents();
-    render(<Settings />);
+    render(<Fleet />);
     const table = await screen.findByRole("table", { name: /Enrolled endpoints/i });
     const old01 = within(table).getByRole("row", { name: /old01/ });
 
@@ -234,7 +246,26 @@ describe("enrolled endpoint fleet", () => {
 
   it("explains the empty fleet instead of showing an empty table", async () => {
     mockAgents({ enrolled: [] });
-    render(<Settings />);
+    render(<Fleet />);
     expect(await screen.findByText(/No endpoints enrolled yet/i)).toBeInTheDocument();
+  });
+});
+
+describe("fleet permissions", () => {
+  it("shows the Fleet heading and keeps enrollment and destructive actions for admins", async () => {
+    mockAgents();
+    render(<Fleet />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Fleet" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /New enrollment token/i })).toBeInTheDocument();
+  });
+
+  it("hides token minting and destructive actions from read-only viewers", async () => {
+    mockAgents({ permissions: { read: true, write: false, admin: false } });
+    render(<Fleet />);
+    await screen.findByRole("table", { name: /Enrolled endpoints/i });
+    expect(screen.queryByRole("button", { name: /New enrollment token/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Revoke/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove/i })).not.toBeInTheDocument();
+    expect(await screen.findByText(/Creating enrollment tokens requires the administrator role/i)).toBeInTheDocument();
   });
 });

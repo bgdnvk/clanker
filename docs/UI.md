@@ -35,7 +35,7 @@ cd web && npm ci && npm run build   # -> web/dist
 | Data | `useAsync` hook + typed `fetch` client | pages own their data; no global store to desync |
 | Tests | Vitest + Testing Library (jsdom) | same runner as the build toolchain |
 
-Bundle: **319 kB main JS (route-split; 103 kB gzip)**, **71 kB CSS (14.8 kB gzip)**. No chart
+Bundle: **320 kB main JS (route-split; 104 kB gzip)**, **71 kB CSS (14.8 kB gzip)**. No chart
 library: Overview and asset trend charts are pure SVG/CSS components
 (`SeverityDonut`, `AgingBars`, `VulnerabilityTrendChart`) using shared theme
 tokens, which are smaller and screen-reader friendly.
@@ -49,7 +49,7 @@ web/
       AppShell   sidebar + topbar + search + theme toggle + Ask Guard
       badges     SeverityBadge, ApplicabilityBadge, KevBadge, ConfidenceBadge, FixBadge
       StatCard, SeverityBar, PageHeader
-    pages/       Overview, Assets, AssetDetail, Vulnerabilities, VulnerabilityDetail,
+    pages/       Overview, Assets, AssetDetail, Fleet, Vulnerabilities, VulnerabilityDetail,
                  Scans, NewScan, Reports, ReportView, Settings
     test/        setup + fixtures + workflow tests
 ```
@@ -78,15 +78,17 @@ column with words.
 
 ## 2a. Navigation and the workflow
 
-The sidebar has one list of six destinations in workflow order, plus Administration:
+The sidebar has one list of six workflow destinations in order, plus Administration:
 
-    Overview → Assets → Scans → Findings → Remediation        |    Administration
+    Overview → Assets → Fleet → Scans → Findings → Remediation        |    Administration
 
 * Overview answers posture, attention, next action and progress — in that order.
 * Scans owns both the run history and the stored reports (`/scans?tab=reports`); a report is
   what a scan produced, so it does not need its own navigation slot.
 * Remediation owns assignment (`?tab=ownership`) and the upgrade grouping (`?tab=upgrades`);
   ownership is the first step of assignment, not a separate product.
+* Fleet owns endpoint agents: enrollment commands and token minting, live activity,
+  online/offline state, revocation and the hosts that have reported assessments.
 * Findings is the evidence list; the drawer leads with the verdict and the decision, and the
   raw evidence, confidence reasoning and references are one click away.
 * Administration holds configuration and governance. Account management is admin-only in the
@@ -101,7 +103,7 @@ bookmarks and documentation links do not rot.
 |---|---|
 | Always visible | posture, the derived next action, process counts, finding verdict, owner and deadline, remediation guidance |
 | One click | evidence, confidence reasoning, risk factors, references, severity distribution, coverage limits, filters beyond search and sort, analyst review |
-| Administration | scanner policy, intelligence sources, agents, integrations, accounts, audit, operational schedules |
+| Administration | scanner policy, intelligence sources, integrations, accounts, audit, operational schedules |
 
 The test of the split: a security engineer should be able to open a finding and decide *what
 to do and who owes it* without scrolling, and a reviewer should be able to check the evidence
@@ -120,7 +122,8 @@ without leaving the page.
 | **Reports** | What did the assessment conclude? | stored reports, JSON/Markdown/SARIF/HTML export, evidence preserved; **software inventory** export (CSV asset list + CycloneDX SBOM) per host, and one environment-wide CSV across every assessed host |
 | **Remediation** | Who owes what, by when, and which upgrade closes it? | work items derived from findings: team, owner, state, SLA due date, overdue flag; filter by team/state/overdue; **My work** scopes the queue to the signed-in operator and each row can be claimed; automated execution is reported as unavailable rather than offered |
 | **Ownership** | Who is responsible for each machine? | inventory of assets with their work counts, recorded team/engineer, exposure; single-row edit and multi-select bulk assignment; assets routed by the category mapping but with no record say so explicitly ("work maps to X") because routing is not accountability |
-| **Settings** | Policy, intelligence, agents, integrations, access | tabs; feed freshness + update; agent install commands only when artifacts are published |
+| **Fleet** | Which endpoint agents are enrolled, and what is each doing? | install commands + single-use enrollment tokens; live state; online/offline; revoke/remove; admin-only token minting and role-gated actions; hosts with stored assessments |
+| **Settings** | Policy, intelligence, integrations, access | tabs; feed freshness + update; administrator-only configuration |
 | **Sign in** (`/login`) | Who are you, and how do I stay signed in? | username + password form when a dashboard password exists; falls back to the token form on token-only servers; states the session length; one error line, no user/password distinction |
 
 **Ask Guard** is a supporting side panel, not the primary workflow. It is

@@ -21,7 +21,7 @@ go test ./internal/vuln/... ./cmd/...
 cd web && npm run build && cd ..
 
 # 2. deploy to docker4 (builds static binary + UI, ships, restarts, verifies)
-./scripts/deploy-docker4.sh --version 0.15.66 \
+./scripts/deploy-docker4.sh --version 0.15.67 \
     --release-base https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30
 
 # 3. verify from the inside and the outside
@@ -39,7 +39,7 @@ version you asked for, `/login` is 200 and `/api/agents` is 401. It can also do
 steps 2–4 in one go:
 
 ```bash
-./scripts/deploy-docker4.sh --version 0.15.66 --commit "fix: ..." --push
+./scripts/deploy-docker4.sh --version 0.15.67 --commit "fix: ..." --push
 ```
 
 ## What the container is
@@ -119,7 +119,7 @@ With TLS at the edge there is no reason to run agents over plain HTTP, and the
 
 ```bash
 clanker-guard-agent enroll --server https://<public-host> \
-  --enroll-token <token minted in Settings → Agents>     # single use, 24h TTL
+  --enroll-token <token minted in Fleet>     # single use, 24h TTL
 clanker-guard-agent service restart
 clanker-guard-agent doctor
 ```

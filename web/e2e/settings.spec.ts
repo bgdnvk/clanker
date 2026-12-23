@@ -16,7 +16,7 @@ type Agents = {
 };
 
 test.describe("settings", () => {
-  test("all four tabs render their content", async ({ page }) => {
+  test("settings tabs render their content", async ({ page }) => {
     const issues = trackIssues(page);
     await page.goto("/settings");
     await expect(page.getByText(/Assessment policy/i)).toBeVisible();
@@ -24,9 +24,6 @@ test.describe("settings", () => {
     await page.getByRole("tab", { name: /Intelligence/i }).click();
     await expect(page.getByText(/Vulnerability intelligence/i)).toBeVisible();
     await expect(page.getByRole("table").first()).toBeVisible();
-
-    await page.getByRole("tab", { name: /Endpoint agents/i }).click();
-    await expect(page.getByText(/This endpoint/i)).toBeVisible();
 
     await page.getByRole("tab", { name: /Continuous improvement/i }).click();
     await expect(page.getByText(/How this loop works/i)).toBeVisible();
@@ -72,7 +69,7 @@ test.describe("settings", () => {
 
   test("agent install section never shows fabricated release commands", async ({ page }) => {
     const api = await apiGet<Agents>(page, "/api/agents");
-    await page.goto("/settings?tab=agents");
+    await page.goto("/fleet");
     if (api.install.published) {
       await expect(page.getByText(/curl -fsSL/).first()).toBeVisible();
       // The command must enroll the endpoint with this server and make it report,
@@ -99,7 +96,7 @@ test.describe("settings", () => {
 
   test("enrolled endpoints show what each agent is doing", async ({ page }) => {
     const api = await apiGet<Agents>(page, "/api/agents");
-    await page.goto("/settings?tab=agents");
+    await page.goto("/fleet");
     if (api.fleet.count === 0) {
       await expect(page.getByText(/No endpoints enrolled yet/i)).toBeVisible();
       return;

@@ -80,7 +80,7 @@ or the operator passed `--allow-insecure-http` for an isolated lab network; the
 decision is recorded in the agent config and re-checked on every run.
 
 Enrollment tokens are single use and expire after 24 hours; the dashboard mints one
-per endpoint (Settings → Agents → New enrollment token) and the installer consumes
+per endpoint (Fleet → New enrollment token) and the installer consumes
 it. Reported results are replay-protected (monotonic sequence + payload digest) and
 spooled locally if the dashboard is unreachable.
 
@@ -89,7 +89,7 @@ claiming the same name cannot take the identity over: enrollment answers `409
 identity_conflict` unless the request presents the existing agent credential
 (which a reinstall does automatically from `~/.config/clanker-guard/agent.json`).
 If an endpoint has genuinely lost its credential, the operator revokes it in
-Settings → Agents and enrolls again — revocation is immediate and issues a new
+Fleet and enrolls again — revocation is immediate and issues a new
 agent id.
 
 ### Signing in
@@ -144,7 +144,7 @@ installers are published at
 ```bash
 # Linux / macOS — requires curl, openssl and sha256sum (or shasum on macOS);
 # verifies the published SHA-256 and signature, enrolls, scans and reports back
-# (paste the command from Settings → Agents: it carries --server and the
+# (paste the command from Fleet: it carries --server and the
 # enrollment token for your dashboard)
 curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30/install-agent.sh \
   | bash -s -- --version 0.4.30 --server http://<dashboard>:8787 --enroll-token <token> --watch
@@ -157,7 +157,7 @@ iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4
 
 An installed endpoint enrolls once (exchanging the enrollment token for its own
 credential), runs one assessment, and uploads the findings plus its progress. The
-dashboard then shows the endpoint under Settings → Agents with what it is doing,
+dashboard then shows the endpoint under Fleet with what it is doing,
 how many findings it reported, and a revoke action. Nothing is sent anywhere
 else, and the server cannot send it commands beyond "run a scan now".
 
@@ -176,12 +176,12 @@ agent holds a request open, so a scan starts the moment it is requested and the
 dashboard can tell online (reachable) from offline (unreachable) — while the server
 still never connects to the endpoint. A request for an endpoint with no watcher is
 queued and can be withdrawn from the dashboard.
-Point the dashboard at the same host to show these commands in Settings → Agents:
+Point the dashboard at the same host to show these commands in Fleet:
 
 ```bash
 # the dashboard advertises cmd.Version as the agent version, so stamp it to match
 # the published tag when building (a default build reports "dev")
-go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.15.66" -o bin/clanker .
+go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.15.67" -o bin/clanker .
 
 CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30 \
   clanker vuln serve --listen 127.0.0.1:8787 --web-dir web/dist

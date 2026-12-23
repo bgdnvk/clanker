@@ -260,7 +260,7 @@ report, it cannot ask the endpoint to do anything.
 - **Recovery**: if the credential is lost, revoke the agent in the dashboard
   (`POST /api/agents/{id}/revoke`); revocation takes effect on the next request
   and re-enrollment then creates a new agent id.
-- **Enrollment tokens**: minted on demand in Settings → Agents, single use, expire
+- **Enrollment tokens**: minted on demand in Fleet, single use, expire
   after 24 h (hard cap; longer requests are clamped), stored only as SHA-256. A
   used or expired token is refused with a specific reason. The mint response and
   dashboard warn that copied install commands embed the token and shell history

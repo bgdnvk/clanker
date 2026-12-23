@@ -17,6 +17,7 @@ const ReportView = lazy(() => import("./pages/ReportView"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Account = lazy(() => import("./pages/Account"));
 const Remediation = lazy(() => import("./pages/Remediation"));
+const Fleet = lazy(() => import("./pages/Fleet"));
 
 function Routes() {
   const pathname = usePathname();
@@ -28,6 +29,7 @@ function Routes() {
   if (pathname === "/vulnerabilities") return <Vulnerabilities />;
   if (pathname === "/scans") return <Scans />;
   if (pathname === "/scans/new") return <NewScan />;
+  if (pathname === "/fleet") return <Fleet />;
   if (pathname === "/remediation") return <Remediation />;
   // Old bookmarks keep working: ownership moved inside Remediation, reports inside Scans.
   if (pathname === "/ownership") return <Remediation initialTab="ownership" />;

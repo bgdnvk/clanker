@@ -3,6 +3,7 @@ import {
   LayoutDashboard,
   Menu,
   Moon,
+  Network,
   Plus,
   Radar,
   Search,
@@ -27,12 +28,13 @@ import { ApiError, api, getToken, setToken, type AuthSession } from "../lib/api"
 import { useAppVersion } from "../lib/version";
 
 // Navigation follows the workflow, not the data model: assess, review, fix, administer.
-// Ownership lives inside Remediation (it is the first step of assignment), and Reports live
-// inside Scans (they are the stored result of a scan), so neither competes for a top-level
-// slot.
+// Fleet owns endpoint agents as a top-level destination. Ownership lives inside Remediation
+// (it is the first step of assignment), and Reports live inside Scans (they are the stored
+// result of a scan), so neither competes for a top-level slot.
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/assets", label: "Assets", icon: Server },
+  { to: "/fleet", label: "Fleet", icon: Network },
   { to: "/scans", label: "Scans", icon: Radar },
   { to: "/vulnerabilities", label: "Findings", icon: ShieldAlert },
   { to: "/remediation", label: "Remediation", icon: Wrench },
