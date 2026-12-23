@@ -538,20 +538,20 @@ clanker vuln sbom export --output sbom.json   # CycloneDX 1.5 export
 ## 11. Release process for the agent
 
 ```bash
-./scripts/build-agent-release.sh 0.4.30      # linux/darwin/windows × amd64/arm64
-# -> dist/v0.4.30/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
+./scripts/build-agent-release.sh 0.4.31      # linux/darwin/windows × amd64/arm64
+# -> dist/v0.4.31/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
 ```
 
 The agent version is tracked in `AGENT_VERSION`; omit the argument to use it.
-Publish the directory as a release (tag `v0.4.30`) under
-`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30`.
+Publish the directory as a release (tag `v0.4.31`) under
+`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31`.
 The installers default to that base URL and verify the published checksum before
 installing. On Linux/macOS, `curl` is a prerequisite (the installer fails its
 preflight before writing anything if `curl` is missing; `openssl` and
 `sha256sum`/`shasum` are also required for signature and checksum verification):
 
 ```bash
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.30/install-agent.sh | bash -s -- --version 0.4.30
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31/install-agent.sh | bash -s -- --version 0.4.31
 ```
 
 Verified locally in this build: install from a release base directory, version

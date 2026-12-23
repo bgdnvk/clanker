@@ -17,5 +17,7 @@
   evidence is incomplete or hidden updates exist.
 - **Consequences:** A patched host is not falsely reported vulnerable, and a
   system with incomplete or contradictory evidence is not falsely reported
-  clean. Pending reboot and partial-install binary checks qualify the build scope
-  explicitly; live validation of a removable LCU is still tracked separately.
+  clean. Pending reboot and cross-branch core-binary checks qualify the build
+  scope explicitly (component revisions are serviced independently and are not
+  compared to the OS UBR); live validation of a removable LCU is still tracked
+  separately.
