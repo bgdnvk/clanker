@@ -59,7 +59,7 @@ type DailyCost struct {
 type CostForecast struct {
 	EstimatedEndOfMonth float64 `json:"estimatedEndOfMonth"`
 	EstimatedNextMonth  float64 `json:"estimatedNextMonth"`
-	Confidence          float64 `json:"confidence"`
+	Confidence          float64 `json:"confidence"` // fraction in [0, 1]
 }
 
 // CostAnomaly represents a detected cost anomaly
