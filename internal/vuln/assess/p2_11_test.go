@@ -14,7 +14,7 @@ func TestPartialBinaryInstallIsDetectedAndFlagged(t *testing.T) {
 	inv.Windows.MissingUpdates = nil
 	inv.Windows.BinaryVersions = []model.WindowsBinaryVersion{
 		{Name: "System32\\ntdll.dll", FileVersion: "10.0.26100.1742 (WinBuild.160101.0800)"},
-		{Name: "System32\\kernel32.dll", FileVersion: "10.0.26100.1000 (WinBuild.160101.0800)"},
+		{Name: "System32\\kernel32.dll", FileVersion: "10.0.19045.1000 (WinBuild.160101.0800)"},
 	}
 	res, err := (&WindowsAssessor{DB: db}).Assess(context.Background(), inv, "win01")
 	if err != nil {
@@ -40,6 +40,18 @@ func TestPartialBinaryInstallIsDetectedAndFlagged(t *testing.T) {
 	res, err = (&WindowsAssessor{DB: db}).Assess(context.Background(), inv, "win01")
 	if err != nil || res.Diagnostics.PartialInstallDetected {
 		t.Fatalf("matching binaries flagged partial install: %+v err=%v", res.Diagnostics, err)
+	}
+	// A same-branch binary with an older component revision is normal: Windows
+	// services components independently and they do not all match the OS UBR.
+	inv.Windows.BinaryVersions = []model.WindowsBinaryVersion{
+		{Name: "System32\\ntdll.dll", FileVersion: "10.0.26100.1000 (WinBuild.160101.0800)"},
+	}
+	res, err = (&WindowsAssessor{DB: db}).Assess(context.Background(), inv, "win01")
+	if err != nil || res.Diagnostics.PartialInstallDetected {
+		t.Fatalf("same-branch older component revision flagged partial install: %+v err=%v", res.Diagnostics, err)
+	}
+	if !res.Completeness[model.EvidenceScopeWindowsBuild].Complete {
+		t.Fatalf("same-branch older component revision made build evidence incomplete: %+v", res.Completeness)
 	}
 }
 
@@ -95,10 +107,20 @@ func TestBinaryChecksUnderstandWindowsEnablementBases(t *testing.T) {
 	}}, build); len(mm) != 0 {
 		t.Fatalf("static winver.exe flagged: %v", mm)
 	}
-	// A genuinely older revision is still detected.
+	// Component revisions are serviced independently; a same-branch binary whose
+	// revision is older than the OS UBR is normal (KB5068865 ships kernel32
+	// 10.0.22621.5415 on OS build 22631.6199).
+	if mm := binaryVersionMismatches([]model.WindowsBinaryVersion{
+		{Name: "System32\\kernel32.dll", FileVersion: "10.0.22621.5624 (WinBuild.160101.0800)"},
+		{Name: "System32\\kernelbase.dll", FileVersion: "10.0.22621.5624 (WinBuild.160101.0800)"},
+		{Name: "System32\\ntdll.dll", FileVersion: "10.0.22621.5624 (WinBuild.160101.0800)"},
+	}, build); len(mm) != 0 {
+		t.Fatalf("same-branch older component revisions flagged: %v", mm)
+	}
+	// A genuinely different build branch is still detected.
 	if mm := binaryVersionMismatches([]model.WindowsBinaryVersion{{
-		Name: "System32\\kernel32.dll", FileVersion: "10.0.22621.5624",
+		Name: "System32\\kernel32.dll", FileVersion: "10.0.19045.5624",
 	}}, build); len(mm) != 1 {
-		t.Fatalf("old binary revision not flagged: %v", mm)
+		t.Fatalf("cross-branch binary not flagged: %v", mm)
 	}
 }

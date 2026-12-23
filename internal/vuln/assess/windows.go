@@ -154,9 +154,11 @@ func (w *WindowsAssessor) Assess(ctx context.Context, inv model.Inventory, host 
 		addBuildReason(msg)
 	}
 	// Per-binary verification: when the agent reports core OS binary file
-	// versions, compare them against the registry build. A stale core binary
-	// under a newer build indicates a partially applied update or pending
-	// reboot; it is explicit in diagnostics and makes build evidence incomplete.
+	// versions, compare their build branch against the registry build. A core
+	// binary from another build branch indicates mixed OS files or a partially
+	// applied update; it is explicit in diagnostics and makes build evidence
+	// incomplete. Component revisions are serviced independently and are not
+	// required to match the OS UBR.
 	if buildErr == nil && len(ws.BinaryVersions) > 0 {
 		mismatches := binaryVersionMismatches(ws.BinaryVersions, build)
 		if len(mismatches) > 0 {
@@ -998,9 +1000,17 @@ func needsReboot(u model.WindowsUpdate) bool {
 		strings.Contains(strings.ToLower(u.RebootBehavior), "canrequestreboot")
 }
 
-// binaryVersionMismatches compares core binary file versions with the installed
-// OS build. FileVersion often carries a trailing build suffix, so only the
-// leading numeric version is parsed.
+// binaryVersionMismatches compares the build branch of core OS binaries with
+// the installed OS build. FileVersion often carries a trailing build suffix, so
+// only the leading numeric version is parsed.
+//
+// Component revisions are intentionally not compared with the OS UBR: Windows
+// services components independently, so a healthy host legitimately has core
+// binaries at older revisions than the OS build. For example, Microsoft's
+// KB5068865 file list for OS build 22631.6199 ships kernel32.dll 22621.5415,
+// KernelBase.dll/ntdll.dll 22621.6060 and ntoskrnl.exe 22621.6199. Only a
+// build-branch mismatch (after accounting for enablement-package shared bases)
+// indicates mixed OS files and a partial install.
 func binaryVersionMismatches(binaries []model.WindowsBinaryVersion, build model.WindowsBuild) []string {
 	var out []string
 	for _, b := range binaries {
@@ -1023,11 +1033,6 @@ func binaryVersionMismatches(binaries []model.WindowsBinaryVersion, build model.
 		if bv.Major != build.Major || bv.Minor != build.Minor || !binaryBuildBelongsToOS(build.Build, bv.Build) {
 			out = append(out, fmt.Sprintf("%s reports file version %s (build branch %s) while the OS reports build %s",
 				b.Name, strings.TrimSpace(b.FileVersion), bv.String(), build.String()))
-			continue
-		}
-		if bv.Revision < build.Revision {
-			out = append(out, fmt.Sprintf("%s reports file version %s, behind the OS build %s",
-				b.Name, strings.TrimSpace(b.FileVersion), build.String()))
 		}
 	}
 	sort.Strings(out)
