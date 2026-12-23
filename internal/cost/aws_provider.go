@@ -235,9 +235,14 @@ func (p *AWSProvider) GetForecast(ctx context.Context) (*CostForecast, error) {
 	return &CostForecast{
 		EstimatedEndOfMonth: mtdCost + eomForecast,
 		EstimatedNextMonth:  nextMonthForecast,
-		Confidence:          80.0, // AWS doesn't provide confidence, default to 80%
+		Confidence:          defaultForecastConfidence,
 	}, nil
 }
+
+// defaultForecastConfidence is used because AWS doesn't provide a confidence
+// value. CostForecast.Confidence is a fraction (0-1); the formatter renders it
+// as a percentage.
+const defaultForecastConfidence = 0.80
 
 // GetAnomalies returns detected cost anomalies, both at the account level
 // and broken down per service, comparing the most recent day's spend against
