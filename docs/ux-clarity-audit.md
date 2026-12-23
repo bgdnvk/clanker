@@ -6,10 +6,10 @@ and what changed. Items marked **open** were not changed in this pass and say wh
 
 ## Method
 
-- Reviewed every page the shell routes to: Overview, Assets, Asset detail, Scans, New scan, Findings,
-  Finding drawer, Remediation (Queue / By upgrade / Ownership), Report view, Administration
-  (General, Intelligence, Endpoint agents, Integrations, Continuous improvement, Access, Audit log),
-  and the sign-in screen.
+- Reviewed every page the shell routes to: Overview, Assets, Asset detail, Fleet, Scans, New scan,
+  Findings, Finding drawer, Remediation (Queue / By upgrade / Ownership), Report view, Administration
+  (General, Intelligence, Integrations, Continuous improvement, Access, Audit log), and the sign-in
+  screen.
 - Checked the same screens in light and dark mode, at 1440 px and 390 px.
 - Verified each explanation against the code that produces the number or the action, because the most
   damaging copy is a sentence that is fluent and wrong.

@@ -611,7 +611,7 @@ func TestFeedsEndpoint(t *testing.T) {
 }
 
 // TestAgentInstallCommandsAreRealWhenAReleaseHostIsConfigured pins the contract
-// the Settings → Agents screen relies on: with a release base configured, the
+// the Fleet screen relies on: with a release base configured, the
 // commands must be copy-pasteable for every platform, and the Windows script
 // must actually receive -Version (a plain `| iex` would drop it and fail).
 func TestAgentInstallCommandsAreRealWhenAReleaseHostIsConfigured(t *testing.T) {

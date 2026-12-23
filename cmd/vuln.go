@@ -559,7 +559,7 @@ func agentInstallHelp() string {
     iwr <release-base>/install-agent.ps1 -OutFile $env:TEMP\install-agent.ps1 -UseBasicParsing;
     & $env:TEMP\install-agent.ps1 -Version <version>
 
-  Enroll while installing (Settings -> Agents shows the real command)
+  Enroll while installing (Fleet shows the real command)
     ... --server <dashboard-url> --enroll-token <token>
     The endpoint then scans itself once and reports findings and status to that
     server only. --no-scan installs and enrolls without the first assessment.
@@ -666,12 +666,12 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 				fmt.Fprintln(os.Stderr, "  auth:    X-Guard-Token required (CLANKER_GUARD_TOKEN is set)")
 				fmt.Fprintf(os.Stderr, "           no dashboard password yet: clanker vuln auth set-password\n")
 			}
-			// Say which installer host the Agents tab will advertise, so a wrong or
+			// Say which installer host the Fleet screen will advertise, so a wrong or
 			// missing release base is visible at startup instead of on a 404.
 			if releaseBase != "" {
 				fmt.Fprintf(os.Stderr, "  agent:   installers from %s\n", releaseBase)
 			} else {
-				fmt.Fprintln(os.Stderr, "  agent:   no release base configured (Agents tab shows how to publish)")
+				fmt.Fprintln(os.Stderr, "  agent:   no release base configured (Fleet shows how to publish)")
 			}
 			return srv.Listen(listen)
 		},

@@ -52,12 +52,15 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `responsive.spec.ts` | 1920/1366/768/390/320 × five pages: no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest local results (2026-12-22, server `0.15.66`, agent `0.4.30`):
+Latest local results (2026-12-23, server `0.15.67`, agent `0.4.30`):
 
 - **Go:** all packages pass (`go test ./... -count=1`), including 2,037 top-level
-  tests and the agent/service update-handover and restart regression tests.
-- **Web unit tests:** **40 files / 174 tests passed** (`npx vitest run --maxWorkers=2`) after the jsdom 28.1 security upgrade; `npm audit --audit-level=high` reports 0 vulnerabilities.
-- **Playwright Chromium full suite (0.15.65 baseline, unchanged UI code):** **156 passed, 0 skipped** (including the
+  tests and the agent/service update-handover and restart regression tests; the
+  Fleet navigation change re-ran `go test ./internal/vuln/api ./cmd -count=1`
+  and `go vet ./internal/vuln/api ./cmd`.
+- **Web unit tests:** **40 files / 176 tests passed** (`npx vitest run --maxWorkers=2`) after the jsdom 28.1 security upgrade; `npm audit --audit-level=high` reports 0 vulnerabilities.
+- **Playwright Chromium full suite:** **157 passed, 0 skipped** (including the
+  top-level Fleet screen, old settings-tab redirect, role-gated fleet actions,
   deterministic improvement proposal, findings-cap disclosure, profile menu and
   endpoint scan-job timeline tests).
 - **WebKit stability:** 10/10 consecutive `/reports` list runs passed.

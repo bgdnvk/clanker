@@ -437,7 +437,7 @@ export default function NewScan() {
             ) : null}
             {agents && agents.length === 0 ? (
               <Banner tone="warn" title="No endpoints are enrolled yet">
-                Install the agent on an endpoint first — Settings → Agents has a copy-and-paste command that enrolls it and
+                Install the agent on an endpoint first — Fleet has a copy-and-paste command that enrolls it and
                 reports back. Until then there is nothing to scan from here.
               </Banner>
             ) : null}
@@ -930,7 +930,7 @@ function QueuedScans({ batch, onNew }: { batch: EndpointBatch; onNew: () => void
             {batch.errors.length > 0 && batch.accepted.length > 0 ? "Confirmed requests · " : ""}{summary.text}
           </p>
           <div className="flex justify-end gap-2">
-            <Button onClick={() => navigate("/settings?tab=agents")}>Agent status</Button>
+            <Button onClick={() => navigate("/fleet")}>Fleet</Button>
             <Button variant="primary" onClick={onNew}>
               New scan
             </Button>

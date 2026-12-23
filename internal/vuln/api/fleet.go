@@ -122,7 +122,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		s.enrollLimiter.fail(ip, now)
 		s.log.Warn("agent enrollment rejected: no enrollment token", "remote", ip)
 		writeError(w, http.StatusUnauthorized, "unauthorized",
-			"enrollment token is required to enroll a new endpoint; generate one in Settings → Agents")
+			"enrollment token is required to enroll a new endpoint; generate one in Fleet")
 		return
 	}
 	if looksLikePlaceholder(got) {
@@ -130,7 +130,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("agent enrollment rejected: placeholder instead of a token", "remote", ip)
 		writeError(w, http.StatusUnauthorized, "unauthorized",
 			"that is the placeholder from the install command ("+got+"), not a real token — "+
-				"mint one in Settings → Endpoint agents → New enrollment token and use the command it shows")
+				"mint one in Fleet → New enrollment token and use the command it shows")
 		return
 	}
 	// Proof of possession: an already-enrolled hostname can only be re-attached by
@@ -144,7 +144,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 		msg := "enrollment token is missing or wrong"
 		switch {
 		case errors.Is(err, fleet.ErrEnrollTokenExpired):
-			msg = "enrollment token has expired; generate a new one in Settings → Agents"
+			msg = "enrollment token has expired; generate a new one in Fleet"
 		case errors.Is(err, fleet.ErrEnrollTokenUsed):
 			msg = "enrollment token has already been used; generate a new one"
 		case errors.Is(err, fleet.ErrEnrollTokenInvalid):
@@ -152,7 +152,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 			// The install command ships with a visible placeholder, and pasting it is the most
 			// common way to reach this error. Say which mistake it probably was instead of
 			// making the operator compare strings.
-			msg = "enrollment token is not valid; generate one in Settings → Agents — if you pasted " +
+			msg = "enrollment token is not valid; generate one in Fleet — if you pasted " +
 				"something like <enroll-token>, that is the placeholder from the install command, not a token"
 		default:
 			code = http.StatusInternalServerError
@@ -180,7 +180,7 @@ func (s *Server) handleAgentEnroll(w http.ResponseWriter, r *http.Request) {
 			msg += ". The credential this agent presented belongs to a different (likely revoked) identity, " +
 				"so it cannot take the hostname back"
 		}
-		msg += ". Fix it in Settings → Endpoint agents: revoke that agent, create a new enrollment token, " +
+		msg += ". Fix it in Fleet: revoke that agent, create a new enrollment token, " +
 			"then run the installer with it — or reinstall using the credential of the agent named above"
 		writeError(w, http.StatusConflict, "identity_conflict", msg)
 		return

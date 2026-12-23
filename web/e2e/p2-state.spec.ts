@@ -18,18 +18,28 @@ test.describe("P2 state consistency", () => {
   });
 
   test("settings tabs are written to and restored from the URL", async ({ page }) => {
-    await page.goto("/settings?tab=agents");
-    await expect(page.getByRole("tab", { name: "Endpoint agents" })).toHaveAttribute("aria-selected", "true");
+    await page.goto("/settings?tab=intelligence");
+    await expect(page.getByRole("tab", { name: "Intelligence" })).toHaveAttribute("aria-selected", "true");
     await page.getByRole("tab", { name: "General", exact: true }).click();
     await expect.poll(() => new URL(page.url()).search).toBe("");
     await expect(page.getByText("Assessment policy")).toBeVisible();
     await page.reload();
     await expect(page.getByText("Assessment policy")).toBeVisible();
 
-    await page.getByRole("tab", { name: "Endpoint agents" }).click();
-    await expect.poll(() => new URL(page.url()).search).toBe("?tab=agents");
+    await page.getByRole("tab", { name: "Intelligence" }).click();
+    await expect.poll(() => new URL(page.url()).search).toBe("?tab=intelligence");
     await page.reload();
-    await expect(page.getByRole("tab", { name: "Endpoint agents" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Intelligence" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("Fleet is a top-level screen and the old settings tab redirects", async ({ page }) => {
+    await page.goto("/fleet");
+    await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
+    const nav = page.getByRole("navigation", { name: "Workflow", exact: true });
+    await expect(nav.getByRole("link", { name: "Fleet", exact: true })).toHaveAttribute("aria-current", "page");
+    await page.goto("/settings?tab=agents");
+    await expect(page).toHaveURL(/\/fleet$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
   });
 
   test("remediation tabs and overdue filter survive reload", async ({ page }) => {
@@ -45,7 +55,7 @@ test.describe("P2 state consistency", () => {
 
   test("revoking an endpoint requires a confirmation naming the target", async ({ page }) => {
     const endpoint = await enrollEndpoint(page, "e2e-confirm-endpoint");
-    await page.goto("/settings?tab=agents");
+    await page.goto("/fleet");
     const row = page.getByRole("row", { name: new RegExp(endpoint.host) });
     await expect(row).toBeVisible();
     await row.getByRole("button", { name: /^Revoke$/ }).click();
